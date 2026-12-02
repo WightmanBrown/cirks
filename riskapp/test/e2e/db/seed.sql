@@ -406,6 +406,14 @@ INSERT INTO public.role_permissions VALUES ('admin', 'risk_appetite.write', 'all
 INSERT INTO public.role_permissions VALUES ('admin', 'reports.tolerances', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'reports.read', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'reports.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'systems.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'services.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'assets.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'controls.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'components.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'knowledge.query', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'risks.read', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('siro', 'risk_heatmap.read', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'risk_appetite.write', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'reports.tolerances', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'controls.write', 'all_depts');
@@ -441,7 +449,6 @@ INSERT INTO public.role_permissions VALUES ('risk_analyst', 'suppliers.write', '
 INSERT INTO public.role_permissions VALUES ('security_consultant', 'suppliers.read', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('security_consultant', 'suppliers.write', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'suppliers.read', 'all_depts');
-INSERT INTO public.role_permissions VALUES ('siro', 'suppliers.write', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('soc_analyst', 'suppliers.read', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'threats.read', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('information_asset_owner', 'threats.read', 'all_depts');

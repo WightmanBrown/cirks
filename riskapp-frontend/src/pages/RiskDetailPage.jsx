@@ -138,6 +138,7 @@ import { personLabel } from '../utils/roles';
 import { COMPONENT_TYPE_LABEL, componentStatusLabel } from '../utils/componentTypes';
 import { DateField } from '../components/DateField';
 import { solutionSummary, solutionStateLabel } from '../utils/securitySolutions';
+import FoldChevron from '../components/FoldChevron';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -758,7 +759,7 @@ function RiskSection({ id, question, helpKey, summary, open, onToggle, picture, 
     <section id={id} className={`${styles.questionSection} ${open ? styles.questionOpen : ''}`}>
       <div className={styles.questionHeaderRow}>
         <button type="button" className={styles.questionHeader} aria-expanded={open} onClick={onToggle}>
-          <span className={styles.collapseChevron} aria-hidden="true">{open ? '▾' : '▸'}</span>
+          <FoldChevron open={open} />
           <h2 className={styles.questionTitle}>{question}</h2>
           {!open && !picture && <span className={styles.questionSummary}>{summary}</span>}
         </button>
@@ -823,7 +824,7 @@ function CollapsibleCard({ title, description, descriptionTip, helpKey, helpPlac
             aria-label={collapsed ? 'Expand' : 'Collapse'}
           >
             <span className={styles.collapseChevron} aria-hidden="true">
-              {collapsed ? '▸' : '▾'}
+              <FoldChevron open={!collapsed} />
             </span>
           </button>
         </div>
@@ -2763,7 +2764,7 @@ function ResidualHistoryPanel({ riskId }) {
             aria-label={collapsed ? 'Expand' : 'Collapse'}
           >
             <span className={styles.collapseChevron} aria-hidden="true">
-              {collapsed ? '▸' : '▾'}
+              <FoldChevron open={!collapsed} />
             </span>
           </button>
         </div>

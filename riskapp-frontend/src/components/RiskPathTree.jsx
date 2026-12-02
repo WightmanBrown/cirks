@@ -17,6 +17,7 @@ import { useNavigate } from 'react-router-dom';
 import { levelClass, scoreLevel } from '../utils/riskColors';
 import { RatingChip } from './RatingChip';
 import styles from './EntitySummaryCard.module.css';
+import FoldChevron from './FoldChevron';
 
 // Business shows the band word, expert shows the score — the app-wide display
 // model (utils/ratingScale.js). One component so every pill in this file obeys
@@ -167,7 +168,7 @@ function SystemTree({ paths, navigate, collapsed = false, isExpert = false }) {
               aria-expanded={expanded}
               onClick={() => toggle(sys.system_id)}
             >
-              <span className={expanded ? styles.riskFoldChevronOpen : styles.riskFoldChevron} aria-hidden="true">▸</span>
+              <FoldChevron open={expanded} />
               <span className={styles.riskFoldName}>{sys.system_name}</span>
               <span className={styles.riskFoldCount}>
                 {sys.risks.length} risk{sys.risks.length === 1 ? '' : 's'}

@@ -992,6 +992,38 @@ module.exports = {
   ],
   "siro": [
     {
+      "key": "services.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "assets.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "controls.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "components.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "knowledge.query",
+      "scope": "all_depts"
+    },
+    {
+      "key": "systems.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "risks.read",
+      "scope": "all_depts"
+    },
+    {
+      "key": "risk_heatmap.read",
+      "scope": "all_depts"
+    },
+    {
       "key": "reports.department",
       "scope": "all_depts"
     },
@@ -1069,10 +1101,6 @@ module.exports = {
     },
     {
       "key": "suppliers.read",
-      "scope": "all_depts"
-    },
-    {
-      "key": "suppliers.write",
       "scope": "all_depts"
     }
   ],

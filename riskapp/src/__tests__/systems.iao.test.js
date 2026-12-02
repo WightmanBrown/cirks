@@ -12,7 +12,7 @@
  *   4.  Returns systems array with max_risk_level when rows exist.
  *   5.  information_asset_manager still works (not broken by IAO addition).
  *   6.  meeting_secretary — still permitted (200).
- *   7.  siro — still 403 (not in canView).
+ *   7.  siro — permitted (200, v195).
  *   8.  GET /systems/:id — information_asset_owner gets 200.
  *   9.  GET /systems/:id — information_asset_owner gets 404 when not found.
  */
@@ -114,11 +114,12 @@ describe('GET /api/v1/systems — IAO access', () => {
     expect(res.status).toBe(200);
   });
 
-  it('7. siro still returns 403', async () => {
+  it('7. siro returns 200 (v195)', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [deptRow], rowCount: 1 }).mockResolvedValueOnce({ rows: [systemRow], rowCount: 1 });
     const res = await request(app)
       .get('/api/v1/systems')
       .set('Authorization', `Bearer ${makeToken({ role: 'siro' })}`);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
   });
 });
 

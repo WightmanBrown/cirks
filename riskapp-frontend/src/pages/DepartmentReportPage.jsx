@@ -38,6 +38,7 @@ import { scoreLevel } from '../utils/riskColors';
 import styles from './BoardSummaryPage.module.css';
 import rep from './CisoReportPage.module.css';
 import own from './DepartmentReportPage.module.css';
+import FoldChevron from '../components/FoldChevron';
 
 // The Information Asset Owner's report — My department (docs/reporting-iao.md).
 // Written for someone who is not a security specialist: every number is a
@@ -218,7 +219,7 @@ function ComplianceGaps({ r }) {
                   <td className={styles.num}>
                     <button type="button" className={styles.linkBtn} aria-expanded={open === x.system_id}
                       onClick={() => setOpen(open === x.system_id ? null : x.system_id)}>
-                      {x.objectives.length} {open === x.system_id ? '▾' : '▸'}
+                      {x.objectives.length} <FoldChevron open={open === x.system_id} />
                     </button>
                   </td>
                 </tr>

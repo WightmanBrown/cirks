@@ -7,6 +7,7 @@ import { HelpDot } from './HelpDot';
 import { RatingChip } from './RatingChip';
 import { probabilityLabel, impactLabel } from '../utils/ratingScale';
 import styles from './RiskAnswer.module.css';
+import FoldChevron from './FoldChevron';
 
 // THE risk answer (docs/insights-drilldown.md, owner 2026-11-13): four short
 // answers about one risk — how bad, why, what is being done, who decided — from
@@ -49,7 +50,7 @@ export function useRiskUnfold() {
 export function RiskOpener({ open, onToggle, children }) {
   return (
     <button type="button" className={styles.opener} aria-expanded={open} onClick={onToggle}>
-      <span className={styles.caret} aria-hidden="true">{open ? '▾' : '▸'}</span>{children}
+      <FoldChevron open={open} />{children}
     </button>
   );
 }

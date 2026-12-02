@@ -10,7 +10,7 @@
  *
  * Coverage:
  *   - 401 when unauthenticated or malformed token
- *   - 403 for roles without access (siro)
+ *   - 403 for roles without access (security_consultant)
  *   - 200 + correct shape for global roles (ciso, risk_analyst)
  *   - 200 + department-scoped response for dept roles (iam, information_asset_owner)
  *   - current only returns validated risks
@@ -168,9 +168,9 @@ describe('GET /api/v1/operations/risk-heatmap/current and /future', () => {
     // admin joined the global roles in v109: it already held risks.read and
     // every other cross-department read, so the risk register was the one page
     // an administrator could not open.
-    const GLOBAL_ROLES    = ['admin', 'ciso', 'risk_analyst', 'meeting_secretary'];
+    const GLOBAL_ROLES    = ['admin', 'ciso', 'siro', 'risk_analyst', 'meeting_secretary'];
     const DEPT_ROLES      = ['information_asset_manager', 'information_asset_owner'];
-    const FORBIDDEN_ROLES = ['siro'];
+    const FORBIDDEN_ROLES = ['security_consultant'];
 
     test.each(
       ENDPOINTS.flatMap(ep => GLOBAL_ROLES.map(role => [ep, role]))

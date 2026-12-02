@@ -20,8 +20,9 @@ import controls from './controls';
 import meetings from './meetings';
 import admin from './admin';
 import reports from './reports';
+import automap from './automap';
 
-const SOURCES = { shared, risk, architecture, controls, meetings, admin, reports };
+const SOURCES = { shared, risk, architecture, controls, meetings, admin, reports, automap };
 
 // Join the per-area files into one { key: entry } object. A key defined in
 // two files throws at start-up (and in the test), naming the second file,

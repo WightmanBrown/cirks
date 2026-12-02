@@ -79,13 +79,19 @@ export function placePopover(anchor, pop, side, view) {
 //   fallback   — { title, body } to show when nothing is saved, used by
 //                InfoTip for glossary text; overrides the shipped draft
 //   className  — extra class on the wrapper
-export function HelpDot({ k, placement: placementProp = 'top', label, fallback: fallbackProp = null, className = '' }) {
+//   lead       — another help key whose title and text are shown first, read
+//                only (Automap's pips: what the thing is, then why it
+//                matters); editing still edits k
+//   heading    — replaces k's title in the popover ("Why it matters to System")
+export function HelpDot({ k, placement: placementProp = 'top', label, fallback: fallbackProp = null, className = '', lead = null, heading = null }) {
   // help(k) → the saved entry or null; drafts says whether the shipped drafts
   // are shown; ensureKey registers a key for the admin's coverage list.
   const { help, editMode, canEditHelp, saveHelp, ensureKey, drafts } = useHelp();
   // The draft text shipped in help/defaults stands in until an admin writes their own.
   const fallback = fallbackProp || (drafts && k ? HELP_DEFAULTS[k] : null) || null;
   const dbEntry = help(k);
+  // The lead text, if any: saved text first, else its draft.
+  const leadEntry = lead ? (help(lead) || (drafts ? HELP_DEFAULTS[lead] : null)) : null;
   const [open, setOpen]       = useState(false);   // popover showing
   const [editing, setEditing] = useState(false);   // popover shows the editor rather than the text
   const wrapRef = useRef(null);   // the dot's wrapper, for "was the click outside?"
@@ -202,7 +208,13 @@ export function HelpDot({ k, placement: placementProp = 'top', label, fallback: 
             ? <HelpEditor k={k} entry={dbEntry} fallback={fallback} placement={placement} onSave={saveHelp} onClose={() => { setEditing(false); setOpen(false); }} />
             : (
               <>
-                {display?.title && <span className={styles.popTitle}>{display.title}</span>}
+                {leadEntry && (
+                  <>
+                    {leadEntry.title && <span className={styles.popTitle}>{leadEntry.title}</span>}
+                    <span className={`${styles.popBody} ${styles.popLead}`}>{leadEntry.body}</span>
+                  </>
+                )}
+                {(heading || display?.title) && <span className={styles.popTitle}>{heading || display.title}</span>}
                 <span className={styles.popBody}>{display?.body}</span>
                 {/* The saved text exists only in the default language, not the reader's. */}
                 {dbEntry?.is_fallback && <span className={styles.fallback}>shown in default language</span>}

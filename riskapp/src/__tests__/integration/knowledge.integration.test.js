@@ -152,7 +152,7 @@ describe('GET /knowledge/search (universal, scope-aware)', () => {
   test('a role without knowledge.query is forbidden', async () => {
     const res = await request(app)
       .get('/api/v1/knowledge/search?q=ad')
-      .set('Authorization', `Bearer ${tokenFor('siro')}`);
+      .set('Authorization', `Bearer ${tokenFor('secretary')}`);
     expect(res.status).toBe(403);
   });
 
@@ -207,7 +207,7 @@ describe('GET /knowledge/graph/:type/:id (walkable, scope-aware)', () => {
   test('a role without knowledge.query is forbidden', async () => {
     const res = await request(app)
       .get(`/api/v1/knowledge/graph/system/${SYSTEM_ID}`)
-      .set('Authorization', `Bearer ${tokenFor('siro')}`);
+      .set('Authorization', `Bearer ${tokenFor('secretary')}`);
     expect(res.status).toBe(403);
   });
 

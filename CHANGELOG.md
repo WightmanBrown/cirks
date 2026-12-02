@@ -11,6 +11,63 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.6.0
+
+Automap: the CIRKS model drawn above every page, with the page you are on
+picked out, so you can see where you are and step to what it connects to. The
+SIRO can now read the whole record.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. From v1.5.1
+or v1.5.2, one migration runs by itself (v195), after the usual backup. From
+v1.5.0, read the v1.5.1 notes below first: everything they say applies,
+including that everyone signs in again once. Then:
+
+- **The SIRO can no longer edit suppliers.** They read suppliers and their
+  evidence as before. Supplier records are kept by the department's
+  information asset owner and manager, the risk analyst, the CISO and the
+  administrator.
+
+### Automap
+
+- **The CIRKS model above every page.** Each box is a part of the model
+  (System, Risk, Threat, Control Objective, Security Solution, Supplier and so
+  on), and each line is how one leads to another. The box for the page you are
+  on is highlighted. A page with no box of its own, such as the dashboard or
+  Insights, shows the whole model.
+- **A box opens that part's main page**, never a single record. A box your
+  role cannot open stays in the picture, faded, so the model is always whole;
+  choosing it says your role does not open that page.
+- **Three views:** the drawing zoomed on where you are, *Neighbours* (the box
+  and only what it connects to), and the whole model.
+- **A side bar lists the lines** in to the box, out of it and both ways, each
+  with an ⓘ that says why the two parts are linked. An administrator can
+  reword every one in the help editor, like any other help point.
+- **One button folds it away** (*Automap*, in the top bar), on every page at
+  once, and CIRKS remembers it for you. The meeting secretary starts with it
+  folded; everyone else with it open. It is not printed.
+- **The picture is a drawing**, not generated: change it in draw.io, export it
+  over the file in the source, and run one script (see `docs/automap.md`).
+
+### The SIRO reads the record
+
+The SIRO accepts risks, sets the risk appetite and stands in as risk owner
+where a department has none, but could not open a risk or a system. They can
+now read, organisation-wide: systems, risks and the risk register, business
+services, information assets, the control library and Statement of
+Applicability, security solutions and patterns, components, and knowledge
+search. Nothing they could do before is lost apart from editing suppliers
+(above), and they still have no administration: accounts, access control, API
+keys and the audit log stay with the administrator.
+
+### Also
+
+- **Easier to see what folds.** Everything that folds open and shut, across
+  the app, now has a larger chevron in the accent colour, pointing right when
+  shut and down when open. It replaces the small triangles.
+- **Developers:** the test database reset (`test/e2e/db/reset.mjs`) now
+  rebuilds the database on the server `TEST_DATABASE_URL` names. It used to
+  connect to port 5432 whatever the address said.
+
 ## v1.5.2
 
 Two fixes found after v1.5.1 was published.

@@ -45,6 +45,7 @@ import { Shell }         from '../components/Shell';
 import styles from './MeetingDetailPage.module.css';
 import { personLabel } from '../utils/roles';
 import { HelpDot } from '../components/HelpDot';
+import FoldChevron from '../components/FoldChevron';
 
 const STATE_LABELS = {
   draft:          'Draft',
@@ -147,7 +148,7 @@ function MeetingAttachmentsPanel({ meetingId, minutesIssued }) {
     <section className={styles.section}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14 }}>
         <button className={styles.attachSectionToggle} style={{ marginBottom: 0 }} onClick={() => setOpen(o => !o)}>
-          <span>{open ? '▾' : '▸'}</span>
+          <FoldChevron open={open} />
           <h2 className={styles.sectionTitle} style={{ display: 'inline' }}>Meeting Attachments</h2>
           {attachments.length > 0 && (
             <span className={styles.attachBadge}>{attachments.length}</span>

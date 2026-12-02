@@ -180,3 +180,9 @@
   font-size: var(--text-xs);
   color: var(--red);
 }
+
+/* Automap's pips: the lead text (what the thing is) sits above the main text. */
+.popLead {
+  display: block;
+  margin-bottom: 8px;
+}

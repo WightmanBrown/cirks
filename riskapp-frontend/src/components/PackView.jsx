@@ -18,6 +18,7 @@ import { useNavigate } from 'react-router-dom';
 import { getMeetingPack, listAttachments, uploadAttachment, downloadAttachment, deleteAttachment } from '../api/index';
 import styles from './PackView.module.css';
 import { HelpDot } from './HelpDot';
+import FoldChevron from './FoldChevron';
 
 // Heading shown for each agenda item's `category` (meeting_agenda_items).
 // An unknown category is shown as its raw key. 'verification' is kept for
@@ -156,7 +157,7 @@ function AttachmentsPanel({ meetingId, item, canUpload, isMeetingClosed }) {
         className={styles.attachToggle}
         onClick={() => setExpanded(e => !e)}
       >
-        {expanded ? '▾' : '▸'} Attachments
+        <FoldChevron open={expanded} /> Attachments
         {attachments.length > 0 && <span className={styles.attachCount}>{attachments.length}</span>}
       </button>
 
@@ -252,7 +253,7 @@ function PackSection({ title, description, items, meetingId, canUploadFor, isMee
       <div className={styles.sectionHeader} onClick={collapsible ? () => setOpen(o => !o) : undefined}
         style={collapsible ? { cursor: 'pointer' } : {}}>
         <div className={styles.sectionTitleRow}>
-          {collapsible && <span className={styles.chevron}>{open ? '▾' : '▸'}</span>}
+          {collapsible && <FoldChevron open={open} />}
           <h2 className={styles.sectionTitle}>{title}{helpKey && <> <HelpDot k={helpKey} placement={helpPlacement} /></>}</h2>
           <span className={styles.sectionCount}>{items.length} item{items.length !== 1 ? 's' : ''}</span>
         </div>

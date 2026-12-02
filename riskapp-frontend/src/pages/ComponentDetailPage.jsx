@@ -47,6 +47,7 @@ import { RatingChip }            from '../components/RatingChip';
 import { ViewModeToggle }        from '../components/ViewModeToggle';
 import { useViewMode }           from '../hooks/useViewMode';
 import { departmentColour }      from '../utils/departmentColour';
+import FoldChevron from '../components/FoldChevron';
 
 
 const TYPE_OPTIONS = COMPONENT_TYPE_OPTIONS;
@@ -174,7 +175,7 @@ function SystemCard({ system, navigate }) {
           {hasRisks && (
             <span className={styles.riskCount}>
               {system.risks.length} risk{system.risks.length !== 1 ? 's' : ''}
-              <span className={styles.chevron}>{expanded ? '▾' : '▸'}</span>
+              <FoldChevron open={expanded} />
             </span>
           )}
         </div>

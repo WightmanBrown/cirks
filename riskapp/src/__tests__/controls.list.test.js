@@ -10,7 +10,7 @@
  *   2. Returns 401 when token is malformed.
  *   3. Returns 401 when token is expired.
  *   4. Returns 403 when role is information_asset_owner.
- *   5. Returns 403 when role is siro.
+ *   5. Returns 403 when role is meeting_secretary.
  *   6. Returns 200 for risk_analyst with { controls: [], summary: {...} }.
  *   7. Returns 200 for ciso.
  *   8. Returns 200 for security_consultant.
@@ -64,7 +64,6 @@ function makeToken(role, opts = {}) {
 const ANALYST_TOKEN    = makeToken('risk_analyst');
 const CISO_TOKEN       = makeToken('ciso');
 const CONSULTANT_TOKEN = makeToken('security_consultant');
-const SIRO_TOKEN       = makeToken('siro');
 // meeting_secretary lacks controls.read (IAO/IAM gained it in v84, so they no longer 403 here)
 const NO_READ_TOKEN    = makeToken('meeting_secretary');
 
@@ -134,13 +133,6 @@ describe('GET /api/v1/controls — role guard', () => {
     const res = await request(app)
       .get('/api/v1/controls')
       .set('Authorization', `Bearer ${NO_READ_TOKEN}`);
-    expect(res.status).toBe(403);
-  });
-
-  test('returns 403 for siro', async () => {
-    const res = await request(app)
-      .get('/api/v1/controls')
-      .set('Authorization', `Bearer ${SIRO_TOKEN}`);
     expect(res.status).toBe(403);
   });
 

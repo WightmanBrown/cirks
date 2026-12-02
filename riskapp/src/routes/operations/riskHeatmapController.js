@@ -35,7 +35,7 @@ const { query } = require('../../db/pool');
  */
 
 // Roles that see every active risk, and roles limited to their own department.
-const GLOBAL_ROLES     = new Set(['ciso', 'risk_analyst', 'meeting_secretary', 'soc_analyst', 'security_architect']);
+const GLOBAL_ROLES     = new Set(['ciso', 'siro', 'risk_analyst', 'meeting_secretary', 'soc_analyst', 'security_architect']);
 const DEPARTMENT_ROLES = new Set(['information_asset_manager', 'information_asset_owner']);
 
 async function getRiskHeatmap(req, res, next) {

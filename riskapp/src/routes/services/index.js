@@ -169,8 +169,8 @@ router.get('/', canView, async (req, res, next) => {
     // When department isolation is off (spreadsheet mode) there are no dept
     // walls — every role sees all services, exactly like the cross-dept roles.
     const isCrossDept = !isDepartmentIsolationEnabled()
-      || ['admin', 'ciso', 'security_consultant', 'soc_analyst', 'security_architect'].includes(req.user.role);
-    const canViewAny  = ['admin', 'security_consultant', 'ciso', 'risk_analyst', 'soc_analyst', 'security_architect'].includes(req.user.role);
+      || ['admin', 'ciso', 'siro', 'security_consultant', 'soc_analyst', 'security_architect'].includes(req.user.role);
+    const canViewAny  = ['admin', 'security_consultant', 'ciso', 'siro', 'risk_analyst', 'soc_analyst', 'security_architect'].includes(req.user.role);
 
     if (isCrossDept && !req.query.for_dept) {
       const { rows } = await query(
@@ -235,7 +235,7 @@ router.get('/', canView, async (req, res, next) => {
 // Returns: 200 array.
 router.get('/shared', canView, async (req, res, next) => {
   try {
-    const canViewAny = ['admin', 'security_consultant', 'ciso', 'risk_analyst', 'soc_analyst', 'security_architect'].includes(req.user.role);
+    const canViewAny = ['admin', 'security_consultant', 'ciso', 'siro', 'risk_analyst', 'soc_analyst', 'security_architect'].includes(req.user.role);
     let deptId;
     if (canViewAny && req.query.for_dept) {
       deptId = req.query.for_dept;

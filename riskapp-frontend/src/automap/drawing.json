@@ -1,0 +1,663 @@
+{
+ "boxes": {
+  "system": {
+   "name": "System",
+   "x": 370,
+   "y": 347,
+   "w": 160,
+   "h": 80,
+   "colour": "amber",
+   "dashed": false
+  },
+  "risk": {
+   "name": "Risk",
+   "x": 390,
+   "y": 217,
+   "w": 120,
+   "h": 60,
+   "colour": "amber",
+   "dashed": false
+  },
+  "threat": {
+   "name": "Threat",
+   "x": 610,
+   "y": 357,
+   "w": 120,
+   "h": 60,
+   "colour": "red",
+   "dashed": false
+  },
+  "information-asset": {
+   "name": "Information Asset",
+   "x": 170,
+   "y": 357,
+   "w": 120,
+   "h": 60,
+   "colour": "teal",
+   "dashed": false
+  },
+  "impact-tables": {
+   "name": "Impact Tables",
+   "x": 0,
+   "y": 357,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "control-objective": {
+   "name": "Control Objective",
+   "x": 810,
+   "y": 507,
+   "w": 120,
+   "h": 60,
+   "colour": "green",
+   "dashed": false
+  },
+  "security-solution": {
+   "name": "Security Solution",
+   "x": 780,
+   "y": 357,
+   "w": 120,
+   "h": 60,
+   "colour": "green",
+   "dashed": false
+  },
+  "user-roles": {
+   "name": "User Roles",
+   "x": 560,
+   "y": 27,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "department": {
+   "name": "Department",
+   "x": 390,
+   "y": 27,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "technology-component": {
+   "name": "Technology Component",
+   "x": 0,
+   "y": 657,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "people-component": {
+   "name": "People Component",
+   "x": 270,
+   "y": 657,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "facility-component": {
+   "name": "Facility Component",
+   "x": 140,
+   "y": 657,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "document-component": {
+   "name": "Document Component",
+   "x": 400,
+   "y": 657,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "security-action": {
+   "name": "Security Action",
+   "x": 590,
+   "y": 157,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "security-exception": {
+   "name": "Security Exception",
+   "x": 390,
+   "y": 137,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "assurance-finding": {
+   "name": "Assurance Finding",
+   "x": 810,
+   "y": 247,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "security-meeting": {
+   "name": "Security Meeting",
+   "x": 810,
+   "y": 157,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "business-service": {
+   "name": "Business Service",
+   "x": 130,
+   "y": 27,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "supplier": {
+   "name": "Supplier",
+   "x": 720,
+   "y": 27,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": true
+  },
+  "standard-build": {
+   "name": "Standard Build",
+   "x": 0,
+   "y": 497,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  },
+  "control-library": {
+   "name": "Control Library",
+   "x": 810,
+   "y": 667,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "statement-of-applicability": {
+   "name": "Statement of Applicability",
+   "x": 810,
+   "y": 587,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "security-solution-pattern": {
+   "name": "Security Solution Pattern",
+   "x": 650,
+   "y": 757,
+   "w": 120,
+   "h": 60,
+   "colour": "green",
+   "dashed": false
+  },
+  "system-pattern": {
+   "name": "System Pattern",
+   "x": 210,
+   "y": 497,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "security-standard": {
+   "name": "Security Standard",
+   "x": 810,
+   "y": 747,
+   "w": 120,
+   "h": 60,
+   "colour": "blue",
+   "dashed": false
+  },
+  "security-pattern-trigger": {
+   "name": "Security Pattern Trigger",
+   "x": 600,
+   "y": 497,
+   "w": 120,
+   "h": 60,
+   "colour": "green",
+   "dashed": false
+  },
+  "process-component": {
+   "name": "Process Component",
+   "x": 530,
+   "y": 657,
+   "w": 120,
+   "h": 60,
+   "colour": "violet",
+   "dashed": false
+  }
+ },
+ "lines": [
+  {
+   "from": "system",
+   "to": "risk",
+   "d": "M 450 347 L 450 283.37",
+   "head": "M 450 278.12 L 453.5 285.12 L 450 283.37 L 446.5 285.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "risk",
+   "to": "security-action",
+   "d": "M 510 247 L 610 247 Q 620 247 620 237 L 620 223.37",
+   "head": "M 620 218.12 L 623.5 225.12 L 620 223.37 L 616.5 225.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "system",
+   "to": "business-service",
+   "d": "M 410.11 347 L 410.1 337 Q 410.1 327 400.1 327 L 200 327 Q 190 327 190 317 L 190 93.37",
+   "head": "M 190 88.12 L 193.5 95.12 L 190 93.37 L 186.5 95.12 Z",
+   "both": false,
+   "colour": "amber",
+   "dashed": false
+  },
+  {
+   "from": "risk",
+   "to": "security-exception",
+   "d": "M 450 217 L 450 203.37",
+   "head": "M 450 198.12 L 453.5 205.12 L 450 203.37 L 446.5 205.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "risk",
+   "to": "supplier",
+   "d": "M 480 277 L 480 287 Q 480 297 490 297 L 770 297 Q 780 297 780 287 L 780 93.37",
+   "head": "M 780 88.12 L 783.5 95.12 L 780 93.37 L 776.5 95.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": true
+  },
+  {
+   "from": "threat",
+   "to": "control-objective",
+   "d": "M 670 417 L 670 477 Q 670 487 680 487 L 860 487 Q 870 487 870 493.82 L 870 500.63",
+   "head": "M 870 505.88 L 866.5 498.88 L 870 500.63 L 873.5 498.88 Z",
+   "both": false,
+   "colour": "red",
+   "dashed": false
+  },
+  {
+   "from": "threat",
+   "to": "system",
+   "d": "M 610 387 L 536.37 387",
+   "head": "M 531.12 387 L 538.12 383.5 L 536.37 387 L 538.12 390.5 Z",
+   "both": false,
+   "colour": "red",
+   "dashed": false
+  },
+  {
+   "from": "information-asset",
+   "to": "system",
+   "d": "M 290 387 L 363.63 387",
+   "head": "M 368.88 387 L 361.88 390.5 L 363.63 387 L 361.88 383.5 Z",
+   "both": false,
+   "colour": "teal",
+   "dashed": false
+  },
+  {
+   "from": "impact-tables",
+   "to": "information-asset",
+   "d": "M 120 387 L 163.63 387",
+   "head": "M 168.88 387 L 161.88 390.5 L 163.63 387 L 161.88 383.5 Z",
+   "both": false,
+   "colour": "teal",
+   "dashed": false
+  },
+  {
+   "from": "control-objective",
+   "to": "security-solution-pattern",
+   "d": "M 810 537 L 800 537 Q 790 537 790 547 L 790 777 Q 790 787 783.18 787 L 776.37 787",
+   "head": "M 771.12 787 L 778.12 783.5 L 776.37 787 L 778.12 790.5 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "security-solution",
+   "to": "assurance-finding",
+   "d": "M 870 357 L 870 313.37",
+   "head": "M 870 308.12 L 873.5 315.12 L 870 313.37 L 866.5 315.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "security-solution",
+   "to": "system",
+   "d": "M 810 357 L 810 337 Q 810 327 800 327 L 500 327 Q 490 327 490 333.82 L 490 340.63",
+   "head": "M 490 345.88 L 486.5 338.88 L 490 340.63 L 493.5 338.88 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "department",
+   "to": "business-service",
+   "d": "M 390 57 L 256.37 57",
+   "head": "M 251.12 57 L 258.12 53.5 L 256.37 57 L 258.12 60.5 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "department",
+   "to": "user-roles",
+   "d": "M 510 57 L 553.63 57",
+   "head": "M 558.88 57 L 551.88 60.5 L 553.63 57 L 551.88 53.5 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "department",
+   "to": "supplier",
+   "d": "M 450 27 L 450 17 Q 450 7 460 7 L 770 7 Q 780 7 780 13.82 L 780 20.63",
+   "head": "M 780 25.88 L 776.5 18.88 L 780 20.63 L 783.5 18.88 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": true
+  },
+  {
+   "from": "department",
+   "to": "system",
+   "d": "M 420 87 L 420 107 Q 420 117 410 117 L 350 117 Q 340 117 340 127 L 340 287 Q 340 297 350 297 L 400 297 Q 410 297 410 307 L 410 340.63",
+   "head": "M 410 345.88 L 406.5 338.88 L 410 340.63 L 413.5 338.88 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "technology-component",
+   "to": "system-pattern",
+   "d": "M 60 657 L 60 617 Q 60 607 70 607 L 260 607 Q 270 607 270 597 L 270 563.37",
+   "head": "M 270 558.12 L 273.5 565.12 L 270 563.37 L 266.5 565.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "technology-component",
+   "to": "security-solution-pattern",
+   "d": "M 90 717 L 90 777 Q 90 787 100 787 L 660 787 Q 670 787 670 790.45 L 670 792.18 Q 670 793.9 663.18 793.9 L 656.37 793.91",
+   "head": "M 651.12 793.91 L 658.12 790.41 L 656.37 793.91 L 658.12 797.41 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "technology-component",
+   "to": "standard-build",
+   "d": "M 30 657 L 30 563.37",
+   "head": "M 30 558.12 L 33.5 565.12 L 30 563.37 L 26.5 565.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "people-component",
+   "to": "system-pattern",
+   "d": "M 330 657 L 330 617 Q 330 607 320 607 L 280 607 Q 270 607 270 597 L 270 563.37",
+   "head": "M 270 558.12 L 273.5 565.12 L 270 563.37 L 266.5 565.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "people-component",
+   "to": "security-solution-pattern",
+   "d": "M 360 717 L 360 777 Q 360 787 370 787 L 643.63 787",
+   "head": "M 648.88 787 L 641.88 790.5 L 643.63 787 L 641.88 783.5 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "people-component",
+   "to": "standard-build",
+   "d": "M 300 657 L 300 637 Q 300 627 290 627 L 40 627 Q 30 627 30 617 L 30 563.37",
+   "head": "M 30 558.12 L 33.5 565.12 L 30 563.37 L 26.5 565.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "people-component",
+   "to": "supplier",
+   "d": "M 330 717 L 330 817 Q 330 827 340 827 L 940 827 Q 950 827 950 817 L 950 67 Q 950 57 940 57 L 846.37 57",
+   "head": "M 841.12 57 L 848.12 53.5 L 846.37 57 L 848.12 60.5 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": true
+  },
+  {
+   "from": "facility-component",
+   "to": "system-pattern",
+   "d": "M 200 657 L 200 617 Q 200 607 210 607 L 260 607 Q 270 607 270 597 L 270 563.37",
+   "head": "M 270 558.12 L 273.5 565.12 L 270 563.37 L 266.5 565.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "facility-component",
+   "to": "security-solution-pattern",
+   "d": "M 230 717 L 230 777 Q 230 787 240 787 L 643.63 787",
+   "head": "M 648.88 787 L 641.88 790.5 L 643.63 787 L 641.88 783.5 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "facility-component",
+   "to": "standard-build",
+   "d": "M 170 657 L 170 637 Q 170 627 160 627 L 40 627 Q 30 627 30 617 L 30 563.37",
+   "head": "M 30 558.12 L 33.5 565.12 L 30 563.37 L 26.5 565.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "document-component",
+   "to": "system-pattern",
+   "d": "M 460 657 L 460 617 Q 460 607 450 607 L 280 607 Q 270 607 270 597 L 270 563.37",
+   "head": "M 270 558.12 L 273.5 565.12 L 270 563.37 L 266.5 565.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "document-component",
+   "to": "security-solution-pattern",
+   "d": "M 490 717 L 490 777 Q 490 787 500 787 L 643.63 787",
+   "head": "M 648.88 787 L 641.88 790.5 L 643.63 787 L 641.88 783.5 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "document-component",
+   "to": "standard-build",
+   "d": "M 430 657 L 430 637 Q 430 627 420 627 L 40 627 Q 30 627 30 617 L 30 563.37",
+   "head": "M 30 558.12 L 33.5 565.12 L 30 563.37 L 26.5 565.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "security-action",
+   "to": "department",
+   "d": "M 650 157 L 650 132 Q 650 122 640 122 L 490 122 Q 480 122 480 112 L 480 93.37",
+   "head": "M 480 88.12 L 483.5 95.12 L 480 93.37 L 476.5 95.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "security-action",
+   "to": "security-meeting",
+   "d": "M 710 187 L 803.63 187",
+   "head": "M 808.88 187 L 801.88 190.5 L 803.63 187 L 801.88 183.5 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "security-exception",
+   "to": "department",
+   "d": "M 450 137 L 450 93.37",
+   "head": "M 450 88.12 L 453.5 95.12 L 450 93.37 L 446.5 95.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "assurance-finding",
+   "to": "security-action",
+   "d": "M 810 262 L 690 262 Q 680 262 680 252 L 680 223.37",
+   "head": "M 680 218.12 L 683.5 225.12 L 680 223.37 L 676.5 225.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "business-service",
+   "to": "impact-tables",
+   "d": "M 130 57 L 70 57 Q 60 57 60 67 L 60 350.63",
+   "head": "M 60 355.88 L 56.5 348.88 L 60 350.63 L 63.5 348.88 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "standard-build",
+   "to": "system-pattern",
+   "d": "M 120 527 L 203.63 527",
+   "head": "M 208.88 527 L 201.88 530.5 L 203.63 527 L 201.88 523.5 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": true
+  },
+  {
+   "from": "control-library",
+   "to": "statement-of-applicability",
+   "d": "M 870 667 L 870 653.37",
+   "head": "M 870 648.12 L 873.5 655.12 L 870 653.37 L 866.5 655.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "statement-of-applicability",
+   "to": "control-objective",
+   "d": "M 870 587 L 870 573.37",
+   "head": "M 870 568.12 L 873.5 575.12 L 870 573.37 L 866.5 575.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "security-solution-pattern",
+   "to": "security-pattern-trigger",
+   "d": "M 740 757 L 740 617 Q 740 607 730 607 L 670 607 Q 660 607 660 597 L 660 563.37",
+   "head": "M 660 558.12 L 663.5 565.12 L 660 563.37 L 656.5 565.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "security-solution-pattern",
+   "to": "security-solution",
+   "d": "M 740 757 L 740 487 Q 740 477 750 477 L 860 477 Q 870 477 870 467 L 870 423.37",
+   "head": "M 870 418.12 L 873.5 425.12 L 870 423.37 L 866.5 425.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "system-pattern",
+   "to": "system",
+   "d": "M 270 497 L 270 472 Q 270 462 280 462 L 440 462 Q 450 462 450 452 L 450 433.37",
+   "head": "M 450 428.12 L 453.5 435.12 L 450 433.37 L 446.5 435.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "system-pattern",
+   "to": "security-pattern-trigger",
+   "d": "M 330 527 L 593.63 527",
+   "head": "M 598.88 527 L 591.88 530.5 L 593.63 527 L 591.88 523.5 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": true
+  },
+  {
+   "from": "security-standard",
+   "to": "control-library",
+   "d": "M 870 747 L 870 733.37",
+   "head": "M 870 728.12 L 873.5 735.12 L 870 733.37 L 866.5 735.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "security-pattern-trigger",
+   "to": "security-solution",
+   "d": "M 660 497 L 660 467 Q 660 457 670 457 L 800 457 Q 810 457 810 447 L 810 423.37",
+   "head": "M 810 418.12 L 813.5 425.12 L 810 423.37 L 806.5 425.12 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  },
+  {
+   "from": "process-component",
+   "to": "standard-build",
+   "d": "M 560 657 L 560 637 Q 560 627 550 627 L 40 627 Q 30 627 30 617 L 30 563.37",
+   "head": "M 30 558.12 L 33.5 565.12 L 30 563.37 L 26.5 565.12 Z",
+   "both": false,
+   "colour": "violet",
+   "dashed": false
+  },
+  {
+   "from": "process-component",
+   "to": "system-pattern",
+   "d": "M 590 657 L 590 617 Q 590 607 580 607 L 280 607 Q 270 607 270 597 L 270 563.37",
+   "head": "M 270 558.12 L 273.5 565.12 L 270 563.37 L 266.5 565.12 Z",
+   "both": false,
+   "colour": "blue",
+   "dashed": false
+  },
+  {
+   "from": "process-component",
+   "to": "security-solution-pattern",
+   "d": "M 620 717 L 620 777 Q 620 787 630 787 L 643.63 787",
+   "head": "M 648.88 787 L 641.88 790.5 L 643.63 787 L 641.88 783.5 Z",
+   "both": false,
+   "colour": "green",
+   "dashed": false
+  }
+ ]
+}

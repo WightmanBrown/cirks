@@ -10,7 +10,7 @@
  *   2.  Returns 401 when token is malformed.
  *   3.  Returns 401 when token is expired.
  *   4.  Returns 403 for information_asset_owner.
- *   5.  Returns 403 for siro.
+ *   5.  Returns 403 for meeting_secretary.
  *   6.  Returns 200 for risk_analyst with control + threats.
  *   7.  Returns 200 for ciso.
  *   8.  Returns 200 for security_consultant.
@@ -139,10 +139,10 @@ describe('GET /api/v1/controls/:id — role guard', () => {
     expect(res.status).toBe(403);
   });
 
-  test('returns 403 for siro', async () => {
+  test('returns 403 for meeting_secretary', async () => {
     const res = await request(app)
       .get(`/api/v1/controls/${CONTROL_ID}`)
-      .set('Authorization', `Bearer ${makeToken('siro')}`);
+      .set('Authorization', `Bearer ${makeToken('meeting_secretary')}`);
     expect(res.status).toBe(403);
   });
 

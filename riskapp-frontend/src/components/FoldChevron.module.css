@@ -1,0 +1,21 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2026 Wightman Brown Limited
+ *
+ * FoldChevron (components/FoldChevron.jsx). The same chevron is drawn for
+ * <summary> in globals.css; change both together.
+ */
+.chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+  color: var(--accent);
+  transition: transform 0.15s;
+}
+.open {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
+}

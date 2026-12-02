@@ -12,7 +12,7 @@ let saved = null;
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({ user: who, logout: vi.fn(), hasCapability: () => true }),
 }));
-vi.mock('../context/HelpContext', () => ({ useHelp: () => ({ canEditHelp: false, editMode: false, setEditMode: vi.fn() }) }));
+vi.mock('../context/HelpContext', () => ({ useHelp: () => ({ canEditHelp: false, editMode: false, setEditMode: vi.fn(), help: () => null, drafts: true, ensureKey: vi.fn() }) }));
 vi.mock('../api', () => ({
   getMenuMode: vi.fn(async () => {
     const d = ['information_asset_owner'].includes(who.role) ? 'simple' : 'full';

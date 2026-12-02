@@ -43,7 +43,7 @@ TEST_DB="${TEST_DB:-riskapp_test}"
 
 # The database name is pasted into the SQL as-is (not quoted as an identifier),
 # so TEST_DB must be a plain lower-case name.
-echo "→ Recreating EMPTY ${TEST_DB} (host=${PGHOST} user=${PGUSER})"
+echo "→ Recreating EMPTY ${TEST_DB} (host=${PGHOST} port=${PGPORT} user=${PGUSER})"
 
 # Terminate any open connections to the test DB, then drop + recreate.
 # template0 avoids the glibc collation-version mismatch that template1/postgres

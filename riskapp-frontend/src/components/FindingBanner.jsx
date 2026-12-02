@@ -29,6 +29,7 @@ import { raiseFindingAction, revokeFindingAcceptance } from '../api';
 import { FindingAcceptForm } from './FindingAcceptForm';
 import { HelpDot } from './HelpDot';
 import styles from './RatingFindingBanner.module.css';
+import FoldChevron from './FoldChevron';
 
 // Words for the open action's status, shown on its link.
 const STATUS_WORD = {
@@ -79,7 +80,7 @@ export function FindingBanner({ kind, subjectId, departmentId, title, detail, ac
         <div className={styles.titleRow}>
           <button type="button" className={styles.toggle} aria-expanded={open} onClick={() => setOpen(o => !o)}
             title={open ? 'Fold the reasons away' : 'Show the reasons'}>
-            <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+            <FoldChevron open={open} />
           </button>
           <div className={styles.title}>{title}{helpKey && <> <HelpDot k={helpKey} placement="bottom" /></>}</div>
         </div>

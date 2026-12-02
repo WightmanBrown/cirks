@@ -22,6 +22,7 @@ import { SupplierEvidenceForm } from './SupplierEvidenceForm';
 import { ControlStatusPill } from './ControlStatusPill';
 import { supplierTypeLabel, fmtDay } from '../utils/supplierTypes';
 import styles from './SupplierRelationshipCard.module.css';
+import FoldChevron from './FoldChevron';
 
 // "1 control objective" / "3 control objectives".
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -131,7 +132,7 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
           dot follows it, and "Show details" toggles too. */}
       <div className={styles.foldHead}>
         <button type="button" className={styles.foldToggle} aria-expanded={expanded} onClick={() => setDetailsOpen(v => !v)}>
-          <span className={styles.chevron} aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+          <FoldChevron open={expanded} />
           <span className={styles.h3}>Assurance</span>
         </button>
         <HelpDot k="supplier_assurance.title" placement="bottom" />

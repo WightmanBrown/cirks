@@ -25,6 +25,7 @@ import { Spinner } from '../components/Spinner';
 import { HelpDot } from '../components/HelpDot';
 import styles from './ActionRollUpPage.module.css';
 import { TypeBadge } from '../components/ComponentPill';
+import FoldChevron from '../components/FoldChevron';
 
 // The cross-system remediation view (docs/security-actions.md, decision #2):
 // open action items grouped by control/component and its library owner — the
@@ -148,7 +149,7 @@ function ElementCard({ row, kind }) {
   return (
     <div className={styles.card}>
       <button type="button" className={styles.cardHead} onClick={() => setOpen(o => !o)} aria-expanded={open}>
-        <span className={styles.caret}>{open ? '▾' : '▸'}</span>
+        <FoldChevron open={open} />
         {kind === 'control' && row.framework_ref && <span className={styles.ref}>{row.framework_ref}</span>}
         {kind === 'component' && <span className={styles.ctype}><TypeBadge type={row.component_type} variant="text" /></span>}
         <span className={styles.name}>{name}</span>

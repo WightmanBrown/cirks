@@ -8,7 +8,7 @@
  * Proves:
  *   1. Returns 401 when Authorization header is absent.
  *   2. Returns 401 when token is malformed or expired.
- *   3. Returns 403 when role is not permitted (e.g. siro, admin).
+ *   3. Returns 403 when role is not permitted (e.g. admin).
  *   4. CISO — returns 200 with risks array, no department query.
  *   5. risk_analyst — returns 200 with risks array, no department query.
  *   6. information_asset_manager — looks up department, returns scoped risks.
@@ -119,11 +119,12 @@ describe('GET /api/v1/operations/risk-heatmap — role guard', () => {
     expect(res.status).toBe(200);
   });
 
-  test('returns 403 when role is siro', async () => {
+  test('returns 200 for siro (v195)', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 });
     const res = await request(app)
       .get('/api/v1/operations/risk-heatmap')
       .set('Authorization', `Bearer ${makeToken('siro')}`);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
   });
 
   test('returns 403 when role is admin', async () => {

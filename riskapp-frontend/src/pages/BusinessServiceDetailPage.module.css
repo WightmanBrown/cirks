@@ -417,14 +417,6 @@
   align-items: center;
 }
 
-.catHeader::before {
-  content: '▸';
-  margin-right: 8px;
-  color: var(--text-muted);
-  font-size: 10px;
-}
-
-.catSection[open] .catHeader::before { content: '▾'; }
 
 /* Subcategory rows */
 

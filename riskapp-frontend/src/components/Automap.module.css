@@ -1,0 +1,170 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2026 Wightman Brown Limited
+ *
+ * Automap (components/Automap.jsx): the CIRKS model above every page.
+ * Colours are tokens only (styles/colours.test.js).
+ */
+.panel {
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.head h2 {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.head h2 span {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.seg {
+  display: flex;
+  gap: 4px;
+}
+.seg button {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  cursor: pointer;
+}
+.seg button[aria-pressed='true'] {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+}
+@media (max-width: 900px) {
+  .body { grid-template-columns: 1fr; }
+}
+
+.picture {
+  min-width: 0;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.drawn {
+  height: 500px;
+}
+
+.line {
+  fill: none;
+  stroke-width: 1.4;
+}
+
+.box rect {
+  fill: var(--bg-base);
+  stroke-width: 1.6;
+  transition: fill 0.12s;
+}
+.box text {
+  fill: var(--text-primary);
+  text-anchor: middle;
+  font-family: var(--font-body);
+  pointer-events: none;
+}
+a.box { cursor: pointer; }
+a.box:hover rect,
+a.box:focus-visible rect {
+  fill: var(--bg-elevated);
+}
+a.box:focus-visible rect {
+  stroke-width: 3;
+}
+.here rect,
+a.here:hover rect {
+  fill: var(--amber);
+  stroke: var(--amber);
+  stroke-width: 2;
+}
+.here text {
+  fill: var(--text-on-fill);
+  font-weight: 600;
+}
+.locked { cursor: help; }
+.locked rect { stroke-opacity: 0.4; }
+.locked text { fill: var(--text-muted); }
+.locked:focus-visible rect { stroke-opacity: 1; stroke-width: 3; }
+.dim { opacity: 0.22; }
+
+.side {
+  padding: 14px 16px;
+  border-left: 1px solid var(--border);
+  font-size: var(--text-body);
+  color: var(--text-secondary);
+}
+@media (max-width: 900px) {
+  .side { border-left: none; border-top: 1px solid var(--border); }
+}
+.side h3 {
+  margin: 0 0 6px;
+  font-size: var(--text-lg);
+  color: var(--text-primary);
+}
+.side h3 a { font-size: var(--text-body); font-weight: 400; }
+.side p { margin: 0 0 10px; line-height: 1.5; }
+.side h4 {
+  margin: 14px 0 6px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.side ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.side li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.side a { color: var(--text-primary); }
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+.menu { color: var(--text-muted); }
+.closedName { color: var(--text-muted); }
+.closedNote { color: var(--amber-light); }
+
+@media (prefers-reduced-motion: reduce) {
+  .box rect { transition: none; }
+}
+@media print {
+  .panel { display: none; }
+}

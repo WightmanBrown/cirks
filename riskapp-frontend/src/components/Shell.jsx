@@ -8,7 +8,8 @@
 // exception: the meeting kiosk is full screen). Also used by ReviewQueue,
 // QuestionPage and CapabilityGate.
 //
-// Props: children — the page content, drawn under the top bar.
+// Props: children — the page content, drawn under the top bar, after Automap
+// (components/Automap.jsx) when the person has it unfolded.
 // API calls: none directly. useMenuMode reads and saves the person's menu
 // choice (GET/PUT /users/me/menu-mode); logout() comes from AuthContext.
 // CLAUDE.md: "CIRKS is the user-facing brand only" — the top-bar tag is one of
@@ -21,7 +22,9 @@ import { useHelp }                    from '../context/HelpContext';
 import { useNavigate, useLocation }   from 'react-router-dom';
 import { getRoleHome }                from '../utils/getRoleHome';
 import { useMenuMode }                from '../hooks/useMenuMode';
+import { Automap, useAutomap }        from './Automap';
 import styles from './Shell.module.css';
+import FoldChevron from './FoldChevron';
 
 // The main menu, in the order it appears across the top bar.
 // Each nav item declares a `cap` (RBAC capability key) that gates its visibility,
@@ -222,7 +225,8 @@ function DropdownNavItem({ label, items, location, navigate, menu }) {
         className={isActive ? styles.navLinkActive : styles.navLink}
         onClick={() => setOpen(o => !o)}
       >
-        {label} <span className={styles.dropCaret}>▾</span>
+        {label.includes(' ') ? `${label.slice(0, label.lastIndexOf(' '))} ` : ''}
+        <span className={styles.navNoWrap}>{label.slice(label.lastIndexOf(' ') + 1)}<FoldChevron open className={styles.dropCaret} /></span>
       </button>
       {open && (
         <div className={styles.dropdownMenu}>
@@ -253,6 +257,8 @@ export function Shell({ children }) {
   const navigate = useNavigate();
   const location = useLocation();
   const role = user?.role;
+  // Automap (docs/automap.md): folded or not, and its view, for this person.
+  const automap = useAutomap(user);
 
   // An item is visible if its capability is held, or (legacy) its role matches.
   // Header/divider items are structural — always passed through.
@@ -347,6 +353,17 @@ export function Shell({ children }) {
         </nav>
 
         <nav className={styles.nav}>
+          {/* One button folds and unfolds Automap on every page at once. */}
+          <button
+            type="button"
+            className={automap.folded ? styles.changeRoleBtn : `${styles.changeRoleBtn} ${styles.automapOn}`}
+            aria-expanded={!automap.folded}
+            aria-controls="automap"
+            onClick={() => automap.setFolded(!automap.folded)}
+            title={automap.folded ? 'Show Automap, the CIRKS model, above every page' : 'Fold Automap away on every page'}
+          >
+            <FoldChevron open={!automap.folded} /> Automap
+          </button>
           {/* Only those allowed to edit help (HelpContext) see this switch. */}
           {canEditHelp && (
             <button
@@ -379,6 +396,7 @@ export function Shell({ children }) {
       </header>
 
       <main className={styles.main}>
+        {!automap.folded && <Automap view={automap.view} setView={automap.setView} />}
         {children}
       </main>
     </div>

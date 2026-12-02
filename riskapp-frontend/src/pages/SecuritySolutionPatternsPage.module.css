@@ -108,13 +108,6 @@
   color: var(--text-primary);
 }
 .fold > summary::-webkit-details-marker { display: none; }
-.fold > summary::before {
-  content: '▸';
-  color: var(--accent);
-  font-size: 1.1em;
-  transition: transform 0.15s;
-}
-.fold[open] > summary::before { transform: rotate(90deg); }
 .fold > summary:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .fold[open] > summary { margin-bottom: 10px; }

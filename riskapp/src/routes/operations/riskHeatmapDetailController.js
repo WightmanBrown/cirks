@@ -26,7 +26,7 @@ const { isDepartmentIsolationEnabled } = require('../../auth/permissions');
  *   completed and cancelled actions are excluded from this pick.
  *
  * Role scoping (after the route's risk_heatmap.read guard):
- *   Global roles  (GLOBAL_ROLES below: admin, ciso, risk_analyst,
+ *   Global roles  (GLOBAL_ROLES below: admin, ciso, siro, risk_analyst,
  *                  meeting_secretary, soc_analyst, security_architect) — all risks
  *   IAM + IAO     (dept-scoped roles) — own department's systems, plus every
  *                  shared system (systems.is_shared) whatever its department
@@ -167,7 +167,7 @@ function buildSQL(statusClause, deptClause = '') {
 // admin included (v109): it already holds risks.read and every other
 // cross-department read, so excluding it here made the risk register the one
 // thing an administrator could not look at.
-const GLOBAL_ROLES = new Set(['admin', 'ciso', 'risk_analyst', 'meeting_secretary', 'soc_analyst', 'security_architect']);
+const GLOBAL_ROLES = new Set(['admin', 'ciso', 'siro', 'risk_analyst', 'meeting_secretary', 'soc_analyst', 'security_architect']);
 // IAM and IAO are both scoped to their own department's systems.
 const DEPT_SCOPED_ROLES = new Set(['information_asset_manager', 'information_asset_owner']);
 

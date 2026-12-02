@@ -41,18 +41,18 @@ const MATRIX = [
   ['get',  '/api/v1/operations/my-risk-trends', ['iam', 'owner']],
   // controller-scoped (no requireRole): getCurrentRisks/getFutureRisks define the
   // contract — ciso/analyst/secretary (all risks), iam (dept), owner (own); everyone
-  // else (incl. admin, consultant, siro) gets 403 from the controller.
+  // else (incl. consultant) gets 403 from the controller. siro added v195.
   // admin added v109 — it held risks.read but not risk_heatmap.read, so the one
   // page an administrator could not open was the risk register.
-  ['get',  '/api/v1/operations/risk-heatmap/current', ['admin', 'ciso', 'analyst', 'secretary', 'iam', 'owner', 'soc']],
-  ['get',  '/api/v1/operations/risk-heatmap/future',  ['admin', 'ciso', 'analyst', 'secretary', 'iam', 'owner', 'soc']],
+  ['get',  '/api/v1/operations/risk-heatmap/current', ['admin', 'ciso', 'siro', 'analyst', 'secretary', 'iam', 'owner', 'soc']],
+  ['get',  '/api/v1/operations/risk-heatmap/future',  ['admin', 'ciso', 'siro', 'analyst', 'secretary', 'iam', 'owner', 'soc']],
 
   // ── controls ──
   // controls.read now incl. iam + owner (v84 — catalogue access for control owners)
-  ['get',  '/api/v1/controls', ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'owner', 'soc']],
+  ['get',  '/api/v1/controls', ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'owner', 'soc']],
   ['post', '/api/v1/controls/import', ['admin']],
   ['post', '/api/v1/controls', ['analyst', 'ciso', 'admin']],
-  ['get',  `/api/v1/controls/${U}/components`, ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'owner', 'soc']],
+  ['get',  `/api/v1/controls/${U}/components`, ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'owner', 'soc']],
   ['post', `/api/v1/controls/${U}/components`, ['analyst', 'ciso', 'admin']],
   ['patch',`/api/v1/controls/${U}/components/${U}`, ['analyst', 'ciso', 'admin']],
   ['delete',`/api/v1/controls/${U}/components/${U}`, ['analyst', 'ciso', 'admin']],
@@ -62,21 +62,21 @@ const MATRIX = [
   // maturity-cap (now owner-assignment only; the v83 ceiling was retired): route guard
   // is controls.read, owner assignment needs controls.write inside. An empty body 400s
   // (owner_user_id required) before the write gate, so all read roles pass; non-read 403.
-  ['patch',`/api/v1/controls/${U}/maturity-cap`, ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'owner', 'soc']],
+  ['patch',`/api/v1/controls/${U}/maturity-cap`, ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'owner', 'soc']],
   ['patch',`/api/v1/controls/${U}`, ['analyst', 'ciso', 'admin']],
   // Security solution patterns (v176): read with the library, a part's slot set by the security team.
-  ['get',  '/api/v1/controls/solution-patterns', ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'owner', 'soc']],
+  ['get',  '/api/v1/controls/solution-patterns', ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'owner', 'soc']],
   ['patch',`/api/v1/controls/solutions/${U}/parts/${U}`, ['analyst', 'ciso', 'admin']],
-  ['get',  `/api/v1/controls/${U}`, ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'owner', 'soc']],
+  ['get',  `/api/v1/controls/${U}`, ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'owner', 'soc']],
 
   // ── assets (canView incl. owner; canCreate excludes owner; canAdmin = ciso/admin) ──
-  ['get',  '/api/v1/assets', ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  '/api/v1/assets', ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   ['post', '/api/v1/assets', ['ciso', 'admin', 'consultant', 'iam']],
-  ['get',  `/api/v1/assets/${U}`, ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  `/api/v1/assets/${U}`, ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   ['put',  `/api/v1/assets/${U}`, ['ciso', 'admin', 'consultant', 'iam']],
   ['put',  `/api/v1/assets/${U}/rate`, ['ciso', 'admin', 'consultant', 'iam']],
   ['delete',`/api/v1/assets/${U}`, ['ciso', 'admin']],
-  ['get',  `/api/v1/assets/${U}/suggested-impact-tables`, ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  `/api/v1/assets/${U}/suggested-impact-tables`, ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   ['post', `/api/v1/assets/${U}/impact-tables`, ['ciso', 'admin', 'consultant', 'iam']],
   ['delete',`/api/v1/assets/${U}/impact-tables/${U}`, ['ciso', 'admin', 'consultant', 'iam']],
 
@@ -96,17 +96,17 @@ const MATRIX = [
   // controller-scoped (custom guard / in-handler) — covered by bilPublish test.
 
   // ── components ──
-  ['get',  '/api/v1/components', ['analyst', 'ciso', 'consultant', 'admin', 'iam', 'soc']],
+  ['get',  '/api/v1/components', ['analyst', 'ciso', 'siro', 'consultant', 'admin', 'iam', 'soc']],
   ['post', '/api/v1/components', ['analyst', 'ciso', 'admin', 'iam']],
   ['delete',`/api/v1/components/${U}`, ['analyst', 'ciso', 'admin', 'iam']],
 
   // ── graph ──
 
   // ── services ──
-  ['get',  '/api/v1/services', ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
-  ['get',  '/api/v1/services/shared', ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  '/api/v1/services', ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  '/api/v1/services/shared', ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   ['post', '/api/v1/services', ['analyst', 'ciso', 'admin', 'consultant', 'iam']],
-  ['get',  `/api/v1/services/${U}`, ['analyst', 'ciso', 'consultant', 'iam', 'owner', 'admin', 'soc']],
+  ['get',  `/api/v1/services/${U}`, ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   // v104: a service is composed of SYSTEMS. The available-information-assets /
   // information-assets endpoints are gone; an asset reaches a service by being in
   // one of its systems, so there is nothing to link from the asset side either.
@@ -121,9 +121,9 @@ const MATRIX = [
   ['delete',`/api/v1/services/${U}/adopt`, ['analyst', 'ciso', 'iam', 'admin']],
 
   // ── systems (canView incl. owner+secretary; canAdmin = ciso/admin) ──
-  ['get',  '/api/v1/systems', ['ciso', 'admin', 'analyst', 'consultant', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  '/api/v1/systems', ['ciso', 'siro', 'admin', 'analyst', 'consultant', 'iam', 'owner', 'secretary', 'soc']],
   ['post', '/api/v1/systems', ['ciso', 'admin', 'analyst', 'consultant', 'iam']],
-  ['get',  `/api/v1/systems/${U}`, ['ciso', 'admin', 'analyst', 'consultant', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/systems/${U}`, ['ciso', 'siro', 'admin', 'analyst', 'consultant', 'iam', 'owner', 'secretary', 'soc']],
   ['put',  `/api/v1/systems/${U}`, ['ciso', 'admin', 'analyst', 'consultant', 'iam']],
   ['delete',`/api/v1/systems/${U}`, ['ciso', 'admin']],
   ['post', `/api/v1/systems/${U}/components`, ['ciso', 'admin', 'analyst', 'consultant', 'iam']],
@@ -210,10 +210,10 @@ const MATRIX = [
   ['delete', '/api/v1/reports/tolerances/exposure.above_owner_max', ['siro', 'admin']],
   ['get',  `/api/v1/suppliers/${U}`, ALL],
   ['get',  `/api/v1/suppliers/relationships?system_id=${U}`, ALL],
-  ['post', '/api/v1/suppliers', ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
-  ['patch',`/api/v1/suppliers/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
-  ['post', `/api/v1/suppliers/${U}/relationships`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
-  ['patch',`/api/v1/suppliers/relationships/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
+  ['post', '/api/v1/suppliers', ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
+  ['patch',`/api/v1/suppliers/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
+  ['post', `/api/v1/suppliers/${U}/relationships`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
+  ['patch',`/api/v1/suppliers/relationships/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
   // v143 — the per-type control sets: read with suppliers, edited with the control catalogue.
   ['get',  '/api/v1/suppliers/objectives', ALL],
   ['post', '/api/v1/suppliers/objectives', ['admin', 'ciso', 'analyst']],
@@ -226,8 +226,8 @@ const MATRIX = [
   ['delete',`/api/v1/controls/${U}/patterns/${U}/parts/${U}`, ['admin', 'ciso', 'analyst']],
   // v148 — the security architecture library is library work (controls.write);
   // reading it follows the catalogue (controls.read).
-  ['get',   '/api/v1/architecture', ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'soc']],
-  ['get',   '/api/v1/architecture/system-patterns', ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'soc']],
+  ['get',   '/api/v1/architecture', ['admin', 'ciso', 'siro', 'analyst', 'iam', 'owner', 'consultant', 'soc']],
+  ['get',   '/api/v1/architecture/system-patterns', ['admin', 'ciso', 'siro', 'analyst', 'iam', 'owner', 'consultant', 'soc']],
   ['post',  '/api/v1/architecture/rules', ['admin', 'ciso', 'analyst']],
   ['delete',`/api/v1/architecture/rules/${U}`, ['admin', 'ciso', 'analyst']],
   // v178: a component's roles (the template) are an architect's; a rule's system pattern triggers the security team's.
@@ -236,13 +236,13 @@ const MATRIX = [
   ['post',  `/api/v1/architecture/rules/${U}/patterns`, ['admin', 'ciso', 'analyst']],
   ['post',  '/api/v1/architecture/builds', ['admin', 'ciso', 'analyst']],
   // …while choosing a solution and applying a build are edits to the system.
-  ['get',   `/api/v1/systems/${U}/security`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'secretary', 'soc']],
+  ['get',   `/api/v1/systems/${U}/security`, ['admin', 'ciso', 'siro', 'analyst', 'iam', 'owner', 'consultant', 'secretary', 'soc']],
   ['put',   `/api/v1/systems/${U}/solution-choices/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'consultant']],
   ['post',  `/api/v1/systems/${U}/builds/${U}/apply`, ['admin', 'ciso', 'analyst', 'iam', 'consultant']],
   // v144 — evidence is recorded with suppliers.write (seat-gated; the bogus id 404s for IAM/IAO).
-  ['post', `/api/v1/suppliers/relationships/${U}/evidence`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
-  ['patch',`/api/v1/suppliers/evidence/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
-  ['delete',`/api/v1/suppliers/evidence/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant', 'siro']],
+  ['post', `/api/v1/suppliers/relationships/${U}/evidence`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
+  ['patch',`/api/v1/suppliers/evidence/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
+  ['delete',`/api/v1/suppliers/evidence/${U}`, ['admin', 'ciso', 'analyst', 'iam', 'owner', 'consultant']],
   // …and its finding, with the same authorities as the other findings.
   ['get',  '/api/v1/findings/supplier-assurance', ALL],
   ['post', `/api/v1/findings/supplier-assurance/${U}/actions`, ['ciso', 'analyst', 'iam', 'owner']],
@@ -254,8 +254,8 @@ const MATRIX = [
   ['post', `/api/v1/findings/document-review/${U}/exceptions`, ['admin', 'ciso', 'siro']],
 
   // ── risks ──
-  ['get',  `/api/v1/risks/${U}`, ['ciso', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
-  ['get',  `/api/v1/risks/${U}/answer`, ['ciso', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/risks/${U}`, ['ciso', 'siro', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/risks/${U}/answer`, ['ciso', 'siro', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
   ['post', '/api/v1/risks', ['ciso', 'analyst', 'admin']],
   ['post', `/api/v1/risks/${U}/components`, ['ciso', 'analyst', 'admin']],
   ['delete',`/api/v1/risks/${U}/components/${U}`, ['ciso', 'analyst', 'admin']],
@@ -275,7 +275,7 @@ const MATRIX = [
   // the coverage gap and drains item by item.
   ['get',  `/api/v1/risks/${U}/action-items/candidates`, ['ciso', 'analyst', 'admin']],
   ['post', `/api/v1/risks/${U}/actions/from-gap`, ['ciso', 'analyst', 'admin']],
-  ['get',  `/api/v1/risks/${U}/actions`, ['ciso', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/risks/${U}/actions`, ['ciso', 'siro', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
   ['patch',`/api/v1/risks/${U}/action-items/${U}`, ['ciso', 'analyst', 'admin']],
   // accept = actions.adopt (the CISO's freeze-and-snapshot act).
   ['post', `/api/v1/risks/${U}/actions/${U}/accept`, ['ciso', 'admin']],
@@ -288,7 +288,7 @@ const MATRIX = [
   // by the endpoint's own behaviour (403 'Only the CISO, a risk analyst, or the
   // system owner can complete an item.').
   ['post', `/api/v1/risks/${U}/action-items/${U}/complete`, ALL],
-  ['get',  `/api/v1/risks/${U}/residual-history`, ['ciso', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/risks/${U}/residual-history`, ['ciso', 'siro', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
   // Accepting a risk above appetite is a GOVERNANCE act, not a departmental one
   // (v107, docs/risk-ownership.md): the party who lives with the risk must not
   // sign it off. The IAO owns every risk in their department and is Consulted,
@@ -297,7 +297,7 @@ const MATRIX = [
   ['post', `/api/v1/risks/${U}/exceptions`, ['ciso', 'admin', 'siro']], // canAccept
   ['patch',`/api/v1/risks/${U}/exceptions/${U}/renew`, ['ciso', 'admin', 'siro']],
   ['patch',`/api/v1/risks/${U}/exceptions/${U}/revoke`, ['ciso', 'admin', 'siro']],
-  ['get',  `/api/v1/risks/${U}/exceptions`, ['ciso', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
+  ['get',  `/api/v1/risks/${U}/exceptions`, ['ciso', 'siro', 'analyst', 'admin', 'iam', 'owner', 'secretary', 'soc']],
   ['delete',`/api/v1/risks/${U}/actions/${U}`, ['ciso', 'analyst', 'admin']],
   // DELETE /api/v1/risks/:id retired in v100 — replaced by POST /risks/:id/retire
   // (above), which requires a reason. An ending with no recorded reason is what
@@ -332,9 +332,9 @@ const MATRIX = [
 
   // ── knowledge (knowledge.query — org-wide roles + IAM/IAO since v88) ──
   ['get',  '/api/v1/knowledge/enrich', ['admin', 'ciso', 'analyst', 'consultant', 'soc', 'iam', 'owner']],
-  ['get',  '/api/v1/knowledge/search?q=ad', ['admin', 'ciso', 'analyst', 'consultant', 'soc', 'iam', 'owner']],
+  ['get',  '/api/v1/knowledge/search?q=ad', ['admin', 'ciso', 'siro', 'analyst', 'consultant', 'soc', 'iam', 'owner']],
   // graph seed needs systems.read too → soc (knowledge.query only) 403s on the seed
-  ['get',  `/api/v1/knowledge/graph/system/${U}`, ['admin', 'ciso', 'analyst', 'consultant', 'iam', 'owner', 'soc']],
+  ['get',  `/api/v1/knowledge/graph/system/${U}`, ['admin', 'ciso', 'siro', 'analyst', 'consultant', 'iam', 'owner', 'soc']],
 
   // ── departments (canManage = admin/ciso) ──
   ['post', '/api/v1/departments', ['admin', 'ciso']],

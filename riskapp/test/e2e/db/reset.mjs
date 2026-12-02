@@ -98,7 +98,13 @@ const wantClone = process.argv.includes('--clone');
 // from the one migrated and seeded below (see the commenting PR's bug list).
 if (wantClone || !testDbExists()) {
   console.log(`→ Recreating empty ${cfg.database}…`);
-  execFileSync('bash', [CLONE_SH], { env, stdio: 'inherit' });
+  // Tell the script which server and database, not only the password: with
+  // PGPASSWORD set it skips .env and would fall back to localhost:5432, a
+  // different cluster from the one TEST_DATABASE_URL names.
+  execFileSync('bash', [CLONE_SH], {
+    env: { ...env, PGHOST: cfg.host, PGPORT: cfg.port, PGUSER: cfg.user, TEST_DB: cfg.database },
+    stdio: 'inherit',
+  });
 }
 
 // Build/upgrade the schema via the migration runner (baseline on a fresh DB,
