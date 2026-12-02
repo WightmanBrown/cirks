@@ -13,6 +13,15 @@
 //   R8 where to build relationships, by department
 // R5, where unknown risk is hiding, is computeUnknown(): the CISO's C3, one
 // report for both roles (decision 5). R4, the what-if, is not built (decision 4).
+//
+// Exports computeAnalyst(userIds, who), computeUnknown(), analystRecord(userIds)
+// and DEFINITION_VER. Used by GET /reports/analyst and /reports/unknown
+// (src/routes/reports/index.js); the route decides userIds (the analyst
+// themself, one chosen analyst, or the whole team). Reads risks, systems,
+// threats, system_threats, system_controls, control_threats,
+// risk_control_probability, risk_residual_history, audit_log, security
+// actions and items, meetings, departments, users and several finding views,
+// and runs computeCiso() whole. Writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
@@ -20,17 +29,23 @@ const { computeCiso } = require('./ciso');
 const { answerOf } = require('./department');
 
 const DEFINITION_VER = 1;
-const RECORD_DAYS = 365;
-const TOP = 10;
+const RECORD_DAYS = 365;  // the "my record" window
+const TOP = 10;           // rows returned per work group
+// Open action (alias a); a copy of OPEN_ACTION in riskRows.js.
 const OPEN = `a.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')`;
 
 // A score from probabilities and impacts per dimension, through the risk
 // trigger's own function. $p / $i are SQL expressions with a {d} placeholder.
+// Each dimension is impact x probability clamped to 1-25; a NULL probability
+// or impact counts as 1. Returns SQL text, so p and i must be constants.
 const score = (p, i) => `derive_summary_score(${['c', 'i', 'a'].map((d) =>
   `GREATEST(1, LEAST(25, COALESCE(${i.replace(/\{d\}/g, d)}, 1) * COALESCE(${p.replace(/\{d\}/g, d)}, 1)))::smallint`).join(', ')})`;
 
 // Objective-on-risk pairs where the objective counters the risk's threat on
 // its system and nobody has judged what it achieves there.
+// Counts every recorded objective except not_applicable, including ones not
+// in place (missing): judging what an objective WOULD do is what makes a fix
+// rankable. One row per risk; `objectives` is how many are unjudged.
 const UNJUDGED_SQL = `
   SELECT r.id AS risk_id, r.risk_score AS score, r.identified_by, s.id AS system_id, s.name AS system_name,
          s.department_id, t.name AS threat_name, COUNT(*)::int AS objectives
@@ -44,6 +59,10 @@ const UNJUDGED_SQL = `
    GROUP BY r.id, r.risk_score, r.identified_by, s.id, s.name, s.department_id, t.name`;
 
 // ── R5: where unknown risk is hiding (the CISO's C3) ─────────────────────────
+// No inputs. Returns { generated_at, thresholds, groups[], high_unjudged }.
+// Each group is { key, label, count, who, rows (first 25) }. "Not assessed"
+// means no risk has EVER existed for the system and threat; a retired risk
+// still counts as assessed.
 async function computeUnknown() {
   const [{ rows: [cfg] }, { rows: unassessed }, { rows: noThreats }, { rows: unjudged }, { rows: noAssets },
          { rows: ratings }, { rows: unrated }, { rows: scope }, { rows: review }, { rows: pending }, { rows: depts }] = await Promise.all([
@@ -104,8 +123,16 @@ async function computeUnknown() {
 }
 
 // ── R7: what CIRKS records under a person's name ─────────────────────────────
+//   userIds  array of user UUIDs (one analyst, or the team)
+// Returns { days, risks_identified, risks_identified_recent, judgements_set,
+// scores_lowered, points_removed, scores_raised, actions_built,
+// actions_completed, findings_acted, meetings_attended }.
 async function analystRecord(userIds) {
+  // SQL text for "RECORD_DAYS days ago"; RECORD_DAYS is a constant.
   const since = `now() - interval '${RECORD_DAYS} days'`;
+  // h: each score change the person made in the window, as a before and
+  // after summary score. A change with no earlier probability (the first
+  // judgement) is left out.
   const { rows: [r] } = await query(`
     WITH h AS (
       SELECT ${score('h.prev_probability_{d}', 'COALESCE(h.prev_residual_imp_{d}, s.impact_{d})')} AS before,
@@ -131,6 +158,13 @@ async function analystRecord(userIds) {
 }
 
 // ── The page ─────────────────────────────────────────────────────────────────
+//   userIds  array of user UUIDs whose work this is
+//   who      passed straight back in the result (the route's description of
+//            whose page it is)
+// Returns { generated_at, definition_ver, who, thresholds, headline, work[],
+// findings, actions[], quality, record, benefit, relationships[] }.
+// Slow by design: it runs RISKS_SQL, a dozen more queries, computeCiso() and
+// analystRecord().
 async function computeAnalyst(userIds, who) {
   const [{ rows: [cfg] }, { rows: allRisks }] = await Promise.all([
     query(`SELECT mandatory_action_score FROM org_config LIMIT 1`),
@@ -145,6 +179,8 @@ async function computeAnalyst(userIds, who) {
     query(`SELECT r.id, r.identified_by, r.validation_status::text AS validation_status, r.validation_notes, r.review_date,
                   (r.review_date < CURRENT_DATE) AS past_review,
                   r.updated_at, r.created_at FROM risks r WHERE r.is_active AND r.identified_by = ANY($1::uuid[])`, [userIds]),
+    // Every return of a risk ever recorded (not only this analyst's), newest
+    // first; used for the reason a risk was returned. Grows with the audit log.
     query(`SELECT a.entity_id AS risk_id, a.created_at, a.human_narrative FROM audit_log a
             WHERE a.action::text = 'return_risk' ORDER BY a.created_at DESC`),
     query(UNJUDGED_SQL),
@@ -191,6 +227,7 @@ async function computeAnalyst(userIds, who) {
                    UNION ALL SELECT s.id, 'no_assets' FROM systems s WHERE NOT EXISTS (SELECT 1 FROM system_assets sa WHERE sa.system_id = s.id)) x
              JOIN systems s ON s.id = x.system_id AND s.is_active
             GROUP BY s.department_id`),
+    // Per department: systems owned by another department that its services use.
     query(`SELECT bs.department_id, COUNT(DISTINCT s.id)::int AS n FROM business_service_systems bss
              JOIN business_services bs ON bs.id = bss.service_id AND bs.is_active
              JOIN systems s ON s.id = bss.system_id AND s.department_id IS DISTINCT FROM bs.department_id
@@ -198,11 +235,14 @@ async function computeAnalyst(userIds, who) {
   ]);
 
   const riskById = new Map(allRisks.map((r) => [r.id, r]));
+  // "System — Threat" for a risk id, or null when it is not an active risk.
   const label = (id) => { const r = riskById.get(id); return r ? `${r.system_name} — ${r.threat_name}` : null; };
   const myIds = new Set(ident.map((r) => r.id));
   const mineRisks = allRisks.filter((r) => myIds.has(r.id));
+  // risk id -> the newest return (the query is newest first, so the first seen wins).
   const lastReturn = new Map();
   for (const x of returned) if (!lastReturn.has(x.risk_id)) lastReturn.set(x.risk_id, x);
+  // Risks returned at least once: a validated risk not in here passed first time.
   const everSet = new Set(everReturned.map((x) => x.risk_id));
   const noAssetSet = new Set(noAsset.map((x) => x.risk_id));
 
@@ -243,6 +283,8 @@ async function computeAnalyst(userIds, who) {
     },
     timeliness: {
       past_review: work.find((g) => g.key === 'review').count,
+      // Uses updated_at, so any edit to the risk counts as assessing it. For
+      // an even count this takes the upper of the two middle values.
       median_days_since_assessed: (() => {
         const ages = ident.map((r) => Math.floor((Date.now() - new Date(r.updated_at).getTime()) / 864e5)).sort((a, b) => a - b);
         return ages.length ? ages[Math.floor(ages.length / 2)] : null;
@@ -266,6 +308,8 @@ async function computeAnalyst(userIds, who) {
     return {
       department_id: d.id, department_name: d.name, owner_names: d.owner_names, iam_names: d.iam_names,
       risks: rs.length, at_or_above_action: at.length, unanswered: at.filter((r) => answerOf(r) === 'nothing').length,
+      // Mixed units: unassessed counts (system, threat) pairs, the others
+      // systems, and the unjudged term risks.
       unknown: u.unassessed + u.no_threats + u.no_assets + (unjudgedByDept.get(d.id) || 0),
       shared_systems_used: dep.get(d.id) || 0,
     };

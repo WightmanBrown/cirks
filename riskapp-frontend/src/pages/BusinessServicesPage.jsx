@@ -1,5 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/BusinessServicesPage.jsx — the Business Services register: every
+// business service the user may see, with its owner, impact and highest risk.
+//
+// URL: /services. App.jsx lets any signed-in user reach it; which services come
+// back is decided by the API (services.read, department-scoped for IAM/IAO).
+// Address parameters: ?scope= and ?dept= (department filter, from
+// useDepartmentScope), ?selected=<id> (the row unfolded to its summary card,
+// from useSelectedRow).
+// Who can do what here (the API checks again and is the real authority):
+//   - create: the roles in `canEdit` below (CISO, risk analyst, admin,
+//     security consultant, IAM) — the roles that hold services.write by default;
+//   - delete: services.delete, plus the owning-department rule (see
+//     canDeleteService).
+//
+// API calls (../api):
+//   getBusinessServices()        GET    /services      — the list
+//   getBusinessService(id)       GET    /services/:id  — detail for an unfolded row
+//   createBusinessService(body)  POST   /services      — from the New Service dialog
+//   deleteBusinessService(id)    DELETE /services/:id  — bulk delete, one at a time
+//
+// Built from: Shell, DepartmentScopeFilter, ViewModeToggle (business/expert
+// view: expert shows separate C/I/A columns), SortableTh + useTableSort,
+// ServiceSummaryCard (the unfolded row), CiaBadge / RatingChip / RiskPill,
+// AssignedPerson, AddServiceModal (below).
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getBusinessServices, getBusinessService, createBusinessService, deleteBusinessService } from '../api';
@@ -43,12 +68,19 @@ const SERVICE_ACCESSORS = {
   risk:   (s) => s.max_risk_score,
 };
 
+// A risk band → its colour class. RiskPill shows the band word, or a dash for
+// a service with no scored risk.
 const RISK_CLASS = { critical: styles.riskCritical, high: styles.riskHigh, medium: styles.riskMedium, low: styles.riskLow };
 function RiskPill({ level }) {
   if (!level) return <span className={styles.riskNone}>—</span>;
   return <span className={`${styles.riskPill} ${RISK_CLASS[level] ?? ''}`}>{level}</span>;
 }
 
+// The "New Business Service" dialog. Props: onClose, onCreated(service) (the
+// page then opens the new service). Keeps the form fields, saving (disables
+// Create while the request runs) and error (the API's message, or a fallback,
+// shown in the dialog, which stays open). The department is not chosen here;
+// the API uses the creator's own department.
 function AddServiceModal({ onClose, onCreated }) {
   const [name, setName]           = useState('');
   const [description, setDesc]    = useState('');
@@ -101,6 +133,13 @@ function AddServiceModal({ onClose, onCreated }) {
   );
 }
 
+/**
+ * The page. State: services (the list from the API), loading, error (load
+ * failure, shown in place of the table), showAdd (New Service dialog open),
+ * detailCache (service id → full detail from GET /services/:id, fetched the
+ * first time a row is unfolded and kept so unfolding again is instant), and
+ * the bulk-delete state further down.
+ */
 export function BusinessServicesPage() {
   const { user, hasCapability } = useAuth();
   const navigate = useNavigate();
@@ -116,6 +155,9 @@ export function BusinessServicesPage() {
   const viewMode = useViewMode();
   const isExpert = viewMode.isExpert;
 
+  // A hard-coded role list, not hasCapability('services.write'): it matches
+  // the default grants today but will not follow an admin's change to them.
+  // Shows the read-only badge and hides "New Service" when false.
   const canEdit    = ['ciso', 'risk_analyst', 'admin', 'security_consultant', 'information_asset_manager'].includes(user?.role);
 
   // Deleting is NOT canEdit: an IAM may edit services but does not hold
@@ -137,6 +179,8 @@ export function BusinessServicesPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
+  // Tick or untick one row. A new Set each time, because React only re-renders
+  // when the state is a different object.
   const toggleForDelete = useCallback((id) => {
     setSelectedForDelete(s => {
       const n = new Set(s);
@@ -145,6 +189,10 @@ export function BusinessServicesPage() {
     });
   }, []);
 
+  // Delete the given rows after one confirmation listing (up to eight of) their
+  // names. Each success is unticked straight away; failures are collected and
+  // reported together in deleteError, with the API's reason for each. The list
+  // is reloaded at the end whatever happened.
   async function handleBulkDelete(rows) {
     const names = rows.map(r => r.name);
     const preview = names.slice(0, 8).join('\n  • ');
@@ -176,8 +224,13 @@ export function BusinessServicesPage() {
     }
     await load();
   }
+  // Roles that work across all departments see every department by default;
+  // everyone else starts filtered to their own department.
   const isCrossDept = CROSS_DEPT_ROLES.has(user?.role);
 
+  // Fetch the list. The API's error message is shown when it sends one.
+  // useCallback with no dependencies: `load` never changes, so the effect
+  // below runs once on mount.
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -194,18 +247,24 @@ export function BusinessServicesPage() {
   useEffect(() => { load(); }, [load]);
 
   // Lazy-fetch detail (linked information assets, impact tables) when a row
-  // is expanded — same pattern as systems.
+  // is expanded — same pattern as systems. Re-runs when the unfolded row
+  // changes, and when the cache changes (which is then a no-op because the row
+  // is cached). `cancelled` stops a slow reply landing after the effect has
+  // been cleaned up. A failed fetch is ignored: the card shows the list row's
+  // fields only.
   useEffect(() => {
     if (!selectedId || detailCache[selectedId]) return;
     let cancelled = false;
     getBusinessService(selectedId)
-      .then(d => {
-        if (!cancelled) setDetailCache(prev => ({ ...prev, [selectedId]: d }));
+      .then(detail => {
+        if (!cancelled) setDetailCache(prev => ({ ...prev, [selectedId]: detail }));
       })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [selectedId, detailCache]);
 
+  // Department / "Adopted" filtering; the choice lives in the address (?scope=,
+  // ?dept=). scopeCtl is spread into DepartmentScopeFilter as its props.
   const scopeCtl = useDepartmentScope({
     rows: services,
     userDeptId: user?.department_id,
@@ -215,6 +274,8 @@ export function BusinessServicesPage() {
 
   const filtered = scopeCtl.filtered;
 
+  // Column sort, kept in memory only (not the address). With no column chosen
+  // the list runs highest risk first, then highest mean impact, then by name.
   const { sorted, sortKey, sortDir, toggleSort, clearSort } =
     useTableSort(filtered, { accessors: SERVICE_ACCESSORS, defaultCompare: byMaxRiskThenMeanEffectiveCiaThenName });
 
@@ -228,6 +289,7 @@ export function BusinessServicesPage() {
     if (!isExpert && ['c', 'i', 'a'].includes(sortKey)) clearSort();
   }, [isExpert, sortKey, clearSort]);
 
+  // After creating, go straight to the new service so the user can fill it in.
   function handleCreated(svc) {
     setShowAdd(false);
     navigate(`/services/${svc.id}`);
@@ -246,6 +308,9 @@ export function BusinessServicesPage() {
                   so the service has no derived impact. Previously this counted a
                   stored impact-table link that fed no score and was auto-attached
                   to every service, so it flagged work that changed nothing. */}
+              {/* has_impact_tables keeps its old API field name; it is now true
+                  when at least one information asset on the service's systems
+                  has an impact rating. */}
               {services.filter(s => !s.has_impact_tables).length > 0 &&
                 <span className={styles.warning}>
                   {' '}· {services.filter(s => !s.has_impact_tables).length} with unrated assets
@@ -339,6 +404,8 @@ export function BusinessServicesPage() {
             <tbody>
               {sorted.map(svc => {
                 const isSelected = selectedId === svc.id;
+                // How many columns the summary row must span: 8 with C/I/A
+                // shown, 6 with the single Impact column, plus the tick-box column.
                 const colCount   = (isExpert ? 8 : 6) + (canDeleteAny ? 1 : 0);
                 return (
                   <React.Fragment key={svc.id}>

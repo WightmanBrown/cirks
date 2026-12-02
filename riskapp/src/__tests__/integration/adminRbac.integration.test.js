@@ -22,7 +22,8 @@ afterAll(async () => {
         await c.query('INSERT INTO role_permissions (role, capability_key, scope) VALUES ($1,$2,$3)', [role, cap.key, cap.scope]);
       }
     }
-    await c.query('UPDATE sod_rules SET enabled = FALSE');
+    await c.query('UPDATE sod_rules SET enabled = TRUE, changed_by = NULL, changed_at = NULL, change_reason = NULL');
+    await c.query("DELETE FROM audit_log WHERE entity_type = 'sod_rule'");
     await c.query('UPDATE org_config SET department_isolation = FALSE');
     await c.query('COMMIT');
   } catch (e) {
@@ -92,20 +93,41 @@ describe('admin RBAC API — editing grants applies live', () => {
 });
 
 describe('admin RBAC API — SoD + isolation toggles', () => {
-  test('toggles a SoD rule', async () => {
+  test('switches a SoD rule off, recording who, when and why, and audits it (H-22)', async () => {
     const res = await request(app)
       .patch('/api/v1/admin/rbac/sod-rules/exception.accept')
       .set('Authorization', `Bearer ${tokenFor('admin')}`)
-      .send({ enabled: true });
+      .send({ enabled: false, reason: 'One-person pilot: the owner also accepts' });
     expect(res.status).toBe(200);
-    expect(res.body.enabled).toBe(true);
+    expect(res.body).toMatchObject({ key: 'exception.accept', enabled: false, change_reason: 'One-person pilot: the owner also accepts' });
+    expect(res.body.changed_by_name).toBeTruthy();
+    expect(res.body.changed_at).toBeTruthy();
     const { rows } = await query("SELECT enabled FROM sod_rules WHERE key='exception.accept'");
-    expect(rows[0].enabled).toBe(true);
+    expect(rows[0].enabled).toBe(false);
+    const { rows: audit } = await query(
+      `SELECT old_value, new_value, human_narrative FROM audit_log
+        WHERE entity_type = 'sod_rule' AND entity_label = 'exception.accept' ORDER BY created_at DESC LIMIT 1`);
+    expect(audit[0]).toMatchObject({ old_value: 'on', new_value: 'off' });
+    expect(audit[0].human_narrative).toMatch(/switched off\. Reason: One-person pilot: the owner also accepts/);
+  });
+
+  test('a rule is not changed without a reason', async () => {
+    const res = await request(app).patch('/api/v1/admin/rbac/sod-rules/role.grant')
+      .set('Authorization', `Bearer ${tokenFor('admin')}`).send({ enabled: false, reason: '  ' });
+    expect(res.status).toBe(400);
+    const { rows } = await query("SELECT enabled, changed_at FROM sod_rules WHERE key='role.grant'");
+    expect(rows[0]).toEqual({ enabled: true, changed_at: null });
+  });
+
+  test('GET shows each rule with its last change', async () => {
+    const res = await adminGet();
+    const rule = res.body.sod_rules.find((r) => r.key === 'exception.accept');
+    expect(rule).toMatchObject({ enabled: false, change_reason: 'One-person pilot: the owner also accepts' });
   });
 
   test('404 for an unknown SoD rule', async () => {
     const res = await request(app).patch('/api/v1/admin/rbac/sod-rules/nope.nope')
-      .set('Authorization', `Bearer ${tokenFor('admin')}`).send({ enabled: true });
+      .set('Authorization', `Bearer ${tokenFor('admin')}`).send({ enabled: true, reason: 'test' });
     expect(res.status).toBe(404);
   });
 

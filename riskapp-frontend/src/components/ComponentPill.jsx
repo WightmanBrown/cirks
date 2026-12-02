@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ComponentPill.jsx — two small ways of drawing a PPITF component
+// (people, process, policies & documents, technology, facility):
+//   ComponentPill — a component's name in a pill of its type's colour, with
+//                   optional status dot, action button and remove button.
+//                   Used by: pages/RiskDetailPage.jsx.
+//   TypeBadge     — THE way to show a component's type (CLAUDE.md: never print
+//                   a component type as plain text). Used by many pages and
+//                   components: RiskControlsDiagram, DeliveryPatternsSection,
+//                   SystemPatternsPage, SystemDetailPage, ActionRollUpPage,
+//                   SystemCreateWizard, RiskDetailPage, ArchitecturePages,
+//                   SecuritySolutionDetailPage, SecuritySolutionWizard,
+//                   FindingsPage.
+// Colours are CSS tokens from utils/componentColors.js. No API calls.
 import { getComponentColor } from '../utils/componentColors';
 import { componentTypeLabel, componentTypeShort } from '../utils/componentTypes';
 import styles from './ComponentPill.module.css';
 
+// Component status -> colour of the status dot. Anything else is "unknown".
 const STATUS_COLOR = {
   operational:    'var(--state-operational)',
   degraded:       'var(--state-degraded)',
@@ -17,6 +32,12 @@ const STATUS_COLOR = {
  *
  * solid:  full type-color background (matches graph nodes)
  * subtle: translucent bg + type-color border (non-highlighted state)
+ *
+ * Props: component ({ name, component_type, status }), variant, showStatus
+ * (draws the status dot from component.status), onAction + actionLabel (a
+ * small button, default "Mark"), onRemove (an × button), onClick (makes the
+ * whole pill a keyboard-usable button), title, className. The inner buttons
+ * stop the click reaching the pill's own onClick.
  */
 export function ComponentPill({
   component,
@@ -33,6 +54,9 @@ export function ComponentPill({
 
   const style = variant === 'solid'
     ? { background: bg, borderColor: border, color: text }
+    // Meant as the type colour at ~15% opacity ("26" is hex alpha). But `bg` is
+    // a CSS variable, so this produces "var(--ppitf-…)26", which the browser
+    // rejects: the subtle pill gets no background at all. See the bug list.
     : { background: `${bg}26`, borderColor: border, color: 'var(--text-secondary)' };
 
   return (
@@ -84,6 +108,7 @@ export function ComponentPill({
  * badge (default): a filled chip, for a heading or a group.
  * text:            the type word in its colour, beside a component's name.
  * `label` long gives "Policies & documents"; short (default) gives "document".
+ * `small` makes the filled badge smaller. `type` is a component_type value.
  */
 export function TypeBadge({ type, small = false, variant = 'badge', label = 'short', className = '' }) {
   const { bg, text } = getComponentColor(type);

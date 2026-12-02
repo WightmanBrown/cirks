@@ -13,7 +13,11 @@
 // not marked as degraded". A control whose delivering component is missing is
 // not protecting anything, whatever its own row says — which is the same rule
 // the gap analysis already uses (docs/per-system-control-status.md).
+//
+// Input: the controls of GET /risks/gap (each with system_status, on_system,
+// delivery and components). Used by RiskDetailPage and RiskCreateModal.
 
+// The section names returned by classifyControl().group.
 export const OPERATIONAL = 'operational';
 export const IMPAIRED    = 'impaired';
 export const MISSING     = 'missing';

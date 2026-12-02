@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/RatingChip.jsx — the chip for a rating or a risk score, used
+// across the app (summary cards, diagrams, risk lists, the register, report
+// pages). No API calls, no state. Colours come from utils/riskColors.js and
+// words from utils/ratingScale.js, so a value reads the same everywhere.
 import { scoreColorClass, rawColorClass, chipClass, chipWordClass } from '../utils/riskColors';
 import { impactLabel, probabilityLabel, riskLabel } from '../utils/ratingScale';
 
@@ -18,6 +23,10 @@ import { impactLabel, probabilityLabel, riskLabel } from '../utils/ratingScale';
  *
  * Colour is always the same for a given value regardless of variant, so a
  * business "SEVERE" chip and an expert "5" chip read identically.
+ *
+ * A missing, zero or non-number value shows a dash (not yet rated). The word
+ * helpers already append the value ("Major (4)"); if one returns nothing, the
+ * bare value is shown.
  */
 export function RatingChip({ value, scale, variant = 'word' }) {
   const colorClass = scale === 'risk' ? scoreColorClass(value) : rawColorClass(value);

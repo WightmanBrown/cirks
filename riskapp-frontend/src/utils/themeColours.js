@@ -5,6 +5,9 @@
 // library such as Cytoscape cannot, so it asks for the current value here when
 // it draws. Reading at draw time means a change of theme reaches the graph on
 // its next render.
+//
+// Used by graphNodeStyle.js (the knowledge graph). Only a plain `var(--name)`
+// is recognised; `var(--name, fallback)` is passed through unchanged.
 
 // 'var(--name)' or '--name' → the colour the page currently gives it. Any other
 // string is returned unchanged. Outside a browser (tests) a name with no value

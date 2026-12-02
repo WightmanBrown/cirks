@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SwgSummaryWidget.jsx — the "Security Working Group" dashboard
+// widget (pages/DashboardPage.jsx; on most roles' dashboards). Shows the next
+// meeting (add to calendar, open your pack), a warning when your own
+// in-progress actions need a progress note before it, and a link to the
+// latest issued minutes. No props.
+//
+// API: getSwgSummary (GET /meetings/swg-summary, open to every signed-in
+// role), getMyInProgressActions, downloadMeetingIcal (GET
+// /meetings/:id/calendar.ics). The calendar file is fetched as a blob through
+// the authenticated client because the tokens live in localStorage, not
+// cookies, so a plain link would arrive without them (CLAUDE.md). Roles
+// without meeting access still read issued minutes at /swg/minutes/:id.
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getSwgSummary, downloadMeetingIcal, getMyInProgressActions } from '../api/index';
@@ -14,6 +27,8 @@ function formatYmd(ymd) {
   return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+// State: the summary (null until loaded, or when the load fails), loading,
+// icalBusy while the calendar file downloads, and needsUpdate (a count).
 export function SwgSummaryWidget() {
   const navigate = useNavigate();
   const [data,    setData]    = useState(null);
@@ -22,6 +37,8 @@ export function SwgSummaryWidget() {
   const [needsUpdate, setNeedsUpdate] = useState(0);
 
   useEffect(() => {
+    // The two calls are independent; a failure of either is ignored, so a failed
+    // summary reads as "None scheduled" / "No minutes issued yet".
     getSwgSummary()
       .then(setData)
       .catch(() => {})
@@ -41,6 +58,7 @@ export function SwgSummaryWidget() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `swg-${meeting.meeting_date}.ics`;
+      // Some browsers only follow a click on a link that is in the page.
       document.body.appendChild(a);
       a.click();
       a.remove();

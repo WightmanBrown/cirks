@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SystemThreatsDiagram.jsx — used by pages/SystemDetailPage.jsx
+// (Threats tab) and pages/ThreatDetailPage.jsx; ThreatSystemsDiagram and
+// ThreatControlsDiagram reuse its word maps and helpers. Draws through
+// RelationDiagram (THE box-and-stick diagram) and RiskGrid (THE
+// probability-impact grid); CLAUDE.md forbids drawing another of either.
+// No API calls: the page passes the three responses listed below.
+//
+// Props of SystemThreatsDiagram: system, security, controls (below);
+// selected, the key of the chosen source/category combination
+// ('<source>/<category>', 'none' for a blank part; the first is used when it
+// matches none); onSelect(key), onThreat(threat), onObjective(controlId or
+// null for "all of them"), onGrid, onAsset(assetId).
 import { RelationDiagram } from './RelationDiagram';
 import { RiskGrid } from './RiskGrid';
 import { RatingChip } from './RatingChip';
@@ -26,19 +39,31 @@ import { RatingChip } from './RatingChip';
 //   security  GET /systems/:id/security (objectives with the threats calling for them)
 //   controls  GET /systems/:id/controls (each objective's state on the system)
 
+// Words and stripe colours for a threat's source and category. Exported:
+// the threat-side diagrams use the same ones.
 export const SOURCE = { external: 'External', internal: 'Internal', natural: 'Natural' };
 export const CATEGORY = { deliberate: 'Deliberate', accidental: 'Accidental', environmental: 'Environmental' };
 export const STRIPE = { external: 'var(--graph-threat)', internal: 'var(--amber)', natural: 'var(--ppitf-facility)' };
+// The fixed reading order of the selector; anything else sorts last.
 const ORDER_S = ['external', 'internal', 'natural'];
 const ORDER_C = ['deliberate', 'accidental', 'environmental'];
+// At most this many objectives are drawn; the rest are one "N more" box.
 const MAX_OBJECTIVES = 6;
+// A control objective's status on a system (system_controls.status), in
+// words. 'not_recorded' is this file's own: the objective is not on the
+// system at all.
 export const STATE = { operational: 'in place', degraded: 'degraded', missing: 'missing', unknown: 'not checked',
   not_applicable: 'not applicable', not_recorded: 'not recorded' };
+// The statuses that count towards lowering a threat's likelihood.
 export const IN_PLACE = new Set(['operational', 'degraded']);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// A known key's word, an unknown one capitalised, a missing one "Not stated".
 const word = (map, k) => map[k] || (k ? k[0].toUpperCase() + k.slice(1) : 'Not stated');
+// The likelihood shown for a threat: the assessed risk's current figure, or
+// the threat's own when no risk has been assessed for it yet.
 const likelihoodOf = (t) => (t.assessed ? t.grid_likelihood : t.threat_likelihood);
 const top = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
+// 'CIRKS1.GV-01' -> 'GV-01': the shipped prefix only takes room in a tag.
 export const shortRef = (ref) => (ref ? ref.replace(/^CIRKS1\./, '') : null);
 
 // The combinations of source and category the system's threats fall in, in a
@@ -62,9 +87,17 @@ export function combinationsOf(threats) {
     }));
 }
 
+/**
+ * Builds the picture for the chosen combination. Columns: selector,
+ * threats, objectives, "Likelihood now", grid (the asset sits below the
+ * objectives, level with the grid). Returns { nodes, links, label } for
+ * RelationDiagram, plus `combos` and `chosen` for the page's list beneath.
+ * Exported for the tests.
+ */
 export function systemThreatsNodes(system, security, controls, selectedKey,
   { onSelect = () => {}, onThreat = () => {}, onObjective = () => {}, onGrid = () => {}, onAsset = () => {} } = {}) {
   const combos = combinationsOf(system.threats || []);
+  // findIndex gives -1 for an unknown key; fall back to the first combination.
   const sel = Math.max(0, combos.findIndex((c) => c.key === selectedKey));
   const chosen = combos[sel];
   const nodes = [];
@@ -83,15 +116,20 @@ export function systemThreatsNodes(system, security, controls, selectedKey,
   // The chosen layer: its threats, lined up with it where they can be.
   const threats = chosen.threats;
   const names = new Set(threats.map((t) => t.name));
+  // controls: objective id -> its status on this system.
   const status = new Map((controls || []).map((c) => [c.id, c.status]));
   const objectives = (security?.objectives || [])
+    // The security response names an objective's threats by name, not id.
     .filter((o) => (o.threats || []).some((n) => names.has(n)))
     .map((o) => ({ ...o, status: status.get(o.control_id) || 'not_recorded' }));
+  // In place first, then degraded, then missing or unknown, not applicable last.
   const rank = (o) => (o.status === 'operational' ? 0 : o.status === 'degraded' ? 1 : o.status === 'not_applicable' ? 3 : 2);
   objectives.sort((x, y) => rank(x) - rank(y) || x.title.localeCompare(y.title));
   const shown = objectives.slice(0, MAX_OBJECTIVES);
   const more = objectives.length - shown.length;
   const stack = Math.max(threats.length, shown.length + (more ? 1 : 0), 1);
+  // Centre the chosen layer's threats and objectives on its selector row, but
+  // never above the top of the picture.
   const base = Math.max(0, sel - (stack - 1) / 2);
   const mid = base + (stack - 1) / 2;
   const tBase = mid - (threats.length - 1) / 2;
@@ -142,13 +180,16 @@ export function systemThreatsNodes(system, security, controls, selectedKey,
   // On the right, the grid: these threats' risks counted square by square, the
   // likelihood dropping in from above and the impact from the side.
   const lastRow = Math.max(combos.length - 1, base + stack - 1);
+  // The grid sits below everything to its left, so lines can drop into it.
   const gridRow = Math.max(mid + 1.75, lastRow + 1.25);
+  // RiskGrid's countAt(impact, likelihood): assessed threats in that square.
   const count = (i, p) => assessed.filter((t) => t.grid_impact === i && t.grid_likelihood === p).length;
   nodes.push({ id: 'grid', col: 4, row: gridRow, w: 220, h: 212, framed: true,
     ariaLabel: `${system.name}: ${plural(assessed.length, 'risk')} from ${chosen.word.toLowerCase()} threats. Open the risk register.`,
     render: () => <RiskGrid size="small" countAt={count} label={system.name} named caption="risk count" ariaLabel={`${system.name}: risk count`} />,
     onClick: onGrid });
   links.push({ from: 'likelihood', to: 'grid', into: 'top', label: highest ? `likelihood ${highest}` : undefined });
+  // The asset rated highest is drawn as the source of the impact.
   const assets = [...(system.information_assets || [])].sort((x, y) => top(y) - top(x) || x.name.localeCompare(y.name));
   const a = assets[0];
   nodes.push(a ? {
@@ -168,6 +209,7 @@ export function systemThreatsNodes(system, security, controls, selectedKey,
   return { nodes, links, label, combos, chosen };
 }
 
+// The component: computes the picture and draws it.
 export function SystemThreatsDiagram({ system, security, controls, selected, onSelect, onThreat, onObjective, onGrid, onAsset }) {
   const { nodes, links, label } = systemThreatsNodes(system, security, controls, selected,
     { onSelect, onThreat, onObjective, onGrid, onAsset });

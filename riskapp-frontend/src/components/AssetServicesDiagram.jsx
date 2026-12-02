@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AssetServicesDiagram.jsx — used by
+// pages/InformationAssetDetailPage.jsx (Linked services tab). Draws through
+// RelationDiagram, THE box-and-stick diagram (CLAUDE.md). No API calls: the
+// page passes the asset it fetched.
+//
+// Props: asset (below); active, what the page has chosen: 'all' (the asset
+// box) or 'svc:<service id>'; onAsset, onService(id), onSystem(id).
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { departmentColour } from '../utils/departmentColour';
@@ -23,18 +31,30 @@ import { departmentColour } from '../utils/departmentColour';
 //          linked_services with system_ids)
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// Box titles longer than this wrap onto the detail line, so the detail is dropped.
 const fitsOneLine = (t) => (t || '').length <= 24;
+// The highest of C, I and A (0 when unrated).
 const top = (x) => Math.max(x.confidentiality ?? 0, x.integrity ?? 0, x.availability ?? 0);
 const chip = (v) => (v ? <RatingChip value={v} scale="impact" variant="number" /> : null);
+// The department that owns a service: its owning department after a
+// transfer, else the department it was made in. Exported for the page's list.
 export const ownerOf = (s) => s.owner_department_id || s.department_id;
 
+/**
+ * Builds the picture: asset, the systems holding it, the services those
+ * systems deliver that count it. Returns { nodes, links, label } for
+ * RelationDiagram, plus the chosen service. Exported for the tests.
+ */
 export function assetServicesNodes(asset, { active = null, onService = () => {}, onSystem = () => {}, onAsset = () => {} } = {}) {
   const services = asset.linked_services || [];
+  // The asset's services that this system delivers.
   const serving = (sysId) => services.filter((s) => (s.system_ids || []).includes(sysId));
   // Systems delivering the most of its services first; those delivering none last.
   const systems = [...(asset.linked_systems || [])].sort((x, y) => serving(y.id).length - serving(x.id).length
     || x.name.localeCompare(y.name));
   const sysRow = new Map(systems.map((s, k) => [s.id, k]));
+  // Each service is placed level with the average row of its systems (a
+  // service with none drawn goes to the bottom), so lines cross least.
   const centre = (s) => {
     const rows = (s.system_ids || []).filter((id) => sysRow.has(id)).map((id) => sysRow.get(id));
     return rows.length ? rows.reduce((a, b) => a + b, 0) / rows.length : systems.length;
@@ -61,6 +81,7 @@ export function assetServicesNodes(asset, { active = null, onService = () => {},
     nodes.push({ id: `y-${y.id}`, col: 1, row: yBase + k, kind: 'asset', stripe: departmentColour(y.department_id),
       tone: n ? null : 'quiet', ...(chosen ? (on ? { lit } : { faded: true }) : {}),
       tag: n ? `System · ${plural(n, 'service')}` : 'System · no service', title: y.name,
+      // A system's department is named only when it is not the asset's own.
       detail: y.department_id !== asset.department_id && fitsOneLine(y.name) ? y.department_name : null,
       ariaLabel: `${y.name}, ${y.department_name || 'no department'}: holds it for ${plural(n, 'of these services')}. Open it.`,
       onClick: () => onSystem(y.id) });
@@ -95,6 +116,7 @@ export function assetServicesNodes(asset, { active = null, onService = () => {},
   return { nodes, links, label, chosen };
 }
 
+// The component: computes the picture and draws it.
 export function AssetServicesDiagram({ asset, active, onService, onSystem, onAsset }) {
   const { nodes, links, label } = assetServicesNodes(asset, { active, onService, onSystem, onAsset });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

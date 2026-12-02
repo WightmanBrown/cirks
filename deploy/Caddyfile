@@ -11,9 +11,20 @@
 #   Self-signed / internal: CIRKS_TLS=tls internal   (air-gapped / no public DNS)
 #
 # CIRKS is a single origin: the SPA and /api/v1 are served by the same app.
+#
+# Used only with deploy/docker-compose.tls.yml, which mounts this file at
+# /etc/caddy/Caddyfile. {$NAME} is Caddy's syntax for an environment variable,
+# filled in when Caddy starts; the overlay passes CIRKS_DOMAIN and CIRKS_TLS.
+# After editing: `docker compose restart caddy`. Problems show in
+# `docker compose logs caddy` — ACME errors mean the domain does not point at
+# this machine, or ports 80/443 are not reachable from the internet.
+# Caddy keeps its certificates in the caddy_data volume.
 
 {$CIRKS_DOMAIN} {
+	# Compress responses for browsers that accept gzip.
 	encode gzip
 	{$CIRKS_TLS}
+	# `app` is the compose service name, resolved on the backend network. A 502
+	# from Caddy means the app container is not running or not yet listening.
 	reverse_proxy app:3000
 }

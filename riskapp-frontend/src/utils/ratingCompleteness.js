@@ -17,6 +17,8 @@
 //
 // Enforcement is deliberately soft (same decision): partial saves stay possible,
 // and the gap is surfaced rather than blocked. This is the surfacing.
+//
+// Input: rows of GET /assets. Used by pages/InformationAssetsPage.jsx.
 
 export const COMPLETE   = 'complete';
 export const PARTIAL    = 'partial';
@@ -32,7 +34,7 @@ export const NO_MANDATE = 'no_mandate';
 export function ratingCompleteness(a = {}) {
   const total  = Number(a.mandatory_tables_total ?? 0);
   const rated  = Number(a.mandatory_tables_rated ?? 0);
-  const anyRat = Number(a.rated_tables_total ?? 0) > 0;
+  const anyRat = Number(a.rated_tables_total ?? 0) > 0;  // rated against at least one table
 
   if (total === 0) {
     // Nothing is mandatory, so the only honest distinction left is rated or not.

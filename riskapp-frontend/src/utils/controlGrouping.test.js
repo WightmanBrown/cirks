@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Which section of the risk's coverage panel each control falls in, and why.
+// Run this file alone: npx vitest run src/utils/controlGrouping.test.js
 import { describe, it, expect } from 'vitest';
 import {
   classifyControl, groupControls, componentGaps,

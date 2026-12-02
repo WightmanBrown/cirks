@@ -2,6 +2,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// Router for /api/v1/controls — the control objective library and everything
+// that hangs off one objective: its components, threat links, rating, owner,
+// withdrawal, and the security solutions (delivery patterns) that deliver it.
+// The handlers live in the sibling *Controller.js files; this file only wires
+// URLs to them and puts a capability guard in front of each.
+//
+// Who can use it (default role matrix in auth/capabilityDefaults.js; an admin can
+// change it in role_permissions):
+//   controls.read   — admin, ciso, risk_analyst, security_consultant, IAM, IAO,
+//                     soc_analyst, security_architect
+//   controls.write  — admin, ciso, risk_analyst
+//   controls.import — admin
+//
+// Two pieces of middleware apply to every route here:
+//   - settleAfterWrite: after any successful non-GET request it runs
+//     settle_system_security(), which brings every system's security record up
+//     to date (objective statuses that follow a security solution, solutions
+//     counted as chosen) before the response is sent. So a write here can change
+//     system_controls rows the handler never touched, and those changes are
+//     audited by the database function.
+//   - uuidParam: :patternId and :partId must be UUIDs (400 otherwise). Note that
+//     :id, :controlId, :componentId and :threatLinkId are NOT guarded, so a
+//     malformed value there reaches Postgres and comes back as a 500.
+//
+// ORDER MATTERS: Express matches routes top to bottom, so fixed paths such as
+// /solutions and /import are registered before the '/:id' patterns, or ':id'
+// would swallow the word "solutions" as an id.
+
 const { Router }            = require('express');
 const authenticate          = require('../../middleware/authenticate');
 const { requireCapability } = require('../../auth/permissions');
@@ -29,6 +57,7 @@ router.use(authenticate);
 router.use(require('../../middleware/settleAfterWrite'));
 for (const [name, guard] of require('../../middleware/uuidParam')('patternId', 'partId')) router.param(name, guard);
 
+// canCreate guards every write, not just creation: it is controls.write.
 const canView   = requireCapability('controls.read');
 const canCreate = requireCapability('controls.write');
 const adminOnly = requireCapability('controls.import');
@@ -69,8 +98,10 @@ router.patch('/:id/patterns/:patternId',                  canCreate, patterns.up
 router.delete('/:id/patterns/:patternId',                 canCreate, patterns.deletePattern);
 router.post('/:id/patterns/:patternId/parts',             canCreate, patterns.addPart);
 router.delete('/:id/patterns/:patternId/parts/:partId',   canCreate, patterns.removePart);
-// Custom gating inside (control owner OR controls.write) — needs only authentication
-// + read visibility, not the write capability, so it is not canCreate-guarded here.
+// Sets the objective's responsible owner. Guarded only by canView here, but the
+// handler itself refuses anyone without controls.write (403), so in effect it
+// needs controls.write. (An earlier version also let the control's owner edit
+// the old per-system maturity cap; that path was retired with the cap.)
 router.patch('/:id/maturity-cap', canView, setMaturityCap);
 // Withdrawing a control from use (v131): one act, a required reason, and a
 // preview of what it would do — including which risks rise when it goes.

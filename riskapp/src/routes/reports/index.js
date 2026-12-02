@@ -5,13 +5,25 @@
 // Reports under Metrics & Reporting (docs/reporting-siro.md). Each report is a
 // query over the live register — derived on read, nothing stored — and reads
 // across every department, so the whole router sits behind reports.read
-// (admin, CISO, SIRO; v167).
+// (admin, CISO, SIRO, risk analyst; v167) — except the routes registered
+// above that guard: the question pages and the department/system reports,
+// which apply their own department rule (questionScope / readerDepartment).
 //
 // GET /reports/siro — the SIRO's report: decisions for the SIRO (report 2) and
 // exposure against the thresholds (report 1). GET /reports/board — the board
 // summary (report 9), at the end of this file. GET /reports/ciso — the CISO's
 // reports (src/reports/ciso.js). One score per risk read against
 // two thresholds from org_config, never split by C/I/A (owner, 2026-11-03).
+//
+// Most reports are computed in src/reports/*.js (outside this folder); this
+// file chooses the scope, validates the query string and passes the result on.
+// The SIRO report and the tolerance routes have their SQL here.
+// Tables read here: org_config, users, v_active_exceptions, exceptions,
+// v_escalated_exceptions, security_actions, departments, metric_snapshots,
+// v_user_roles. Written here: metric_tolerances and audit_log (tolerances only).
+//
+// Every route answers a malformed department/system id (Postgres error 22P02,
+// "invalid text representation") with 400 rather than 500.
 
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
@@ -45,6 +57,10 @@ router.use(authenticate);
 // The department a reports.department reader is looking at: their own unless
 // they may choose (admin, CISO, SIRO). Sends the refusal itself and returns
 // null when there is none.
+// Returns { departmentId, scope } where scope is 'all_depts' (may choose) or
+// 'own_dept'. Refusals: 400 "Choose a department" for a chooser who gave none
+// and has no department of their own; 403 for an own-department reader with
+// no department.
 async function readerDepartment(req, res) {
   const { scope } = can(req.user.role, 'reports.department');
   let departmentId = scope === 'all_depts' ? req.query.department_id || null : null;
@@ -64,6 +80,9 @@ async function readerDepartment(req, res) {
 // scope: a reports.read reader sees the organisation and may narrow it to a
 // department; a reader with only reports.department (an IAO or IAM) always sees
 // their own department. Sends the refusal itself and returns null when neither.
+// Returns { departmentId (null = whole organisation), can_choose }.
+// These question routes have no requireCapability guard of their own; this
+// function is the access check (403 for a role with neither capability).
 async function questionScope(req, res) {
   const org = can(req.user.role, 'reports.read');
   if (org.allowed && org.scope === 'all_depts') {
@@ -95,6 +114,8 @@ router.get('/coverage', async (req, res, next) => {
 // — where the risk sits: the risks in scope (or in one heat-map square, or at
 // or above a score) grouped by department, system and threat, with what the
 // committed work will move.
+// 400: a cell that is not two whole numbers 1–5, a min outside 1–25, or an
+// `only` filter other than 'decided_not_delivered'.
 router.get('/exposure', async (req, res, next) => {
   try {
     const who = await questionScope(req, res);
@@ -162,6 +183,8 @@ router.get('/changes', async (req, res, next) => {
   }
 });
 
+// GET /reports/department — see the comment above readerDepartment for the
+// rule. 404 when the department does not exist.
 router.get('/department', requireCapability('reports.department'), async (req, res, next) => {
   try {
     const who = await readerDepartment(req, res);
@@ -194,6 +217,9 @@ router.get('/systems', requireCapability('reports.department'), async (req, res,
 
 // GET /reports/systems/:id — one system's report (M2–M5, M7, M8). An IAM or IAO
 // may read their own department's systems only.
+// The report is computed before the department check, so an own-department
+// reader asking for another department's system gets 403 (not 404), which
+// does confirm that the system exists.
 router.get('/systems/:id', requireCapability('reports.department'), async (req, res, next) => {
   try {
     const { scope } = can(req.user.role, 'reports.department');
@@ -212,12 +238,23 @@ router.get('/systems/:id', requireCapability('reports.department'), async (req, 
   }
 });
 
+// Every route registered after this line also needs reports.read.
 router.use(requireCapability('reports.read'));
 
+// How many rows the SIRO report lists, and how close an acceptance's expiry
+// must be to count as "expiring soon".
 const TOP_RISKS = 10;
 const TOP_SYSTEMS = 10;
 const EXPIRING_DAYS = 90;
 
+// GET /reports/siro — see the file header. Returns { generated_at,
+// thresholds, exposure: { total, current, target, with_target, by_department,
+// top_risks, concentration }, decisions: { decided_not_delivered,
+// accept_not_recorded, no_decision, above_owner_max, acceptances, breaches,
+// signoff_pending } }. Five reads run in parallel: the thresholds, every live
+// risk (RISKS_SQL, src/reports/riskRows.js), the active RISK acceptances (with
+// how many times each risk's acceptance was renewed), the lapsed ones, and the
+// open actions waiting for SIRO sign-off. Everything else is worked out in JS.
 router.get('/siro', async (req, res, next) => {
   try {
     const [{ rows: [cfg] }, { rows: risks }, { rows: acceptances }, { rows: breaches }, { rows: signoffs }] =
@@ -244,88 +281,97 @@ router.get('/siro', async (req, res, next) => {
                 ORDER BY a.created_at`),
       ]);
 
+    // action = the action threshold (a risk scoring this or more must be
+    // treated); ownerMax = the highest score a risk owner may accept.
     const action = cfg.mandatory_action_score;
     const ownerMax = cfg.exception_accept_owner_max;
-    const atOrAbove = (s) => s != null && s >= action;
-    const aboveOwner = (s) => s != null && s > ownerMax;
+    const atOrAbove = (score) => score != null && score >= action;
+    const aboveOwner = (score) => score != null && score > ownerMax;
     const byScore = (a, b) => b.score - a.score || a.system_name.localeCompare(b.system_name);
 
     // What a reader sees of one risk, wherever it is listed.
-    const riskRow = (r) => ({
-      risk_id: r.id, system_id: r.system_id, system_name: r.system_name, threat_name: r.threat_name,
-      department_id: r.department_id, department_name: r.department_name,
-      owner_names: r.owner_names, owner_is_siro_fallback: r.owner_is_siro_fallback,
-      score: r.score, target_score: r.target_score,
-      treatment_decision: r.treatment_decision, review_date: r.review_date,
-      has_open_action: r.has_open_action, has_active_exception: r.has_active_exception,
+    const riskRow = (risk) => ({
+      risk_id: risk.id, system_id: risk.system_id, system_name: risk.system_name, threat_name: risk.threat_name,
+      department_id: risk.department_id, department_name: risk.department_name,
+      owner_names: risk.owner_names, owner_is_siro_fallback: risk.owner_is_siro_fallback,
+      score: risk.score, target_score: risk.target_score,
+      treatment_decision: risk.treatment_decision, review_date: risk.review_date,
+      has_open_action: risk.has_open_action, has_active_exception: risk.has_active_exception,
     });
 
+    // stage(key): how many risks are at/above the action threshold, and above
+    // the owner's limit, when each risk is scored by key(risk) — its current
+    // score, or the score its committed work should bring it to.
     const stage = (key) => ({
-      at_or_above_action: risks.filter((r) => atOrAbove(key(r))).length,
-      above_owner_max:    risks.filter((r) => aboveOwner(key(r))).length,
+      at_or_above_action: risks.filter((risk) => atOrAbove(key(risk))).length,
+      above_owner_max:    risks.filter((risk) => aboveOwner(key(risk))).length,
     });
 
     // ── Report 1: exposure ────────────────────────────────────────────────
+    // depts: department id (or 'none') -> counts for that department.
     const depts = new Map();
-    for (const r of risks) {
-      const k = r.department_id || 'none';
-      if (!depts.has(k)) {
-        depts.set(k, { department_id: r.department_id, department_name: r.department_name || 'No department',
-                       owner_names: r.owner_names, owner_is_siro_fallback: r.owner_is_siro_fallback,
+    for (const risk of risks) {
+      const deptKey = risk.department_id || 'none';
+      if (!depts.has(deptKey)) {
+        depts.set(deptKey, { department_id: risk.department_id, department_name: risk.department_name || 'No department',
+                       owner_names: risk.owner_names, owner_is_siro_fallback: risk.owner_is_siro_fallback,
                        total: 0, at_or_above_action: 0, above_owner_max: 0 });
       }
-      const d = depts.get(k);
-      d.total += 1;
-      if (atOrAbove(r.score)) d.at_or_above_action += 1;
-      if (aboveOwner(r.score)) d.above_owner_max += 1;
+      const dept = depts.get(deptKey);
+      dept.total += 1;
+      if (atOrAbove(risk.score)) dept.at_or_above_action += 1;
+      if (aboveOwner(risk.score)) dept.above_owner_max += 1;
     }
 
+    // systems: system id -> how many risks at/above the threshold it carries.
     const systems = new Map();
-    for (const r of risks.filter((x) => atOrAbove(x.score))) {
-      if (!systems.has(r.system_id)) {
-        systems.set(r.system_id, { system_id: r.system_id, system_name: r.system_name,
-                                   department_name: r.department_name, count: 0, max_score: 0 });
+    for (const risk of risks.filter((candidate) => atOrAbove(candidate.score))) {
+      if (!systems.has(risk.system_id)) {
+        systems.set(risk.system_id, { system_id: risk.system_id, system_name: risk.system_name,
+                                   department_name: risk.department_name, count: 0, max_score: 0 });
       }
-      const s = systems.get(r.system_id);
-      s.count += 1;
-      s.max_score = Math.max(s.max_score, r.score);
+      const sys = systems.get(risk.system_id);
+      sys.count += 1;
+      sys.max_score = Math.max(sys.max_score, risk.score);
     }
 
     const exposure = {
       total: risks.length,
-      current:  stage((r) => r.score),
+      current:  stage((risk) => risk.score),
       // A risk with no committed work stays at its current score.
-      target:   stage((r) => r.target_score ?? r.score),
-      with_target: risks.filter((r) => r.target_score != null).length,
+      target:   stage((risk) => risk.target_score ?? risk.score),
+      with_target: risks.filter((risk) => risk.target_score != null).length,
       by_department: [...depts.values()]
         .sort((a, b) => b.at_or_above_action - a.at_or_above_action || a.department_name.localeCompare(b.department_name)),
       top_risks: [...risks].sort(byScore).slice(0, TOP_RISKS).map(riskRow),
       // Systems carrying more than one risk at or above the action threshold:
       // one incident there could realise several of them together.
-      concentration: [...systems.values()].filter((s) => s.count > 1)
+      concentration: [...systems.values()].filter((sys) => sys.count > 1)
         .sort((a, b) => b.count - a.count || b.max_score - a.max_score || a.system_name.localeCompare(b.system_name))
         .slice(0, TOP_SYSTEMS),
     };
 
     // ── Report 2: decisions ───────────────────────────────────────────────
-    const needsAnswer = risks.filter((r) => atOrAbove(r.score) && !r.has_open_action && !r.has_active_exception);
+    // needsAnswer: risks at/above the threshold with neither an open action
+    // nor an active acceptance — something is owed on each.
+    const needsAnswer = risks.filter((risk) => atOrAbove(risk.score) && !risk.has_open_action && !risk.has_active_exception);
     const decisions = {
       // A treatment was decided and nothing is carrying it out.
-      decided_not_delivered: needsAnswer.filter((r) => r.treatment_decision && r.treatment_decision !== 'accept')
+      decided_not_delivered: needsAnswer.filter((risk) => risk.treatment_decision && risk.treatment_decision !== 'accept')
         .sort(byScore).map(riskRow),
       // Decided to accept, but no acceptance is recorded.
-      accept_not_recorded: needsAnswer.filter((r) => r.treatment_decision === 'accept').sort(byScore).map(riskRow),
+      accept_not_recorded: needsAnswer.filter((risk) => risk.treatment_decision === 'accept').sort(byScore).map(riskRow),
       // No treatment decided at all.
-      no_decision: needsAnswer.filter((r) => !r.treatment_decision).sort(byScore).map(riskRow),
-      above_owner_max: risks.filter((r) => aboveOwner(r.score)).sort(byScore).map(riskRow),
-      acceptances: acceptances.map((e) => ({
-        ...e,
+      no_decision: needsAnswer.filter((risk) => !risk.treatment_decision).sort(byScore).map(riskRow),
+      above_owner_max: risks.filter((risk) => aboveOwner(risk.score)).sort(byScore).map(riskRow),
+      acceptances: acceptances.map((acceptance) => ({
+        ...acceptance,
         // Whether the accepter's role may accept the risk at TODAY's score. The
         // score at acceptance is not recorded, so a risk that has risen since is
         // shown against what it is now.
-        within_authority_now: canAcceptRiskAtScore(e.risk_score, e.accepted_role,
+        within_authority_now: canAcceptRiskAtScore(acceptance.risk_score, acceptance.accepted_role,
           cfg.exception_accept_analyst_max, ownerMax, cfg.setup_phase_active),
-        expiring_soon: e.days_until_expiry != null && e.days_until_expiry <= EXPIRING_DAYS,
+        expiring_soon: acceptance.days_until_expiry != null && acceptance.days_until_expiry <= EXPIRING_DAYS,
       })),
       breaches,
       signoff_pending: signoffs,
@@ -347,8 +393,6 @@ router.get('/siro', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// GET /reports/board — the board summary (report 9): the few figures a board
-// reads at a glance, and the monthly captures that draw their trend.
 // GET /reports/quality — control quality: applicable objectives by their judged
 // effectiveness, weak and not rated first, who rates them, the risks leaning on
 // them. Organisation-wide (the objectives belong to no department).
@@ -364,12 +408,16 @@ router.get('/standards', async (req, res, next) => {
 });
 router.get('/standards/:code', async (req, res, next) => {
   try {
-    const s = await computeStandard(req.params.code);
-    if (!s) return res.status(404).json({ error: 'No such standard.' });
-    res.json(s);
+    const report = await computeStandard(req.params.code);
+    if (!report) return res.status(404).json({ error: 'No such standard.' });
+    res.json(report);
   } catch (err) { next(err); }
 });
 
+// GET /reports/board — the board summary (report 9): the few figures a board
+// reads at a glance, and the monthly captures that draw their trend.
+// trend = the stored monthly snapshots of the headline figures
+// (metric_snapshots, metric_key 'board.headline'), oldest first.
 router.get('/board', async (req, res, next) => {
   try {
     const [board, { rows: trend }] = await Promise.all([
@@ -381,9 +429,6 @@ router.get('/board', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// GET /reports/ciso — the CISO's reports (docs/reporting-ciso.md): what the
-// business has agreed (C2), where the money goes furthest (C1), shared risk and
-// joint cases (C5).
 // GET /reports/unknown — where unknown risk is hiding (docs/reporting-analyst.md
 // R5, the CISO's C3): one report for both roles.
 router.get('/unknown', async (req, res, next) => {
@@ -420,6 +465,9 @@ router.get('/record', async (req, res, next) => {
 // GET /reports/analyst[?analyst=<user id>|team] — My work, the risk analyst's
 // report (src/reports/analyst.js). A risk analyst sees their own work; the CISO
 // and admin see the team (every analyst) or one analyst (decision 2).
+// Needs reports.read (the router guard) AND risks.write: admin, ciso,
+// risk_analyst. "Analysts" are active users holding risk_analyst as their
+// primary or an extra role (v_user_roles). 404 when ?analyst= is not one.
 router.get('/analyst', requireCapability('risks.write'), async (req, res, next) => {
   try {
     const { rows: analysts } = await query(
@@ -439,6 +487,9 @@ router.get('/analyst', requireCapability('risks.write'), async (req, res, next) 
   } catch (err) { next(err); }
 });
 
+// GET /reports/ciso — the CISO's reports (docs/reporting-ciso.md): what the
+// business has agreed (C2), where the money goes furthest (C1), shared risk and
+// joint cases (C5).
 router.get('/ciso', async (req, res, next) => {
   try { res.json(await computeCiso()); } catch (err) { next(err); }
 });
@@ -447,19 +498,26 @@ router.get('/ciso', async (req, res, next) => {
 // it. The SIRO's (reports.tolerances, v169): the tolerance a board figure is
 // rated against. Audited with before and after.
 const canSetTolerance = requireCapability('reports.tolerances');
-const tileFor = (key) => TILES.find((t) => t.key === key);
-const describe = (t) => (t ? `green up to ${t.green_max}, amber up to ${t.amber_max}` : 'none');
+// tileFor: the board figure (src/reports/board.js TILES) with that key, or
+// undefined. describe: a tolerance in words for the audit narrative.
+const tileFor = (key) => TILES.find((tile) => tile.key === key);
+const describe = (tolerance) => (tolerance ? `green up to ${tolerance.green_max}, amber up to ${tolerance.amber_max}` : 'none');
+
+// PUT: returns { tolerance }. 404 unknown figure; 400 limits not whole numbers
+// >= 0, green above amber, or no reason. direction (whether higher is worse)
+// comes from the figure, not the request. The upsert and its audit row are
+// separate statements, not one transaction.
 
 router.put('/tolerances/:key', canSetTolerance, async (req, res, next) => {
   try {
     const tile = tileFor(req.params.key);
     if (!tile) return res.status(404).json({ error: 'No board figure has that key.' });
     const { green_max, amber_max, reason } = req.body || {};
-    const g = Number(green_max), a = Number(amber_max);
-    if (!Number.isInteger(g) || !Number.isInteger(a) || g < 0 || a < 0) {
+    const greenMax = Number(green_max), amberMax = Number(amber_max);
+    if (!Number.isInteger(greenMax) || !Number.isInteger(amberMax) || greenMax < 0 || amberMax < 0) {
       return res.status(400).json({ error: 'Green and amber limits must be whole numbers, 0 or more.' });
     }
-    if (g > a) return res.status(400).json({ error: 'The green limit cannot be above the amber limit: green is the better end.' });
+    if (greenMax > amberMax) return res.status(400).json({ error: 'The green limit cannot be above the amber limit: green is the better end.' });
     if (!reason || !String(reason).trim()) return res.status(400).json({ error: 'Say why this tolerance was chosen.' });
 
     const { rows: before } = await query(`SELECT green_max::float, amber_max::float FROM metric_tolerances WHERE metric_key = $1`, [tile.key]);
@@ -469,7 +527,7 @@ router.put('/tolerances/:key', canSetTolerance, async (req, res, next) => {
        ON CONFLICT (metric_key) DO UPDATE SET green_max = EXCLUDED.green_max, amber_max = EXCLUDED.amber_max,
          reason = EXCLUDED.reason, set_by = EXCLUDED.set_by, set_at = now()
        RETURNING id, metric_key, direction, green_max::float AS green_max, amber_max::float AS amber_max, reason, set_at`,
-      [tile.key, tile.direction, g, a, String(reason).trim(), req.user.id]);
+      [tile.key, tile.direction, greenMax, amberMax, String(reason).trim(), req.user.id]);
     await query(
       `INSERT INTO audit_log (user_id, action, entity_type, entity_id, entity_label, human_narrative)
        VALUES ($1, $2, 'metric_tolerances', $3, $4, $5)`,
@@ -479,6 +537,7 @@ router.put('/tolerances/:key', canSetTolerance, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// DELETE: 204; 404 unknown figure, or no tolerance set for it. Audited.
 router.delete('/tolerances/:key', canSetTolerance, async (req, res, next) => {
   try {
     const tile = tileFor(req.params.key);

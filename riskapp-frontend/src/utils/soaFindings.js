@@ -5,6 +5,8 @@
 // deployed or linked. Derived, never stored — each disappears when the fact is
 // fixed — and each is resolved by an act that already exists, which the words say.
 
+// Input: rows of GET /soa/findings. Used by components/SoaFindingsPanel.jsx.
+// The keys are the API's finding_type values.
 export const FINDING_TEXT = {
   deployed_where_not_applicable: {
     title: 'Recorded where it does not apply',
@@ -26,6 +28,7 @@ export const FINDING_TEXT = {
   },
 };
 
+// The order the panel lists the types in (the order of FINDING_TEXT above).
 export const FINDING_ORDER = Object.keys(FINDING_TEXT);
 
 /**
@@ -52,6 +55,7 @@ export function groupFindings(findings = []) {
   return FINDING_ORDER.filter(t => byType.has(t)).map(type => ({
     type, ...FINDING_TEXT[type],
     controls: [...byType.get(type).values()],
+    // One per system affected, or one for a control with no systems.
     count: [...byType.get(type).values()].reduce((n, c) => n + Math.max(1, c.systems.length), 0),
   }));
 }

@@ -1,5 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/BusinessServiceDetailPage.jsx — one business service: its risks, the
+// systems that deliver it, the information assets in those systems, its
+// impact tables and its security work (treatment).
+//
+// URL: /services/:id (from the Business Services register). App.jsx lets any
+// signed-in user reach it; the API decides who may read it (services.read,
+// department-scoped for IAM/IAO). On the page (the API checks every change
+// again and is the real authority):
+//   - Edit and link/unlink systems: the roles in `canEdit` (CISO, risk
+//     analyst, admin, security consultant, IAM — those holding services.write
+//     by default), and, under department isolation, an IAM only in their own
+//     department (seatCanWrite);
+//   - Transfer department: CISO and admin (services.transfer by default);
+//   - Delete: services.delete plus the owning-department rule (canDelete).
+// The tab and the chosen system are kept in memory, not in the address.
+//
+// API calls (../api):
+//   getBusinessService(id)                  GET    /services/:id — everything the tabs show
+//   getUsers()                              GET    /users — the Manager list in Edit (editors only)
+//   updateBusinessService(id, body)         PUT    /services/:id
+//   getDepartments()                        GET    /departments — the Transfer list
+//   transferService(id, deptId)             POST   /services/:id/transfer
+//   deleteBusinessService(id)               DELETE /services/:id
+//   getServiceAvailableSystems(id)          GET    /services/:id/available-systems — Systems tab picker
+//   linkServiceSystem(id, systemId)         POST   /services/:id/systems
+//   unlinkServiceSystem(id, systemId)       DELETE /services/:id/systems/:systemId
+//
+// Built from: Shell, ServiceSummaryCard (the header card), ServiceRisksDiagram
+// (Risks tab picture), ServiceSystemsDiagram / ServiceAssetsDiagram,
+// ServiceSystemsTab, ServiceAssetsTab and ServiceTreatmentTab (below),
+// FilterChip, RatingChip, CiaBadge, ViewModeToggle (expert view shows numbers
+// and separate C/I/A). ServiceTreatmentTab is exported for its own test.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
@@ -43,6 +76,15 @@ import styles from './BusinessServiceDetailPage.module.css';
 // is the honest answer to "what information does this service touch?".
 // See docs/business-service-model.md.
 
+// The Systems tab: the linked systems (picture and table) and, for editors, a
+// picker of systems to link. Props: service, canEdit (show Link/Unlink and the
+// picker), isExpert, onRefresh (re-fetch the service after a link change).
+// State: available (systems that could be linked, from the API, editors
+// only), search (picker filter), linkError (the API's message on a failed
+// link/unlink), loading (picker loading), deptPick (the department box chosen
+// in the picture, as 'dept:<id>' or 'dept:none'; narrows the table).
+// "Your stake" / "your asset" means the service's department's information,
+// not the signed-in user's.
 function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
   const navigate = useNavigate();
   const [available, setAvailable] = useState([]);
@@ -50,6 +92,8 @@ function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
   const [linkError, setLinkError] = useState('');
   const [loading,   setLoading]   = useState(false);
 
+  // Fetch the linkable systems. A failure is ignored and the picker reads
+  // "No available systems".
   const loadAvailable = useCallback(async () => {
     setLoading(true);
     try {
@@ -57,8 +101,13 @@ function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
     } catch { /* silent */ } finally { setLoading(false); }
   }, [service.id]);
 
+  // Only editors see the picker, so only they fetch it; re-runs if the
+  // service or the permission changes.
   useEffect(() => { if (canEdit) loadAvailable(); }, [canEdit, loadAvailable]);
 
+  // Link or unlink, then refresh both the service (its systems, impact and
+  // risks change) and the picker (the system moves between the two lists).
+  // Neither refresh is awaited.
   async function handleLink(systemId) {
     setLinkError('');
     try {
@@ -86,6 +135,7 @@ function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
   const pickedDept = deptPick ? allLinked.find(s => `dept:${s.department_id || 'none'}` === deptPick) : null;
   const linked = deptPick ? allLinked.filter(s => `dept:${s.department_id || 'none'}` === deptPick) : allLinked;
 
+  // Picker filter: name contains the search text, ignoring case.
   const matches = a => search.length < 1 || a.name.toLowerCase().includes(search.toLowerCase());
   // The grouping IS the linking discipline: what a choice actually does, rather
   // than who owns the system. Systems bearing this department's information lead,
@@ -93,6 +143,9 @@ function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
   const bearing  = available.filter(s => matches(s) && s.own_asset_count > 0);
   const dependOn = available.filter(s => matches(s) && !s.own_asset_count);
 
+  // The picker's rows for one group. Defined inside the tab so it can use
+  // handleLink and isExpert; because of that React treats it as a new
+  // component on every render and rebuilds its rows each time.
   function PickerRows({ rows, showStake }) {
     return rows.map(sys => (
       <tr key={sys.id} className={styles.iaRow}>
@@ -282,6 +335,8 @@ function ServiceSystemsTab({ service, canEdit, isExpert, onRefresh }) {
 // department holds in its systems. Split from the Systems tab by the owner,
 // with a picture of which system holds each.
 
+// Props: service, isExpert. State: pick (the asset chosen in the picture, as
+// 'asset:<id>', or null); with one chosen the table shows only that asset.
 function ServiceAssetsTab({ service, isExpert }) {
   const navigate = useNavigate();
   const all = service.linked_information_assets || [];
@@ -367,10 +422,14 @@ function ServiceAssetsTab({ service, isExpert }) {
 // Untreated risks lead, because a register answers that question by omission
 // and omission is exactly what gets missed.
 
+// Props: service (uses security_actions and untreated_risks, both worked out
+// by the API), isExpert. No state, no API calls.
 export function ServiceTreatmentTab({ service, isExpert }) {
   const actions   = service.security_actions || [];
   const untreated = service.untreated_risks  || [];
 
+  // Statuses that mean an action is finished one way or another; everything
+  // else counts as "in flight". `overdue` comes from the API.
   const DONE    = ['completed', 'verified', 'cancelled', 'rejected'];
   const open    = actions.filter(a => !DONE.includes(a.status));
   const overdue = actions.filter(a => a.overdue);
@@ -444,6 +503,7 @@ export function ServiceTreatmentTab({ service, isExpert }) {
             </thead>
             <tbody>
               {actions.map(a => {
+                // Share of the action's items complete, for the progress bar.
                 const pct = a.items_total ? Math.round((a.items_completed / a.items_total) * 100) : 0;
                 return (
                   <tr key={a.id}>
@@ -481,6 +541,14 @@ export function ServiceTreatmentTab({ service, isExpert }) {
 
 // ---- Main page ----------------------------------------------------------
 
+/**
+ * The page. State: service (from GET /services/:id), loading, error (a load
+ * failure replaces the page), activeTab, riskLayer / riskList (the Risks tab:
+ * see below), the Edit form (editing, editDraft, editSaving, editError, users
+ * for the Manager list), the Transfer panel (transferring, departments,
+ * transferDeptId, transferSaving, transferError, transferResult), and
+ * deleteError.
+ */
 export function BusinessServiceDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -512,6 +580,10 @@ export function BusinessServiceDetailPage() {
   const [transferError,    setTransferError]    = useState('');
   const [transferResult,   setTransferResult]   = useState(null);
 
+  // A hard-coded role list rather than hasCapability('services.write'); it
+  // matches the default grants but will not follow an admin's change to them.
+  // It depends on the loaded service's department, so it can change once the
+  // service arrives (see fetchAll).
   const canEdit       = ['ciso', 'risk_analyst', 'admin', 'security_consultant', 'information_asset_manager'].includes(user?.role)
     && seatCanWrite(user, departmentIsolation, service?.department_id);
   const canTransfer   = ['ciso', 'admin'].includes(user?.role);
@@ -524,6 +596,8 @@ export function BusinessServiceDetailPage() {
   const canDelete     = hasCapability('services.delete')
     && (ownsService || ['admin', 'security_consultant'].includes(user?.role));
 
+  // Open the inline Edit form with the service's current values. '' stands
+  // for "no manager" in the select.
   function openEdit() {
     setEditDraft({
       name:               service.name,
@@ -535,6 +609,9 @@ export function BusinessServiceDetailPage() {
     setEditing(true);
   }
 
+  // Save the Edit form. An emptied description or manager is sent as null to
+  // clear it. The API's reply is merged into the page's copy rather than
+  // reloading. Errors show in the form, which stays open.
   async function handleEditSave() {
     if (!editDraft.name?.trim()) { setEditError('Name is required.'); return; }
     setEditSaving(true);
@@ -555,6 +632,8 @@ export function BusinessServiceDetailPage() {
     }
   }
 
+  // Open the Transfer panel. Departments are fetched the first time only; a
+  // failure there is not caught, and the list just stays empty.
   function openTransfer() {
     setTransferDeptId('');
     setTransferError('');
@@ -563,6 +642,10 @@ export function BusinessServiceDetailPage() {
     setTransferring(true);
   }
 
+  // Move the service to the chosen department, then update the department
+  // fields in the page's copy (no reload) and show the result in the panel.
+  // Other figures that depend on the department, such as "your stake", stay
+  // as they were until the page is reloaded.
   async function handleTransferConfirm() {
     if (!transferDeptId) { setTransferError('Select a department.'); return; }
     setTransferSaving(true);
@@ -586,6 +669,13 @@ export function BusinessServiceDetailPage() {
     }
   }
 
+  // Fetch the service, and the user list too when the user can edit (for the
+  // Manager select). Throws on failure; `load` catches it. Also passed to the
+  // Systems tab as its refresh, where a failure is not caught.
+  // Note: it depends on canEdit, which depends on the service just loaded, so
+  // for a user whose canEdit changes once the service arrives (an IAM under
+  // department isolation), fetchAll changes, `load` changes and the effect
+  // below loads the whole page a second time.
   const fetchAll = useCallback(async () => {
     const [svc, allUsers] = await Promise.all([
       getBusinessService(id),
@@ -595,6 +685,8 @@ export function BusinessServiceDetailPage() {
     setUsers(allUsers || []);
   }, [id, canEdit]);
 
+  // Full load with the page's loading state; the API's error text is shown
+  // in place of the page. Re-runs (via the effect) when :id changes.
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -605,8 +697,9 @@ export function BusinessServiceDetailPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Linking, unlinking and create-and-link were removed in v99 — the tab is a
-  // derived summary now, so there is nothing on it to submit.
+  // Linking, unlinking and create-and-link of information assets were removed
+  // in v99 — the Information assets tab is a derived summary now, so there is
+  // nothing on it to submit. (Systems are linked on the Systems tab.)
 
   const [deleteError, setDeleteError] = useState('');
 
@@ -633,7 +726,14 @@ export function BusinessServiceDetailPage() {
   if (error)   return <Shell><div className={styles.page}><p className={styles.error}>{error}</p></div></Shell>;
   if (!service) return null;
 
+  // hasLinked: at least one impact table reaches the service through its
+  // rated information assets (drives the "!" on the Impact Tables tab).
   const hasLinked = (service.impact_tables || []).length > 0;
+  // The Risks tab. serviceSystems: the service's systems with their risks.
+  // layer: the system the picture draws — the one picked, else the first.
+  // allRisks: every risk on every system, worst first.
+  // riskList: 'all' or a system id; listedRisks follows it. (It is never empty
+  // in practice, so the `!riskList` branches do not arise.)
   const serviceSystems = serviceSystemsOf(service);
   const layer = serviceSystems.find(s => s.id === riskLayer) || serviceSystems[0] || null;
   const allRisks = serviceSystems.flatMap(s => s.risks.map(r => ({ ...r, system_name: s.name })))
@@ -765,6 +865,9 @@ export function BusinessServiceDetailPage() {
                   </select>
                 </div>
 
+                {/* Preview of impact-table links a transfer would remove. The
+                    API's transfer no longer removes any (v99, see
+                    handleTransferConfirm), so this warning is out of date. */}
                 {transferDeptId && (() => {
                   const toRemove = (service.impact_tables || []).filter(
                     t => t.scope === 'department' && !t.mandatory && t.department_id === service.department_id
@@ -989,6 +1092,7 @@ export function BusinessServiceDetailPage() {
                     </thead>
                     <tbody>
                       {(service.impact_tables || []).map(t => {
+                        // How many of the table's five BIL levels have a statement written.
                         const bilFilled = (t.bil_levels || []).filter(l => l.statement?.trim()).length;
                         const raters = t.rated_by_assets || [];
                         return (

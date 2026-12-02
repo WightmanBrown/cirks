@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SiroCyclesPage.jsx
+//
+// "Cycle Approval", at /siro/cycles: the review cycles the CISO has frozen
+// that are awaiting the SIRO's sign-off (status 'under_review'). Clicking a
+// row opens /siro/cycles/:id (SiroCycleSummaryPage), where the SIRO approves.
+// Access: App.jsx guards the route with siro.review; the API checks the same.
+// API: GET /governance/siro/cycles (getSiroCycles) → { cycles: [...] }, each
+//   with the cycle's dates, its meeting date, who froze it and when, and
+//   counts of new/increased/reduced risks and new/closed actions.
+// Built from: Shell, BackButton, Spinner, SortableTh, HelpDot, with sorting
+//   from useTableSort (kept in the address). Styles shared with ActionsPage.
+
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate }     from 'react-router-dom';
 import { getSiroCycles }   from '../api';
@@ -15,6 +27,7 @@ import { HelpDot } from '../components/HelpDot';
 
 // Column key → value, for sorting the cycles by a header (useTableSort). Period
 // sorts by its start; Changes by how many changes the cycle carries in all.
+// Exported for SiroCyclesPage.sort.test.jsx.
 export const SIRO_CYCLE_ACCESSORS = {
   cycle:    (c) => c.name,
   period:   (c) => c.start_date,
@@ -25,12 +38,16 @@ export const SIRO_CYCLE_ACCESSORS = {
     .reduce((n, k) => n + (Number(c[k]) || 0), 0),
 };
 
+// The page. State: the cycles list, a loading flag and the error text. A
+// failed load shows the API's message with a Retry button, in place of the
+// table.
 export function SiroCyclesPage() {
   const [cycles,  setCycles]  = useState([]);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState('');
   const navigate = useNavigate();
 
+  // Load (or reload, from Refresh/Retry) the cycles awaiting sign-off.
   const fetchCycles = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -116,6 +133,7 @@ export function SiroCyclesPage() {
   );
 }
 
+// A date as "05 Nov 2026"; a dash when there is none.
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', {
@@ -123,6 +141,8 @@ function fmtDate(d) {
   });
 }
 
+// One table row. Props: cycle (one item from the API), onClick (opens the
+// cycle). The period is "start – end", or just whichever date is set.
 function CycleRow({ cycle, onClick }) {
   const period = [cycle.start_date, cycle.end_date]
     .filter(Boolean)
@@ -143,6 +163,9 @@ function CycleRow({ cycle, onClick }) {
   );
 }
 
+// The Changes column: coloured chips for risk changes on the first line
+// (a dash when there are none) and action changes on the second. Counts of
+// zero are left out.
 function ChangesCell({ cycle }) {
   return (
     <div className={styles.changesCell}>

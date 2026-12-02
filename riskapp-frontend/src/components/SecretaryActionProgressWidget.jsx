@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SecretaryActionProgressWidget.jsx — the meeting secretary's
+// "Action Progress" dashboard tile: how many accepted security actions are in
+// flight across the organisation, and which of them have had no progress note
+// since the last meeting ("needs update"), so the secretary can chase them
+// before the next Security Working Group.
+// Used by: pages/DashboardPage.jsx (meeting secretary widgets). No props.
+// API: getOrgInProgressActions() -> GET /actions/org-inprogress,
+// { count, last_meeting_date, actions: [{ id, title, status, owner_name,
+// target_date, risk_id, needs_update }] }. needs_update is decided by the server.
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getOrgInProgressActions } from '../api/index';
 import styles from './SecretaryActionProgressWidget.module.css';
 import { HelpDot } from './HelpDot';
 
+// A date as e.g. "5 Nov" (no year: these are near dates); null for none.
 function formatDate(iso) {
   if (!iso) return null;
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
@@ -24,8 +35,10 @@ export function SecretaryActionProgressWidget() {
   const navigate = useNavigate();
   const [data,    setData]    = useState(null);
   const [loading, setLoading] = useState(true);
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useState(false);   // the "+N more" button lifts the cap of 5
 
+  // Load once on mount. A failed load is swallowed: `data` stays null, so the
+  // tile reads "No in-flight actions." rather than showing an error.
   useEffect(() => {
     getOrgInProgressActions()
       .then(d => setData(d))
@@ -44,6 +57,7 @@ export function SecretaryActionProgressWidget() {
     );
   }
 
+  // Split the actions: no recent progress note, and those with one.
   const needsUpdate = data?.actions?.filter(a => a.needs_update) ?? [];
   const hasUpdate   = data?.actions?.filter(a => !a.needs_update) ?? [];
   const total       = data?.count ?? 0;

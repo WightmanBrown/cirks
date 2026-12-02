@@ -23,7 +23,15 @@ import { RelationDiagram } from './RelationDiagram';
 //   security  GET /systems/:id/security   { solutions, objectives }
 //   controls  GET /systems/:id/controls   the objectives recorded on the system
 //   org       GET /systems/:id/controls/organisation (only when asked)
+//   active    the box whose objectives are listed now (drawn pressed)
+//   onFilter(key), onSoa()   what a box click does
+//
+// Drawn with RelationDiagram, THE box-and-stick diagram (CLAUDE.md). Used by
+// pages/SystemDetailPage.jsx, which fetches the three answers above and also
+// uses objectiveSets and SET_STRIPE to list the objectives of the chosen box.
+// No API calls here.
 
+// "1 objective" / "3 objectives".
 const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
 
 // The colour of each set: the box's left trim in the picture, and the trim the
@@ -35,11 +43,15 @@ export const SET_STRIPE = {
   operational: 'var(--green)', degraded: 'var(--amber)', missing: 'var(--red)',
   unrecorded: 'var(--amber)', not_applicable: 'var(--text-muted)',
 };
+// Objectives recorded per system (or whose delivery is not stated); ones
+// delivered once for the organisation or a group belong to the org band.
 const PER_SYSTEM = (c) => !c.delivery || c.delivery === 'system';
 
 // A solution's state on this system from its parts, the rule settle_system_security
 // uses: every part operational → complete; any degraded → degraded; else incomplete.
 export function solutionState(parts) {
+  // A solution with no part on this system (e.g. a firewall run elsewhere)
+  // counts as complete here.
   if (!parts?.length) return 'complete';
   if (parts.every((p) => p.status === 'operational')) return 'complete';
   if (parts.some((p) => p.status === 'degraded')) return 'degraded';
@@ -50,6 +62,7 @@ export function solutionState(parts) {
 export function objectiveSets(security, controls) {
   const objectives = security?.objectives || [];
   const recorded = (controls || []).filter(PER_SYSTEM);
+  // The security answer names objectives by control_id, the recorded list by id.
   const ids = (list) => new Set(list.map((o) => o.control_id ?? o.id));
   const byStatus = (st) => ids(recorded.filter((c) => c.status === st));
   return {
@@ -62,24 +75,32 @@ export function objectiveSets(security, controls) {
     no_solution: ids(objectives.filter((o) => o.state !== 'delivered')),
     operational: byStatus('operational'),
     degraded: byStatus('degraded'),
+    // Not checked (unknown) is shown with missing: neither can be relied on.
     missing: new Set([...byStatus('missing'), ...byStatus('unknown')]),
     not_applicable: byStatus('not_applicable'),
     unrecorded: ids(objectives.filter((o) => o.state === 'delivered' && !o.recorded)),
   };
 }
 
+// Builds the boxes and lines for RelationDiagram, plus a one-sentence
+// description for screen readers, and returns the sets too. Columns: 0 why it
+// is asked, 1 how it is delivered, 2 how it stands. Exported for the tests.
 export function systemObjectivesNodes(security, controls, org = null, { onFilter = () => {}, onSoa = () => {}, active = null } = {}) {
   const sets = objectiveSets(security, controls);
   const solutions = security?.solutions || [];
   const objectives = security?.objectives || [];
+  // Names for the box details: the threats behind the objectives, and the
+  // trigger components (or patterns) behind the solutions.
   const threatNames = [...new Set(objectives.flatMap((o) => o.threats || []))];
   const triggerNames = [...new Set(solutions.flatMap((s) => s.reasons
     .filter((r) => r.reason === 'architecture').map((r) => r.trigger_component_name || r.trigger_pattern)).filter(Boolean))];
   const chosenObjectives = objectives.filter((o) => o.state === 'delivered' && o.choice_source);
   const byPerson = chosenObjectives.filter((o) => o.choice_source === 'person').length;
   const automatic = chosenObjectives.length - byPerson;
+  // How many solutions are complete, degraded or incomplete on this system.
   const state = { complete: 0, degraded: 0, incomplete: 0 };
   for (const s of solutions) state[solutionState(s.parts)] += 1;
+  // A click handler that filters the list to one box's set.
   const go = (key) => () => onFilter(key);
   const nodes = [];
   const links = [];
@@ -129,6 +150,7 @@ export function systemObjectivesNodes(security, controls, org = null, { onFilter
     links.push({ from: 'solutions', to: key, tone: n ? tone : undefined });
   });
   if (sets.no_solution.size) links.push({ from: 'no_solution', to: 'missing', dashed: true, tone: 'bad' });
+  // Optional boxes go below the three state boxes, one row each.
   let row = 3;
   if (sets.unrecorded.size) {
     nodes.push({ id: 'unrecorded', col: 2, row, tone: 'warn', tag: 'Not recorded yet',
@@ -144,6 +166,8 @@ export function systemObjectivesNodes(security, controls, org = null, { onFilter
 
   // What the organisation delivers once (on request).
   if (org) {
+    // The organisation band starts a little below the last row, to read as a
+    // separate group.
     const base = Math.max(row, 3) + 0.4;
     const reach = org.reach || [];
     const by = (st) => reach.filter((r) => r.status === st).length;
@@ -169,6 +193,7 @@ export function systemObjectivesNodes(security, controls, org = null, { onFilter
     if (SET_STRIPE[n.id]) { n.stripe = SET_STRIPE[n.id]; n.selected = active === n.id; }
   }
 
+  // The whole picture in words, for screen readers.
   const label = `This system is asked for ${sets.threats.size + sets.triggers.size} control objectives: `
     + `${sets.threats.size} by ${plural(threatNames.length, 'threat')}, ${sets.triggers.size} more by security pattern triggers. `
     + `${solutions.length} security solutions deliver ${sets.solutions.size}; ${sets.no_solution.size} have none. `
@@ -177,6 +202,7 @@ export function systemObjectivesNodes(security, controls, org = null, { onFilter
   return { nodes, links, label, sets };
 }
 
+// The component: the nodes above drawn by RelationDiagram.
 export function SystemObjectivesDiagram({ security, controls, org, onFilter, onSoa, active }) {
   const { nodes, links, label } = systemObjectivesNodes(security, controls, org, { onFilter, onSoa, active });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

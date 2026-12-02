@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // Draft help text — see index.js.
+//
+// Each entry is  'help.key': { title, body }  — `title` heads the ⓘ popover,
+// `body` is the text. The key must be written literally in a component
+// (as the k prop of a <HelpDot> or a helpKey prop); help/defaults.test.js
+// fails on a draft no component uses, a used key with no draft, or a key
+// defined in two files. The comments name the page each group belongs to.
 export default {
   // RiskAppetitePage
   'appetite.title':          { title: 'Risk appetite', body: 'The organisation\u2019s risk appetite, as three numbers: the score at which a risk must be treated, and how high a risk analyst and a risk owner may accept a risk. The SIRO and admin can change them, with a reason; every change is in the audit log.' },
@@ -21,7 +27,7 @@ export default {
   // MyAccountPage (v166)
   'account.title':                   { title: 'My account', body: 'Settings that belong to you rather than to the organisation. Open it from your email address in the top bar.' },
   'account.menu':                    { title: 'Menu', body: 'The simple menu leaves out the design and library pages most information asset owners and managers never need: threats, system patterns, standard builds, the control library, the Statement of Applicability, scopes, the remediation roll-up and the security architecture pages. It changes only what the menu offers: those pages are still reachable from links on other pages, and you can switch at the foot of any menu. Simple is the default for owners, managers, the SIRO, the meeting secretary and SOC analysts.' },
-  'account.totp':                    { title: 'Two-factor sign-in', body: 'When it is on, signing in needs your password and a six-digit code from an authenticator app on your phone, so a stolen password is not enough on its own. Set it up by scanning the code shown into the app and typing the code it then shows. Turning it off needs your password and a code. If you lose your phone, an administrator can clear it on Account Management, and you set it up again.' },
+  'account.totp':                    { title: 'Two-factor sign-in', body: 'Signing in needs your password and a six-digit code from an authenticator app on your phone, so a stolen password is not enough on its own. When you set it up you get ten recovery codes: each signs you in once if you lose your phone. Keep them somewhere other than the phone, and make new ones before you run out. If the administrator has required two-factor sign-in for everyone, you cannot turn it off; an administrator can reset it if you lose both the phone and the codes.' },
 
   // AdminRbacPage
   'rbac.title':                      { title: 'Access control', body: 'Who can do what in CIRKS: the roles each person holds, whether departments are isolated, the separation-of-duties rules, and the capabilities each role is granted. Changes apply immediately.' },
@@ -29,9 +35,11 @@ export default {
   'rbac.col.user':                   { title: 'User', body: 'The person, with the email they sign in with. Inactive accounts are marked.' },
   'rbac.col.primary_role':           { title: 'Primary role', body: 'The role the person holds by default. Changing it here changes their account straight away.' },
   'rbac.col.additional_roles':       { title: 'Additional roles', body: 'Further roles the person can switch into, such as Security Architect held alongside their own role. Add one from the list or remove one with ×. Machine roles used by API keys cannot be given to a person.' },
+  'rbac.two_factor':                { title: 'Two-factor sign-in', body: 'One setting for the whole system. When it is required, everyone signs in with a password and a code from an authenticator app. Someone who has not set it up yet can still sign in with their password, but reaches only the page that sets it up, as often as they need; nothing else opens. Nobody can turn their own off. Requiring it ends the sessions of everyone without it. You must set it up on your own account first. If someone loses their phone they sign in with a recovery code; an administrator can reset it (Account Management → Reset 2FA), and on the server `db/reset-totp.js` resets it for anyone, the only administrator included. A reason is asked for each change, and the change is audited.' },
+  'gate.title':                      { title: 'Set up two-factor sign-in', body: 'This CIRKS requires two-factor sign-in for everyone. Install an authenticator app on your phone (Microsoft Authenticator, Google Authenticator, 1Password and others), scan the code, and type the code the app shows. Then save your recovery codes: each signs you in once if you lose your phone. Until this is done, your password opens only this page.' },
   'rbac.department_isolation':       { title: 'Department isolation', body: 'When on, department-scoped roles (such as the IAO and IAM) see only their own department’s records, plus anything marked shared. When off, every role sees all departments.' },
-  'rbac.sod':                        { title: 'Separation of duties', body: 'Rules that stop one person doing both halves of a sensitive act, such as accepting an exception on a risk they own or publishing an impact table they made. Each rule checks who did what, so holding another role does not get round it. Rules are off until switched on.' },
-  'rbac.role_permissions':           { title: 'Role permissions', body: 'The capabilities granted to the chosen role. Tick or clear each one, choose all departments or own department where it can be scoped, then save. The admin role always keeps the right to manage access, so it cannot lock itself out.' },
+  'rbac.sod':                        { title: 'Separation of duties', body: 'Rules that stop one person doing both halves of a sensitive act, such as accepting an exception on a risk they own or publishing an impact table they made. Each rule checks who did what, so holding another role does not get round it. All five are on when CIRKS is installed or upgraded; switching one off or on needs a reason, which goes in the audit log.' },
+  'rbac.role_permissions':           { title: 'Role permissions', body: 'The capabilities granted to the chosen role. Tick or clear each one, choose all departments or own department where it can be scoped, then save. The admin role always keeps the right to manage access, so it cannot lock itself out. The all departments / own department choice is honoured only by the reports (whether the person can pick any department’s report or only their own). Everywhere else, which records a role sees is fixed by the role itself and by department isolation below, so changing it there has no effect.' },
   'rbac.resource':                   { title: 'Capability group', body: 'Capabilities grouped by the part of CIRKS they act on. Typically a “read” capability lets the role see that area and a “write” capability lets it change it.' },
 
   // ApiKeysPage
@@ -47,24 +55,12 @@ export default {
 
   // AuditLogPage
   'audit_log.title':                 { title: 'Audit log', body: 'The append-only record of governance acts: who did what, to which record, and when. It covers acts such as validating or returning a risk, accountability changes, SoA decisions and role switches; it is not a record of every change. Nothing here can be edited.' },
+  'audit_log.log_shipping':          { title: 'A copy outside this server', body: 'Whether every audit row (and, unless switched off, every request-log row) is also sent, as it is written, to your log server or SIEM, over TLS. Once it has left, nothing on this server can take it back, so a copy there survives someone erasing this one. Switched on and off on the server (the install guide, Send the audit trail to your log server), never from here. If the log server cannot be reached the rows wait and are sent when it can; nothing is dropped. The database\'s own audit log (pgaudit) goes the same way: a line for every statement made in the database by any account but CIRKS itself, every refused statement and every failed sign-in to the database, so work done directly in the database, outside CIRKS, is on record too.' },
   'audit_log.col.when':              { title: 'When', body: 'The date and time the act was recorded. Newest entries come first.' },
   'audit_log.col.user':              { title: 'User', body: 'The person who acted and the role they were working in. “System” means no person was recorded, for example a change made by a database rule.' },
   'audit_log.col.action':            { title: 'Action', body: 'What was done, such as validating a risk, planning a meeting or updating a field.' },
   'audit_log.col.entity':            { title: 'Entity', body: 'The kind of record acted on, and its name where known. Select a row to see the record’s ID, the old and new values and where the request came from.' },
   'audit_log.col.narrative':         { title: 'Narrative', body: 'A plain-language account of the act, written when it was recorded, including any reason given.' },
-
-  // DataExportPage
-  'data_export.title':               { title: 'Data export', body: 'Download CIRKS data as CSV or TSV spreadsheets, one dataset at a time or all together in a .zip. Files use readable keys (email, department name, role) instead of internal IDs, so an export can be loaded into a fresh, empty installation.' },
-  'data_export.group.accounts':      { title: 'Account management', body: 'People, the additional roles they hold, and departments. Passwords and authenticator secrets are not exported.' },
-  'data_export.group.threats_controls': { title: 'Threats and controls', body: 'The threat catalogue, control objectives and the threats each counters, and the security architecture: security solutions and their parts, architecture rules, membership groups, system builds and the solution chosen for each objective on each system.' },
-  'data_export.group.components':    { title: 'PPITF components', body: 'The component library (people, process, information, technology, facility), including policies and documents with their lifecycle, and the IP addresses recorded against hosts for SOC enrichment.' },
-  'data_export.group.assets':        { title: 'Information assets', body: 'Information assets and their ratings against each impact table. The ratings are the source of every impact figure in CIRKS.' },
-  'data_export.group.systems':       { title: 'Systems', body: 'Systems and what is linked to them: information assets, components, the threats identified against them, and the control objectives deployed on each with their status and any exclusion reason.' },
-  'data_export.group.services':      { title: 'Business services', body: 'Business services and the systems each is made of. A service’s information assets and impact are derived from those systems, so they are not exported separately.' },
-  'data_export.group.impact_tables': { title: 'Impact tables', body: 'Impact tables with their 1dBIL and 3dBIL level statements. Blank rows are included, so an export doubles as a template.' },
-  'data_export.group.soa':           { title: 'Statement of Applicability', body: 'Each control objective’s SoA decision (applicable or not, and why), the scopes systems are grouped into, and which objectives are narrowed to a scope.' },
-  'data_export.group.suppliers':     { title: 'Suppliers', body: 'Suppliers, their relationships with departments, the control objectives each supplier type is expected to meet, and the assurance evidence recorded against them.' },
-  'data_export.group.access_control': { title: 'Access control', body: 'The capabilities granted to each role, the separation-of-duties rules and whether each is on, organisation-wide settings such as department isolation, and the capability catalogue for reference.' },
 
   // HelpContentPage
   'help_content.title':              { title: 'Help content', body: 'Every help point (ⓘ) CIRKS knows about, and where its text comes from. Write or replace the text for any key here, or turn on Edit help and change it on the page where the dot appears.' },

@@ -18,18 +18,29 @@
 // arrangement — that part is recorded there in the same state. Nobody's
 // statement is discarded, and nothing is claimed that was not claimed before.
 // This is done only on the first run, while the objective still has no solution.
+//
+// Who runs it: install.js step 4, with CIRKS_PASSWORD set. Talks only to the API
+// at --base (flags --base, --as, --dry-run as in architecture.js); no database
+// connection. Needs architecture.js (step 3) first — it stops with '"MIG
+// Security Architecture Standard" is not in the library — run architecture.js
+// first' otherwise — and solution-library.js --components-only (step 3b), whose
+// documents some parts below name.
 
 const args = process.argv.slice(2);
+// The value after a flag (undefined if the flag is the last argument).
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
-const BASE = opt('--base', 'http://localhost:3000/api/v1');
+const BASE = opt('--base', process.env.CIRKS_API_URL || 'http://localhost:3000/api/v1');
 const DRY = args.includes('--dry-run');
 const AS = opt('--as', 'ciso@mig.local');
 // No default: install.js passes the administrator's chosen password. A published
 // default would be a known password on every training instance.
+// CIRKS_PASSWORD: the password of the --as account (default ciso@mig.local).
 const PASSWORD = process.env.CIRKS_PASSWORD;
 if (!PASSWORD) { console.error('Set CIRKS_PASSWORD to the password of the account this signs in as (--as).'); process.exit(1); }
 const STANDARD = 'MIG Security Architecture Standard';
-// solution-library.js RENAMES, which runs after this on a new install.
+// A copy of solution-library.js RENAMES, so a part can be found under either
+// name. (Corrected comment: on a new install the rename has already happened by
+// now — install.js step 3b, solution-library.js --components-only, runs first.)
 const RENAMED = { 'Data handling policy': 'Information Classification and Handling Policy' };
 const { patternFor } = require('./solution-patterns');
 
@@ -61,6 +72,11 @@ const ADD_TO_EXISTING = {
 // §10 (owner, 2026-11-23): perimeters, secure areas, siting and utilities, cabling.
 const DATACENTRE = ['CIRKS1.PHY-02', 'CIRKS1.PHY-04', 'CIRKS1.PHY-05', 'CIRKS1.PHY-01', 'CIRKS1.PHY-03', 'CIRKS1.PHY-06', 'CIRKS1.PHY-07'];
 const WINDOWS = ['Windows 10', 'Windows 11', 'Windows Server 2016', 'Windows Server 2025'];
+// Each: name; was (an existing solution to rename into this one); delivers
+// (objective references); parts [component, location, slot?]; triggers
+// (components that imply it, for an architecture rule); onSystem (its part on
+// the system, for carrying over a recorded status); preserveOn (only carry it
+// over on systems recording one of these operating systems).
 const NEW_SOLUTIONS = [
   { name: 'Secure datacentre — Bank Street', was: 'Secure Datacentre', delivers: DATACENTRE,
     // CCTV and electronic access control: the owner's (CIRKS-dev 2026-10-09).
@@ -148,16 +164,29 @@ const ORGANISATION_WIDE = ['CIRKS1.SCM-03', 'CIRKS1.DM-05', 'CIRKS1.SCM-02', 'CI
 // owner is building these by hand. Nothing here touches them.
 
 // ── Plumbing ─────────────────────────────────────────────────────────────────
+// Headers for every API call (content type and the bearer token), set by signIn().
 let H;
 // Sign in, and sign in again when the 15-minute access token runs out: on a slow
 // machine (the CI runner) a step can outlast it (2026-11-17, step 3 failed with
 // "401 Access token expired" partway through).
+// Fills H, the headers every api() call sends. Throws "could not sign in as …"
+// when the password is wrong, the account is locked or held, or two-factor
+// sign-in is required (the response then has no access_token).
 async function signIn() {
   const login = await (await fetch(`${BASE}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: AS, password: PASSWORD }) })).json();
   if (!login.access_token) throw new Error(`could not sign in as ${AS}`);
   H = { 'content-type': 'application/json', authorization: `Bearer ${login.access_token}` };
 }
+// One API call as the signed-in account: returns the parsed JSON body ({} when
+// empty). In --dry-run only GETs are sent; a write is printed and returns {}.
+// A 401 signs in again and retries once. A 409 (conflict, "already exists") is
+// treated as success so a re-run is harmless; NOTE that this also hides a 409
+// that is a real refusal (e.g. status_follows_solution), whose body is then
+// returned as if the call had worked. Any other non-2xx throws
+// "<METHOD> <path> → <status> <error>", which stops the script (exit 1) and so
+// the install step. A non-JSON body (an HTML error page from a proxy) throws a
+// JSON SyntaxError instead.
 async function api(method, path, body, retried = false) {
   if (DRY && method !== 'GET') { console.log(`  [dry] ${method} ${path} ${body ? JSON.stringify(body) : ''}`); return {}; }
   const r = await fetch(`${BASE}${path}`, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
@@ -185,8 +214,9 @@ async function main() {
     const c = comps.find((x) => x.name === name);
     if (c && !c.instantiation) await api('PATCH', `/components/${c.id}`, { instantiation: 'per_system' });
   }
-  // On an instance run before, solution-library.js (step 5) has since renamed
-  // some components; follow its RENAMES so a second run finds them (2026-11-23).
+  // solution-library.js renames some components (at step 3b on a new install,
+  // and at step 5); follow its RENAMES so either name is found (2026-11-23).
+  // (Corrected comment: it named only step 5.)
   const compId = (name) => {
     const c = comps.find((x) => x.name === name) || comps.find((x) => x.name === RENAMED[name]);
     if (!c) throw new Error(`component "${name}" is not in the library`);
@@ -194,6 +224,7 @@ async function main() {
   };
 
   // Objectives, by the reference people know them by
+  // Every objective in one page (limit 1000; the library holds a few hundred).
   const controls = (await api('GET', '/controls?limit=1000')).controls;
   const objective = (ref) => {
     const c = controls.find((x) => x.framework_ref === ref || x.reference_code === ref);
@@ -205,6 +236,7 @@ async function main() {
   const hasSolution = (ref) => library.some((s) => s.objectives.some((o) => o.id === objective(ref).id));
 
   // What people had recorded, read BEFORE anything changes: objective → system → status.
+  // Two GETs per system, so this is the slow part on a large register.
   const systemList = await api('GET', '/systems');
   const systems = Array.isArray(systemList) ? systemList : systemList.systems;
   const recorded = new Map();   // system id → { name, components:Set(name), status: Map(control id → status) }
@@ -320,6 +352,8 @@ async function main() {
     done.unlinked = (done.unlinked || 0) + 1;
   }
 
+  // Reading the finding makes the server settle (recalculate) every system's
+  // security record (v152), so the statuses are current when this ends.
   // One read of the findings settles every system (v152), whether or not the
   // server settles after each write.
   if (!DRY) await api('GET', '/findings/component-record');

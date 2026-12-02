@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ReviewQueue.jsx — the shared frame of a "review queue" page: a
+// list of security actions grouped by the risk (or other subject) they are
+// about, each with a slot on the right for the caller's button.
+// Used by: pages/AcceptanceQueuePage.jsx (which also uses TargetScore,
+// targetMax and fmtDate). No API calls of its own: the caller's fetcher does it.
+// Draws its own <Shell>, so it is a whole page.
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Shell } from './Shell';
@@ -8,6 +15,7 @@ import { HelpDot } from './HelpDot';
 import { chipClass, scoreColorClass, scoreLevel } from '../utils/riskColors';
 import styles from './ReviewQueue.module.css';
 
+// Risk band -> colour of the band word in a group header (no 'catastrophic').
 const LEVEL_CLASS = {
   low:      styles.levelLow,
   medium:   styles.levelMedium,
@@ -15,11 +23,13 @@ const LEVEL_CLASS = {
   critical: styles.levelCritical,
 };
 
+// A date as e.g. "05 Nov 2026"; a dash when there is none.
 export function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+// The risk's score: the highest of probability × impact over C, I and A.
 function scoreMax(pC, iC, pI, iI, pA, iA) {
   return Math.max((pC ?? 0) * (iC ?? 0), (pI ?? 0) * (iI ?? 0), (pA ?? 0) * (iA ?? 0));
 }
@@ -29,6 +39,11 @@ function scoreMax(pC, iC, pI, iI, pA, iA) {
  * probabilities (target_p_*) against the risk's current impact. Impact is
  * derived from the system's assets, so remediation only ever moves probability.
  * Null when the action carries no targets.
+ *
+ * Note: typed targets lived on control items, which were retired in v154; an
+ * action now holds component items only, so target_p_* is null and this
+ * returns null for any action raised since. Target risk is now derived on the
+ * server (v_risk_target_probability). See the bug list.
  */
 export function targetMax(a) {
   if (a.target_p_c == null) return null;
@@ -39,7 +54,10 @@ export function targetMax(a) {
   );
 }
 
-/** Shared current → target chip block, used inside a queue's renderControl. */
+/**
+ * Shared current → target chip block, used inside a queue's renderControl.
+ * Props: curMax (current score), target (forecast score), label.
+ */
 export function TargetScore({ curMax, target, label }) {
   return (
     <div className={styles.targetScore}>
@@ -60,6 +78,10 @@ export function TargetScore({ curMax, target, label }) {
  *   - `fetcher`       async () => action[]   (each action carries risk_* + current_* fields)
  *   - `metaDates`     (action) => string[]   verb-specific meta spans (dates etc.)
  *   - `renderControl` (action, { curMax, reload }) => node   fills the right column
+ *
+ * Other props: title, helpKey/helpPlacement (the title's help dot),
+ * countLabel (n) => string beside the title, emptyBody (text when the queue is
+ * empty), intro (text under the title).
  */
 // Where a non-risk action's subject lives, and what to call it.
 const SUBJECT_PATH  = { asset: '/assets', system: '/systems', service: '/services', control: '/controls', component: '/components' };
@@ -84,6 +106,8 @@ export function ReviewQueue({
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
 
+  // (Re)load the queue. Passed to renderControl as `reload`, so a button can
+  // refresh the list after it has acted.
   async function load() {
     setLoading(true); setError(null);
     try {
@@ -98,6 +122,8 @@ export function ReviewQueue({
   // Mount-only: fetcher is a stable reference from the caller.
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // One group per risk (or per subject), keeping the order the fetcher returned.
+  // The group header takes the risk's fields from its first action.
   const grouped = useMemo(() => {
     const map = new Map();
     for (const a of actions) {
@@ -120,6 +146,7 @@ export function ReviewQueue({
     return [...map.values()];
   }, [actions]);
 
+  // One action row. curMax is the group's current risk score.
   function renderAction(a, curMax = 0) {
     return (
       <div key={a.action_id} className={styles.actionRow}>
@@ -167,6 +194,8 @@ export function ReviewQueue({
             group.current_p_i, group.current_imp_i,
             group.current_p_a, group.current_imp_a,
           );
+          // An action about something other than a risk: header names the
+          // subject and links to it where it has a page.
           if (!group.risk_id) {
             const path = SUBJECT_PATH[group.subject_type];
             return (
@@ -182,6 +211,8 @@ export function ReviewQueue({
                   <span className={styles.riskSep}>·</span>
                   <span className={styles.riskThreat}>{SUBJECT_LABEL[group.subject_type] || group.subject_type}</span>
                 </div>
+                {/* Passing renderAction straight to map hands it the array index as
+                    curMax (0, 1, 2…), not 0. See the bug list. */}
                 {group.actions.map(renderAction)}
               </div>
             );

@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// hooks/useUrlState.js — list settings kept in the address bar (?q=, ?sort=,
+// ?dept=, …). Used by most list and question pages, and by
+// DepartmentScopeFilter. No API calls. The parameter names are part of the
+// pages' addresses, so renaming one breaks bookmarks and links.
 import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
@@ -16,7 +21,7 @@ import { useSearchParams } from 'react-router-dom';
  */
 export function useUrlState(param, initial = '') {
   const [params, setParams] = useSearchParams();
-  const raw = params.get(param);
+  const raw = params.get(param); // null when the parameter is not in the address
   const value = raw === null ? initial : raw;
   const setValue = useCallback((next) => {
     setParams((prev) => {
@@ -31,11 +36,14 @@ export function useUrlState(param, initial = '') {
   return [value, setValue];
 }
 
+// 'risk:desc' → { key: 'risk', dir: 'desc' }; empty → the default. Any
+// direction other than 'desc' reads as ascending.
 const parseSort = (s, dflt) => {
   if (!s) return dflt;
   const [key, dir] = s.split(':');
   return { key: key || null, dir: dir === 'desc' ? 'desc' : 'asc' };
 };
+// The reverse: { key: 'risk', dir: 'desc' } → 'risk:desc'; no key → ''.
 const formatSort = (o) => (o && o.key ? `${o.key}:${o.dir}` : '');
 
 /**
@@ -44,6 +52,9 @@ const formatSort = (o) => (o && o.key ? `${o.key}:${o.dir}` : '');
  * to useTableSort as its `state`.
  */
 export function useUrlSortState(param = 'sort', dflt = { key: null, dir: 'asc' }) {
+  // `dflt` is usually an object literal, a new object on every render, so the
+  // memo and callback below depend on its string form `initial` instead (the
+  // reason for the two eslint-disable lines).
   const initial = formatSort(dflt);
   const [raw, setRaw] = useUrlState(param, initial);
   // eslint-disable-next-line react-hooks/exhaustive-deps

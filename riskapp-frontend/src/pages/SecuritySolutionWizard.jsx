@@ -1,5 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SecuritySolutionWizard.jsx
+ *
+ * The one way to create a security solution (owner, 2026-10-09). Most of the
+ * library's solutions are really SYSTEMS — a console, a service, a monitoring
+ * team's tooling — so the first question is whether anything is run. If it
+ * is, the solution is LIFTED from that security system:
+ *   step 2  which security system runs it
+ *   step 3  which of that system's components provide the protection (parts
+ *           "on a security system": their state is read from that system;
+ *           only components that exist once for the organisation qualify)
+ *   step 4  what must be installed on each protected system (the per-system
+ *           part, e.g. an agent), or nothing
+ *   step 5  its name, the objectives it delivers, and optionally what implies
+ *           it (trigger components, which need a document to cite)
+ * A solution that is only documents, processes and people is just named here
+ * and built by hand on its own page.
+ *
+ * URL: /security-solutions/new, or /security-solutions/new?system=<id> from a
+ * security system's Components tab — that starts at step 3 with the system
+ * already chosen (and Back cannot go before it).
+ *
+ * Who: the route is open to any signed-in user; the page needs controls.write
+ * (admin, ciso, risk_analyst) and shows CapabilityGate otherwise. The "It
+ * exists once" button that states a component's scope needs components.write.
+ *
+ * API: getSystems (filtered here to security systems), getSystem,
+ *      getArchitecture (the documents a rule may cite), getControls and
+ *      searchComponents (the searches), updateComponent (PATCH /components/:id,
+ *      to state a component's scope), createSecuritySolution
+ *      (POST /controls/solutions), addSecuritySolutionObjective,
+ *      addSecuritySolutionPart, and createArchitectureItem +
+ *      addArchitectureComponent (POST /architecture/rules, then its triggers).
+ *
+ * Built from: Shell, BackButton, CapabilityGate, PatternChip, ComponentModal,
+ * HelpDot, TypeBadge. Shares SystemCreateWizard's stylesheet.
+ */
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
@@ -17,19 +54,16 @@ import styles from './SystemCreateWizard.module.css';
 import { HelpDot } from '../components/HelpDot';
 import { TypeBadge } from '../components/ComponentPill';
 
-// Creating a security solution (owner, 2026-10-09). Most of the library's
-// solutions are really SYSTEMS — a console, a service, a monitoring team's
-// tooling — so the first question is whether anything is run. If it is, the
-// solution is LIFTED from that security system: which of its components
-// provide the protection, what has to be installed on each protected system,
-// and what it delivers. A solution that is only documents, processes and people
-// is still built by hand on its own page.
-
+// Step names; `step` is an index into this. With "documents, processes and
+// people" only the first step is shown.
 const STEPS = ['What delivers it', 'Which security system runs it', 'What provides it', 'On each protected system', 'What it delivers'];
 
 // A component of the security system can be a part "on" it only if it exists
 // once (v137/v145). One that exists on each system is what the security system
 // is built on — its operating system — not part of the protection it gives.
+// Returns { ok } plus, when not ok, `why` (shown beside the tick box) and
+// `ask` = true when the scope was simply never stated, so the page can offer to
+// state it. Exported for SecuritySolutionWizard.test.jsx.
 export function liftable(component) {
   if (component.instantiation === 'organisational') return { ok: true };
   if (component.instantiation === 'per_system') {
@@ -38,18 +72,36 @@ export function liftable(component) {
   return { ok: false, why: 'Its scope has not been stated.', ask: true };
 }
 
-// Search as the person types; `fetcher` returns the rows to offer.
+// Search as the person types; `fetcher` returns the rows to offer. Waits
+// 300 ms after the last keystroke and needs 2+ characters; a failed search
+// just offers nothing. Only `text` re-runs it, so `fetcher` may read
+// whatever state is current when it fires.
 function useSearch(text, setResults, fetcher) {
   useEffect(() => {
     if (text.trim().length < 2) { setResults([]); return undefined; }
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try { setResults(await fetcher(text.trim())); } catch { setResults([]); }
     }, 300);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-search on the text only
   }, [text]);
 }
 
+// The wizard. State:
+//   step              — index into STEPS
+//   isRunSystem       — answer to step 1: true (something is run), false
+//                       (documents, processes, people) or null (not answered)
+//   systems           — the security systems to choose from
+//   systemId, system  — the chosen one, and its full record (components)
+//   ticks             — component id → ticked, in step 3
+//   agent             — step 4: the per-system component, null for "Nothing",
+//                       undefined while unanswered
+//   name, objectives, triggers, docId — step 5
+//   …Search / …Results — the three searches (agent, objectives, triggers)
+//   docs              — documents a rule can cite
+//   showNew           — the create-component dialog is open
+//   busy, error, createdId — saving; createdId stops a retry from creating
+//                       a second solution
 export function SecuritySolutionWizard() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -57,7 +109,7 @@ export function SecuritySolutionWizard() {
   const { hasCapability } = useAuth();
 
   const [step, setStep]       = useState(fromSystem ? 2 : 0);
-  const [run, setRun]         = useState(fromSystem ? true : null);
+  const [isRunSystem, setIsRunSystem] = useState(fromSystem ? true : null);
   const [systems, setSystems] = useState([]);
   const [systemId, setSystemId] = useState(fromSystem || '');
   const [system, setSystem]   = useState(null);
@@ -84,13 +136,19 @@ export function SecuritySolutionWizard() {
     getArchitecture().then(a => setDocs(a.documents || [])).catch(() => setDocs([]));
   }, []);
 
+  // Load the chosen system (the API may wrap it as { system }). Choosing
+  // another system clears the ticks.
   const loadSystem = (id) => getSystem(id).then(s => setSystem(s.system || s)).catch(() => setSystem(null));
   useEffect(() => { if (systemId) { setTicks({}); loadSystem(systemId); } else setSystem(null); }, [systemId]);
 
-  // The components this system records as its own (not ones merely implied on it).
+  // The components this system records as its own (not ones merely implied on
+  // it), leaving out policies and documents. `picked` = the ticked ones that
+  // may be lifted.
   const own = useMemo(() => (system?.components || []).filter(c => c.recorded !== false && c.component_type !== 'information'), [system]);
   const picked = own.filter(c => ticks[c.id] && liftable(c).ok);
 
+  // The three searches: the agent must exist once per system; triggers and
+  // objectives leave out what is already chosen; each offers at most 8.
   useSearch(agentSearch, setAgentResults, async (q) =>
     ((await searchComponents(q)).components || []).filter(c => c.instantiation === 'per_system').slice(0, 8));
   useSearch(trigSearch, setTrigResults, async (q) =>
@@ -98,28 +156,41 @@ export function SecuritySolutionWizard() {
   useSearch(objSearch, setObjResults, async (q) =>
     ((await getControls({ q })).controls || []).filter(c => !objectives.some(o => o.id === c.id)).slice(0, 8));
 
+  // Checked after every hook has run (hooks must run in the same order each time).
   if (!hasCapability('controls.write')) return <CapabilityGate capability="controls.write" feature="create a security solution" />;
 
+  // "It exists once, as part of this system": record the component as
+  // once-for-the-organisation, reload the system so it becomes liftable, and
+  // tick it.
   const stateScope = async (c) => {
     setError('');
     try { await updateComponent(c.id, { instantiation: 'organisational' }); await loadSystem(systemId); setTicks(t => ({ ...t, [c.id]: true })); }
     catch (err) { setError(err.response?.data?.error || 'The scope was not saved.'); }
   };
 
+  // Whether Next (or Create) is allowed on each step. Step 5 needs a name and,
+  // if triggers were chosen, the document that requires the solution.
   const stepOk = [
-    run !== null,
+    isRunSystem !== null,
     !!systemId,
     picked.length > 0,
     agent !== undefined,
     name.trim() && (triggers.length === 0 || docId),
   ];
 
+  // "Documents, processes and people": create an empty solution and open its
+  // page, where the parts are added.
   async function byHand() {
     setBusy(true); setError('');
     try { navigate(`/security-solutions/${(await createSecuritySolution({ name: name.trim(), kind: 'parts' })).id}`); }
     catch (err) { setError(err.response?.data?.error || 'The security solution was not created.'); setBusy(false); }
   }
 
+  // Create the solution, then add its objectives, the per-system part, the
+  // parts on the security system, and (with triggers) a security pattern
+  // trigger rule citing the chosen document. Separate calls, not one
+  // transaction: if a later call fails the solution exists half-built, and the
+  // error says so with a link to it.
   async function create() {
     setBusy(true); setError('');
     let id = createdId;
@@ -130,8 +201,9 @@ export function SecuritySolutionWizard() {
       for (const c of picked) await addSecuritySolutionPart(id, { component_id: c.id, location: 'service', service_system_id: systemId });
       if (triggers.length) {
         const made = await createArchitectureItem('rules', { pattern_id: id, standard_id: docId });
-        const rid = (made.rule || made).id;
-        for (const t of triggers) await addArchitectureComponent('rules', rid, 'triggers', t.id);
+        // Accepts the new rule either wrapped ({ rule }) or bare.
+        const ruleId = (made.rule || made).id;
+        for (const t of triggers) await addArchitectureComponent('rules', ruleId, 'triggers', t.id);
       }
       navigate(`/security-solutions/${id}`);
     } catch (err) {
@@ -141,6 +213,8 @@ export function SecuritySolutionWizard() {
     }
   }
 
+  // Small list renderers: chosen items with Remove, search results with Add.
+  // `label` turns an item into its text.
   const chips = (items, onRemove, label) => (
     <ul className={styles.list}>
       {items.map(x => (
@@ -159,7 +233,7 @@ export function SecuritySolutionWizard() {
   );
   const compLabel = (c) => `${c.name}`;
   const objLabel = (o) => (o.framework_ref ? `${o.framework_ref} ${o.title}` : o.title);
-  const steps = run === false ? STEPS.slice(0, 1) : STEPS;
+  const steps = isRunSystem === false ? STEPS.slice(0, 1) : STEPS;
 
   return (
     <Shell>
@@ -178,18 +252,18 @@ export function SecuritySolutionWizard() {
             <p className={styles.lead}>A security solution says which components must be working for a control objective to be met.
               Start with what kind of thing delivers it.</p>
             <div className={styles.options}>
-              <button type="button" className={styles.option} aria-pressed={run === true} onClick={() => setRun(true)}>
+              <button type="button" className={styles.option} aria-pressed={isRunSystem === true} onClick={() => setIsRunSystem(true)}>
                 Something is run to deliver it
                 <small>A console, a service, a monitoring team&rsquo;s tooling, cameras and a recorder. Anti-virus, backup, CCTV.</small>
               </button>
-              <button type="button" className={styles.option} aria-pressed={run === false} onClick={() => setRun(false)}>
+              <button type="button" className={styles.option} aria-pressed={isRunSystem === false} onClick={() => setIsRunSystem(false)}>
                 It is documents, processes and people
                 <small>An acceptable use policy and the awareness training that goes with it.</small>
               </button>
             </div>
-            {run === true && <p className={styles.say}>Then it is a <b>security system</b>, and the solution is lifted from that system. Someone
+            {isRunSystem === true && <p className={styles.say}>Then it is a <b>security system</b>, and the solution is lifted from that system. Someone
               owns it, it can fail, and its state is recorded in one place.</p>}
-            {run === false && (<>
+            {isRunSystem === false && (<>
               <p className={styles.say}>That is built by hand: name it here, then add the policy, process and people as its parts on
                 the solution&rsquo;s own page, each <b>once for the organisation</b>.</p>
               <label className={styles.field}>Name
@@ -219,14 +293,14 @@ export function SecuritySolutionWizard() {
             {system && own.length === 0 && <p className={styles.warn}>This system records no components yet. Record what it is made of on
               its <Link to={`/systems/${systemId}`}>Components tab</Link> first.</p>}
             {own.map(c => {
-              const l = liftable(c);
+              const lift = liftable(c);
               return (
                 <label key={c.id} className={styles.tick}>
-                  <input type="checkbox" checked={!!ticks[c.id] && l.ok} disabled={!l.ok}
+                  <input type="checkbox" checked={!!ticks[c.id] && lift.ok} disabled={!lift.ok}
                     onChange={e => setTicks(t => ({ ...t, [c.id]: e.target.checked }))} aria-label={c.name} />
                   <span>{c.name}
-                    <small><TypeBadge type={c.component_type} variant="text" />{!l.ok && ` · ${l.why}`}
-                      {l.ask && hasCapability('components.write') && (<>{' '}
+                    <small><TypeBadge type={c.component_type} variant="text" />{!lift.ok && ` · ${lift.why}`}
+                      {lift.ask && hasCapability('components.write') && (<>{' '}
                         <button type="button" className={styles.linkBtn} onClick={() => stateScope(c)}>It exists once, as part of this system</button></>)}
                     </small>
                   </span>
@@ -301,7 +375,7 @@ export function SecuritySolutionWizard() {
 
         <div className={styles.foot}>
           <button type="button" className={styles.secondary} disabled={step === 0 || busy || (fromSystem && step === 2)} onClick={() => setStep(s => s - 1)}>Back</button>
-          {run === false
+          {isRunSystem === false
             ? <button type="button" className={styles.primary} disabled={!name.trim() || busy} onClick={byHand}>Create and add its parts</button>
             : step < STEPS.length - 1
               ? <button type="button" className={styles.primary} disabled={!stepOk[step]} onClick={() => setStep(s => s + 1)}>Next</button>

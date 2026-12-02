@@ -82,7 +82,7 @@ The password reset tool accepts the new password from the environment, so a shor
 ```bash
 cd ~/cirks
 for e in ciso@mig.local siro@mig.local B.Kirk@mig.local swg.secretary@mig.local S.Topping@mig.local B.Liskov@mig.local; do
-  docker compose exec -T -e NEW_PASSWORD='Training-Pass-2026' app node riskapp/db/reset-password.js --email "$e"
+  docker compose run --rm -T -e NEW_PASSWORD='Training-Pass-2026' tools node riskapp/db/reset-password.js --email "$e"
 done
 ```
 

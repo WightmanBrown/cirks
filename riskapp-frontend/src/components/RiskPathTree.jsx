@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/RiskPathTree.jsx — a list of risks grouped as a tree: Information
+// asset | System | Threat | Risk (for a service), System | Threat | Risk (for an
+// asset), or a flat Threat | Risk list. Each threat row opens the risk page.
+// CLAUDE.md describes it as the risk panel on the service, system and asset
+// pages, but at present no page imports it (only its test does): those pages
+// now draw their risks with RelationDiagram pictures. It still embodies the
+// display model: band word in business view, score in expert view.
+// No API calls: `paths` are the risk_paths rows a page fetched (each with
+// risk_id, risk_score, threat_name, system_id/name and, for a service,
+// asset_id/name).
 import { HelpDot } from './HelpDot';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -49,6 +60,9 @@ function groupByAssetThenSystem(paths) {
   return assets;
 }
 
+// Information asset | System | Threat | Risk. An asset's and a system's name
+// are written only on their first row; the rows below leave the cell blank, so
+// the grid reads as a tree.
 function ServiceTree({ paths, navigate, isExpert = false }) {
   const assets = groupByAssetThenSystem(paths);
   return (
@@ -62,11 +76,13 @@ function ServiceTree({ paths, navigate, isExpert = false }) {
       {assets.flatMap(asset =>
         asset.systemList.flatMap((sys, sIdx) =>
           sys.risks.map((r, rIdx) => {
-            const isFirstSystemRow = sIdx === 0 && rIdx === 0;
+            const isFirstRowOfAsset = sIdx === 0 && rIdx === 0;
             const isFirstRiskOfSystem = rIdx === 0;
             return (
+              // display: contents lets the four cells sit straight in the
+              // parent grid while still having one wrapper (and key) per risk.
               <div key={r.risk_id} style={{ display: 'contents' }}>
-                {isFirstSystemRow ? (
+                {isFirstRowOfAsset ? (
                   <div className={styles.riskTreeAsset}>
                     <span className={styles.riskTreeName}>{asset.asset_name}</span>
                     <span className={styles.riskTreeKind}>information asset</span>
@@ -128,6 +144,7 @@ function SystemTree({ paths, navigate, collapsed = false, isExpert = false }) {
   // opens as a wall of threat rows, and the question being asked on arrival is
   // "which system is worst", not "list everything". Each system states its
   // headline — worst risk and how many — and opens on demand.
+  // `open` holds the ids of the systems unfolded by the reader.
   const [open, setOpen] = useState(() => new Set());
   const isOpen = (id) => (collapsed ? open.has(id) : true);
   const toggle = (id) => setOpen(prev => {
@@ -225,6 +242,7 @@ function SystemGrid({ systems, navigate, isExpert }) {
   );
 }
 
+// Threat | Risk, worst first: for paths that carry no asset.
 function FlatTree({ paths, navigate, isExpert = false }) {
   const sorted = [...paths].sort(
     (a, b) => (b.risk_score ?? 0) - (a.risk_score ?? 0)
@@ -236,6 +254,8 @@ function FlatTree({ paths, navigate, isExpert = false }) {
         <span>Risk <HelpDot k="risk_tree.col.risk" placement="bottom" /></span>
       </div>
       {sorted.map(r => {
+        // A path with no risk (a threat identified but not yet assessed) is
+        // shown but is not a link.
         const cellProps = r.risk_id ? {
           className: `${styles.riskTreeThreat} ${styles.riskTreeCellLink}`,
           onClick: () => navigate(`/risks/${r.risk_id}`),
@@ -267,6 +287,9 @@ function FlatTree({ paths, navigate, isExpert = false }) {
 // flat Threat|Risk list. 'system' forces the System|Threat|Risk grouping (used
 // by the information-asset detail page, whose risks span multiple systems).
 // `helpKey` is the ⓘ on the section title; each page passes its own.
+// collapsed: with groupBy 'system', fold each system to one line (its worst
+// risk and how many) until opened. title and helpPlacement: the section heading
+// and where its help popover opens.
 export function RiskPathTree({ paths, title = 'Risk paths', groupBy = 'auto', collapsed = false, isExpert = false, helpKey = null, helpPlacement = 'bottom' }) {
   const navigate = useNavigate();
   if (!paths || paths.length === 0) return null;

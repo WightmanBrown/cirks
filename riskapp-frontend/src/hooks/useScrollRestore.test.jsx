@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Back and Forward return a list to its scroll position once its rows are
+// drawn.
+// Run this file alone: npx vitest run src/hooks/useScrollRestore.test.jsx
 import { render, act } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom';
 import { useScrollRestore } from './useScrollRestore';

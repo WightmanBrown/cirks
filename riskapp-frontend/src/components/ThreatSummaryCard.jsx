@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ThreatSummaryCard.jsx — the summary card for one threat in the
+// unfolded row of pages/ThreatsPage.jsx. Its title ends with EntityKind
+// ("Phishing - threat", CLAUDE.md title convention). No API calls.
+//
+// Props: threat (a row of GET /threats); openHref (target of "Open details",
+// /threats/:id); isExpert (expert view: the C, I and A likelihoods as three
+// numbers; business view: one scale for the worst of them).
 import { Link } from 'react-router-dom';
 import { RatingScaleRow } from './RatingScaleRow';
 import { RatingChip } from './RatingChip';
@@ -18,6 +26,7 @@ const CATEGORY_LABEL = {
 export function ThreatSummaryCard({ threat, openHref, isExpert = false }) {
   if (!threat) return null;
 
+  // The threat's likelihood as one figure: the worst of C, I and A.
   const prob1d = Math.max(threat.probability_c ?? 0, threat.probability_i ?? 0, threat.probability_a ?? 0);
 
   return (

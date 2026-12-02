@@ -3,12 +3,31 @@
 // Copyright (C) 2026 Wightman Brown Limited
 // Reset riskapp_test to the deterministic E2E baseline.
 //
-//   node test/e2e/db/reset.mjs           # seed only (fast; assumes schema exists)
-//   node test/e2e/db/reset.mjs --clone   # re-clone schema from riskapp_dev, then seed
+//   node test/e2e/db/reset.mjs           # migrate (apply pending) + reseed
+//   node test/e2e/db/reset.mjs --clone   # drop + recreate EMPTY, migrate from scratch, seed
 //
-// On a fresh machine where riskapp_test does not yet exist, the schema is
-// cloned automatically. Connection is derived from DATABASE_URL in riskapp/.env
+// (The flag is still called --clone from when the schema was copied out of
+// riskapp_dev with pg_dump; it now means "rebuild from empty".)
+//
+// On a fresh machine where riskapp_test does not yet exist, it is created
+// automatically. Connection is derived from DATABASE_URL in riskapp/.env
 // (the db name is swapped to riskapp_test) or overridden via TEST_DATABASE_URL.
+//
+// WHO RUNS IT: `npm run test:integration:reset` (riskapp/package.json), the
+// Playwright global setup and fixtures (riskapp-frontend/e2e/), and developers
+// by hand after an integration run leaves rows behind (duplicate-key errors).
+// CI does NOT use it: ci.yml runs migrate + psql seed.sql itself.
+//
+// Steps: (1) recreate the DB empty if asked or missing (clone-schema.sh);
+// (2) `node db/migrate.js up`; (3) load seed.sql with psql; (4) count key rows
+// and compare with the numbers the specs rely on — exit 1 if any differ.
+//
+// NEEDS: psql and node on PATH; a login that may create databases.
+//
+// ⚠ seed.sql TRUNCATEs users, risks, audit_log and more. There is no check that
+// the target is really a test database: a TEST_DATABASE_URL naming any other
+// database would be wiped. (The integration harness has such a latch; this
+// script does not.)
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -21,12 +40,21 @@ const SEED_FILE   = join(HERE, 'seed.sql');
 const CLONE_SH    = join(HERE, 'clone-schema.sh');
 const MIGRATE_JS  = join(RISKAPP_DIR, 'db', 'migrate.js');
 
+// Splits postgres://user:password@host:port/database into its parts.
+// The URL must contain ALL five (no default port, no password-less form), and
+// percent-encoded characters in the password are NOT decoded. Throws
+// "Unrecognised DATABASE_URL" otherwise (note the message prints the URL,
+// password included).
 function parseDbUrl(url) {
-  const m = url.match(/^postgres(?:ql)?:\/\/([^:]+):([^@]+)@([^:/]+):(\d+)\/(.+)$/);
-  if (!m) throw new Error(`Unrecognised DATABASE_URL: ${url}`);
-  return { user: m[1], password: m[2], host: m[3], port: m[4], database: m[5] };
+  const urlMatch = url.match(/^postgres(?:ql)?:\/\/([^:]+):([^@]+)@([^:/]+):(\d+)\/(.+)$/);
+  if (!urlMatch) throw new Error(`Unrecognised DATABASE_URL: ${url}`);
+  return { user: urlMatch[1], password: urlMatch[2], host: urlMatch[3], port: urlMatch[4], database: urlMatch[5] };
 }
 
+// The test database's URL: TEST_DATABASE_URL if set, else riskapp/.env's
+// DATABASE_URL with the last path part (the database name) replaced by
+// riskapp_test. Only the .env FILE is read for DATABASE_URL — a DATABASE_URL
+// in the environment is ignored.
 function readEnvDbUrl() {
   if (process.env.TEST_DATABASE_URL) return process.env.TEST_DATABASE_URL;
   if (!existsSync(ENV_FILE)) throw new Error(`No .env at ${ENV_FILE} and TEST_DATABASE_URL unset`);
@@ -42,11 +70,17 @@ const cfg = parseDbUrl(testUrl);
 const env = { ...process.env, PGPASSWORD: cfg.password };
 const psqlBase = ['-U', cfg.user, '-h', cfg.host, '-p', cfg.port];
 
+// Runs psql against database `db` and returns its stdout.
+//   -X               ignore the user's ~/.psqlrc, so output is predictable
+//   ON_ERROR_STOP=1  stop and exit non-zero at the first SQL error
+// A failure throws (execFileSync), ending the script with psql's error.
 function psql(db, args) {
   return execFileSync('psql', [...psqlBase, '-d', db, '-X', '-v', 'ON_ERROR_STOP=1', ...args],
     { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+// True if the test database exists. Asks the always-present `postgres`
+// maintenance database. -tA = bare values, no headers or alignment.
 function testDbExists() {
   const out = execFileSync('psql', [...psqlBase, '-d', 'postgres', '-X', '-tAc',
     `SELECT 1 FROM pg_database WHERE datname = '${cfg.database}'`],
@@ -56,6 +90,12 @@ function testDbExists() {
 
 const wantClone = process.argv.includes('--clone');
 
+// clone-schema.sh works out its OWN target: PGHOST/PGPORT/PGUSER from the
+// environment, else from riskapp/.env's DATABASE_URL — and the database name
+// from TEST_DB (default riskapp_test), not from TEST_DATABASE_URL. Only
+// PGPASSWORD is passed on from here. So with a TEST_DATABASE_URL that names a
+// different host, port or database, this step recreates a different database
+// from the one migrated and seeded below (see the commenting PR's bug list).
 if (wantClone || !testDbExists()) {
   console.log(`→ Recreating empty ${cfg.database}…`);
   execFileSync('bash', [CLONE_SH], { env, stdio: 'inherit' });
@@ -70,6 +110,7 @@ console.log(`→ Seeding ${cfg.database}…`);
 psql(cfg.database, ['-q', '-f', SEED_FILE]);
 
 // Verify the baseline the specs depend on.
+// -tAF '|' prints rows as "name|count", one per line, no header.
 const checks = psql(cfg.database, ['-tAF', '|', '-c', `
   SELECT 'users',              count(*) FROM users
   UNION ALL SELECT 'pending_risks',      count(*) FROM risks WHERE validation_status='pending'
@@ -91,10 +132,12 @@ const expected = {
 let ok = true;
 console.log('\n  baseline checks:');
 for (const row of checks.trim().split('\n')) {
-  const [k, v] = row.split('|');
-  const pass = Number(v) === expected[k];
+  const [checkName, actual] = row.split('|');
+  const pass = Number(actual) === expected[checkName];
   ok = ok && pass;
-  console.log(`    ${pass ? '✓' : '✗'} ${k} = ${v}${pass ? '' : ` (expected ${expected[k]})`}`);
+  console.log(`    ${pass ? '✓' : '✗'} ${checkName} = ${actual}${pass ? '' : ` (expected ${expected[checkName]})`}`);
 }
+// A ✗ here means seed.sql and this table disagree — someone changed one
+// without the other — or a trigger changed what the seed produces.
 if (!ok) { console.error('\n✗ Baseline verification failed.'); process.exit(1); }
 console.log(`\n✓ ${cfg.database} reset to E2E baseline`);

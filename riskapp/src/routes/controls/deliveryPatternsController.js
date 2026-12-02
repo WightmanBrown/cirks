@@ -14,51 +14,104 @@
 // solution or changing its parts changes it for every objective it delivers.
 //
 // Written by the security team (controls.write), like the rest of the library.
-// Report only: what is derived from them never changes a status or a score.
+// Since v152 they are no longer report only: for an objective delivered on each
+// system, settle_system_security() (run by the settleAfterWrite middleware after
+// every successful write here) sets the objective's status on each system from
+// its solution, and that status feeds the risk probabilities. The solution
+// PATTERN fit (pattern_fit, P1–P8) is still report only.
+//
+// Routes, two ways in to the same tables:
+//   from an objective (/controls/:id/patterns...):
+//     POST   /controls/:id/patterns                        createPattern
+//     POST   /controls/:id/patterns/cirks                  useCirks
+//     PATCH  /controls/:id/patterns/:patternId             updatePattern
+//     DELETE /controls/:id/patterns/:patternId             deletePattern
+//     POST   /controls/:id/patterns/:patternId/parts       addPart
+//     DELETE /controls/:id/patterns/:patternId/parts/:partId  removePart
+//   from the solution's own page (/controls/solutions...):
+//     GET    /controls/solution-patterns                   listSolutionPatterns
+//     GET    /controls/solutions                           listSolutions
+//     GET    /controls/solutions/recorded-on               recordedOn
+//     GET    /controls/solutions/:patternId                getSolution
+//     POST   /controls/solutions                           createSolution
+//     PATCH  /controls/solutions/:patternId                updateSolution
+//     DELETE /controls/solutions/:patternId                deleteSolution
+//     POST   /controls/solutions/:patternId/objectives     addSolutionObjective
+//     DELETE /controls/solutions/:patternId/objectives/:controlId  removeSolutionObjective
+//     POST   /controls/solutions/:patternId/parts          addSolutionPart
+//     PATCH  /controls/solutions/:patternId/parts/:partId  setSolutionPartSlot
+//     DELETE /controls/solutions/:patternId/parts/:partId  removeSolutionPart
+//   and two helpers used by GET /controls/:id: patternsFor, deliveryFor.
+// Guards (index.js): GETs controls.read; writes controls.write (default roles:
+// admin, ciso, risk_analyst).
+//
+// Tables: delivery_patterns (a solution; "pattern" is the old name kept in the
+// schema), delivery_pattern_parts (its parts: a component and where it must be),
+// delivery_pattern_objectives (which objectives it delivers), control_components,
+// controls, systems, system_components; views v_delivery_pattern_state (per
+// system and objective: is the solution in play, complete, degraded) and
+// v_system_control_delivery.
+// Every write runs in withActor and writes its own audit_log row
+// (entity_type 'delivery_pattern'). Triggers that fire: trg_dpp_parts_pattern_only
+// (0145, a "supplier" solution cannot have parts), trg_part_marks_security_system
+// (0155, a part placed on a security system marks that system as one), and
+// trg_withdraw_orphaned_choices (0148, when an objective stops being delivered
+// by a solution, systems' choices of that solution for it are deleted from
+// system_solution_choices).
+//
+// A handler's transaction callback returns { status, error } to refuse. withActor
+// COMMITS whatever the callback did before returning, so a refusal after a write
+// does not undo that write (see useCirks).
 
 const { query, withActor } = require('../../db/pool');
 const { CIRKS_NAME, CIRKS_COMPONENT_DESCRIPTION, CIRKS_SOLUTION_NOTES, cirksReasonFor } = require('../../lib/cirksDelivers');
 const { PATTERNS, patternOf, slotOf, fitOf } = require('../../lib/solutionPatterns');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Where a part must be: on each system itself, on a named security system
+// ("service", stored with service_system_id), or once for the organisation.
 const LOCATIONS = ['on_system', 'service', 'organisation'];
+// What a cost or effort estimate is for: bought/done once, or for each system.
 const COST_BASES = ['organisation', 'per_system'];
 
 // "5000 one-off, 1200 a year, per system" — or "not known".
-function describeCost(c) {
-  if (!c) return 'not known';
+function describeCost(cost) {
+  if (!cost) return 'not known';
   const parts = [];
-  if (c.oneOff != null) parts.push(`${c.oneOff} one-off`);
-  if (c.annual != null) parts.push(`${c.annual} a year`);
-  return `${parts.join(', ')}, ${c.basis === 'per_system' ? 'per system' : 'for the organisation'}`;
+  if (cost.oneOff != null) parts.push(`${cost.oneOff} one-off`);
+  if (cost.annual != null) parts.push(`${cost.annual} a year`);
+  return `${parts.join(', ')}, ${cost.basis === 'per_system' ? 'per system' : 'for the organisation'}`;
 }
 
 // "8 hours a month, per system" — or "not known".
-function describeEffort(e) {
-  if (!e) return 'not known';
-  return `${e.hours} hour${Number(e.hours) === 1 ? '' : 's'} a month, ${e.basis === 'per_system' ? 'per system' : 'for the organisation'}`;
+function describeEffort(effort) {
+  if (!effort) return 'not known';
+  return `${effort.hours} hour${Number(effort.hours) === 1 ? '' : 's'} a month, ${effort.basis === 'per_system' ? 'per system' : 'for the organisation'}`;
 }
 
 // Reads the optional estimates from a solution PATCH body into SET clauses.
+// It APPENDS to the caller's `sets` and `params` arrays (it does not return
+// them). Returns { error } on bad input, else { costChange, effortChange } —
+// each null when that estimate was not in the body — for the audit narrative.
 // The estimated cost (v170): { cost_one_off, cost_annual, cost_basis, cost_note }.
 // The estimated effort to operate (v173, docs/reporting-iam.md decision 3):
 // { effort_hours_month, effort_basis, effort_note }. Each is given or cleared
 // as a whole, records who set it and when, and is never defaulted.
-function estimateSets(b, userId, sets, params) {
+function estimateSets(body, userId, sets, params) {
   const amount = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
   let costChange = null, effortChange = null;
-  if ('cost_basis' in b || 'cost_one_off' in b || 'cost_annual' in b) {
-    const oneOff = amount(b.cost_one_off), annual = amount(b.cost_annual);
+  if ('cost_basis' in body || 'cost_one_off' in body || 'cost_annual' in body) {
+    const oneOff = amount(body.cost_one_off), annual = amount(body.cost_annual);
     for (const v of [oneOff, annual]) {
       if (v !== null && (!Number.isInteger(v) || v < 0)) return { error: 'A cost is a whole number, 0 or more.' };
     }
-    const basis = b.cost_basis || null;
+    const basis = body.cost_basis || null;
     if (oneOff === null && annual === null) {
       if (basis) return { error: 'Give a one-off or an annual cost, or clear the estimate.' };
     } else if (!COST_BASES.includes(basis)) {
       return { error: 'Say what the cost is for: "organisation" (bought once) or "per_system" (for each system it is put on).' };
     }
-    const note = typeof b.cost_note === 'string' && b.cost_note.trim() && basis ? b.cost_note.trim() : null;
+    const note = typeof body.cost_note === 'string' && body.cost_note.trim() && basis ? body.cost_note.trim() : null;
     costChange = { oneOff, annual, basis };
     for (const [col, v] of [['cost_one_off', oneOff], ['cost_annual', annual], ['cost_basis', basis], ['cost_note', note]]) {
       params.push(v); sets.push(`${col} = $${params.length}`);
@@ -66,18 +119,19 @@ function estimateSets(b, userId, sets, params) {
     params.push(basis ? userId : null); sets.push(`cost_set_by = $${params.length}`);
     sets.push(basis ? 'cost_set_at = now()' : 'cost_set_at = NULL');
   }
-  if ('effort_basis' in b || 'effort_hours_month' in b) {
-    const hours = amount(b.effort_hours_month);
+  if ('effort_basis' in body || 'effort_hours_month' in body) {
+    const hours = amount(body.effort_hours_month);
+    // Math.round(hours * 10) === hours * 10 means at most one decimal place.
     if (hours !== null && (!Number.isFinite(hours) || hours < 0 || Math.round(hours * 10) !== hours * 10)) {
       return { error: 'Effort is hours a month, 0 or more, to one decimal place.' };
     }
-    const basis = b.effort_basis || null;
+    const basis = body.effort_basis || null;
     if (hours === null) {
       if (basis) return { error: 'Give the hours a month, or clear the estimate.' };
     } else if (!COST_BASES.includes(basis)) {
       return { error: 'Say what the effort is for: "organisation" (once for everyone) or "per_system" (for each system it is on).' };
     }
-    const note = typeof b.effort_note === 'string' && b.effort_note.trim() && basis ? b.effort_note.trim() : null;
+    const note = typeof body.effort_note === 'string' && body.effort_note.trim() && basis ? body.effort_note.trim() : null;
     effortChange = { hours, basis };
     for (const [col, v] of [['effort_hours_month', hours], ['effort_basis', basis], ['effort_note', note]]) {
       params.push(v); sets.push(`${col} = $${params.length}`);
@@ -88,6 +142,9 @@ function estimateSets(b, userId, sets, params) {
   return { costChange, effortChange };
 }
 
+// Audit row for a change made from an OBJECTIVE's page: entity_type is
+// 'delivery_pattern' but entity_id is the OBJECTIVE's id. solutionAudit (below)
+// uses the same entity_type with the SOLUTION's id.
 async function audit(db, userId, action, controlId, label, narrative) {
   await db.query(
     `INSERT INTO audit_log (user_id, action, entity_type, entity_id, entity_label, human_narrative)
@@ -95,6 +152,9 @@ async function audit(db, userId, action, controlId, label, narrative) {
 }
 
 // A solution with its parts and every objective it delivers.
+// Callers append their own WHERE / ORDER BY (the table is aliased p).
+// `parts` is a JSON array; each part's `status` is the component's state
+// from v_component_state. Costs come back as floats, not strings.
 const SOLUTION_SQL = `
   SELECT p.id, p.name, p.kind, p.notes, p.solution_pattern, p.slots_not_needed,
          p.cost_one_off::float AS cost_one_off, p.cost_annual::float AS cost_annual, p.cost_basis, p.cost_note,
@@ -126,14 +186,20 @@ const SOLUTION_SQL = `
 // How each solution measures up to its security solution pattern (v176, report
 // only). A part on each system counts as degraded where it is degraded on any
 // system the solution is in play on, so that is read once for all of them.
+// Adds to each solution row (in place): part.degraded_on = how many systems the
+// part is degraded on, and pattern_fit from lib/solutionPatterns fitOf().
 async function withFit(rows) {
   if (!rows.length) return rows;
-  const { rows: deg } = await query(`
+  // One row per (solution, degraded part name) with the count of systems,
+  // across all systems where the solution is in play. unnest() turns each
+  // view row's degraded_parts array into one row per part name.
+  const { rows: degradedRows } = await query(`
     SELECT q.pattern_id, x AS part_name, count(DISTINCT q.system_id)::int AS systems
       FROM v_delivery_pattern_state q, unnest(q.degraded_parts) x
      WHERE q.in_play AND q.pattern_id = ANY($1::uuid[])
      GROUP BY 1, 2`, [rows.map((r) => r.id)]);
-  const degradedOn = new Map(deg.map((d) => [`${d.pattern_id}|${d.part_name}`, d.systems]));
+  // Keyed "solutionId|partName". Parts are matched by component NAME here.
+  const degradedOn = new Map(degradedRows.map((d) => [`${d.pattern_id}|${d.part_name}`, d.systems]));
   for (const r of rows) {
     for (const part of r.parts) part.degraded_on = degradedOn.get(`${r.id}|${part.component_name}`) || 0;
     r.pattern_fit = fitOf(r);
@@ -151,16 +217,21 @@ async function patternsFor(controlId) {
 
 // GET /controls/solution-patterns — the eight patterns, each with its slots and
 // how many solutions say they implement it.
+// The patterns themselves are code (lib/solutionPatterns.js PATTERNS), not
+// data; only the counts come from the database.
+// Returns 200 { patterns: [{ ...pattern, solutions }] }.
 async function listSolutionPatterns(req, res, next) {
   try {
     const { rows } = await query(
       `SELECT solution_pattern, count(*)::int AS n FROM delivery_patterns WHERE solution_pattern IS NOT NULL GROUP BY 1`);
-    const n = Object.fromEntries(rows.map((r) => [r.solution_pattern, r.n]));
-    res.json({ patterns: PATTERNS.map((p) => ({ ...p, solutions: n[p.code] || 0 })) });
+    const solutionsPerPattern = Object.fromEntries(rows.map((r) => [r.solution_pattern, r.n]));
+    res.json({ patterns: PATTERNS.map((p) => ({ ...p, solutions: solutionsPerPattern[p.code] || 0 })) });
   } catch (err) { next(err); }
 }
 
 // GET /controls/solutions — the library of security solutions, for choosing one.
+// Returns 200 { solutions: [...] }, each a SOLUTION_SQL row plus
+// systems_in_place (distinct systems where it is in play) and pattern_fit.
 async function listSolutions(req, res, next) {
   try {
     const { rows } = await query(`
@@ -178,6 +249,8 @@ async function listSolutions(req, res, next) {
 // takes its state from that record (v145), so a system that does not record the
 // component could only ever read as missing. Systems already used as a security
 // system come first.
+// Query: component_id (UUID, required). Returns 200 { systems: [{ id, name,
+// status, is_security_system }] } for active systems only; 400 without a valid id.
 async function recordedOn(req, res, next) {
   const id = req.query.component_id;
   if (!UUID_RE.test(id || '')) return res.status(400).json({ error: 'component_id is required.' });
@@ -187,6 +260,7 @@ async function recordedOn(req, res, next) {
              s.is_security_system
         FROM system_components x JOIN systems s ON s.id = x.system_id AND s.is_active
        WHERE x.component_id = $1
+       -- 4 = the 4th column, is_security_system: true sorts first under DESC.
        ORDER BY 4 DESC, lower(s.name)`, [id]);
     res.json({ systems: rows });
   } catch (err) { next(err); }
@@ -197,6 +271,8 @@ async function recordedOn(req, res, next) {
 // security system can only go where the component is recorded (v145). Returns a
 // refusal { status, error }, or null when the part may be added. One check for
 // both ways in (from an objective, and from the solution's own page).
+// Component instantiation values: 'per_system' (one per system, e.g. an agent)
+// or 'organisational' (one for everyone, e.g. a SIEM); null = not yet stated.
 async function checkPart(db, { component_id, location, service_system_id }) {
   // A component that exists once per system is on the system; one that exists
   // once for the organisation is either once for the organisation or on the
@@ -224,7 +300,9 @@ async function checkPart(db, { component_id, location, service_system_id }) {
   return null;
 }
 
-/** The solution, if it delivers this objective; else null. */
+/** The solution, if it delivers this objective; else null.
+ *  Returns { name, objectives } — objectives = how many objectives it delivers
+ *  in total, so a change can say "(shared by N objectives)". */
 async function linked(db, patternId, controlId) {
   const { rows } = await db.query(
     `SELECT p.name, (SELECT count(*)::int FROM delivery_pattern_objectives x WHERE x.pattern_id = p.id) AS objectives
@@ -236,7 +314,12 @@ async function linked(db, patternId, controlId) {
 // "shared by 6 objectives" — said wherever a change reaches beyond this objective.
 const sharedNote = (n) => (n > 1 ? ` (shared by ${n} objectives)` : '');
 
-/** How the objective is delivered on each system it is deployed on. */
+/** How the objective is delivered on each system it is deployed on.
+ *  One row per system (rows with no delivery are left out): the status marked
+ *  there, the solution and its kind, its degraded and missing parts, and
+ *  `disagreement` (text, e.g. "marked operational, but a part it relies on is
+ *  degraded", when the marked status and the solution's state disagree; null
+ *  otherwise). */
 async function deliveryFor(controlId) {
   const { rows } = await query(`
     SELECT d.system_id, s.name AS system_name, d.marked_status, d.pattern_name, d.pattern_kind, d.delivery,
@@ -247,6 +330,11 @@ async function deliveryFor(controlId) {
   return rows;
 }
 
+// Turns a database error into [httpStatus, message] for the errors a user can
+// cause, or null for anything else (then passed on as a 500):
+//   23505 unique violation — a solution name already used, or a part already in it
+//   23514 check violation from the 0145 trigger — parts on a "supplier" solution
+//   23503 foreign key violation — the component or service system does not exist
 function refusal(err) {
   if (err?.code === '23505') {
     if (/uq_delivery_pattern_name/.test(err.constraint || '')) return [409, 'A security solution with that name already exists. Add it from the list instead, or choose another name.'];
@@ -261,6 +349,11 @@ function refusal(err) {
 //   { pattern_id }               an existing solution, now delivering this objective too;
 //   { name, kind?, notes? }      a new solution. kind "supplier" reuses the one
 //                                "provided by the supplier" solution if it exists.
+// Responses:
+//   201 { id, patterns } — the solution's id and the objective's solutions afterwards
+//   400 bad pattern_id, kind or name (or see refusal())
+//   404 objective or solution not found
+//   409 the solution already delivers this objective, or the name is taken
 async function createPattern(req, res, next) {
   const { pattern_id, name, kind = 'parts', notes } = req.body || {};
   if (pattern_id !== undefined && !UUID_RE.test(pattern_id || '')) return res.status(400).json({ error: 'Choose a security solution.' });
@@ -270,17 +363,18 @@ async function createPattern(req, res, next) {
   }
   try {
     const out = await withActor(req.user.id, async (db) => {
-      const c = await db.query('SELECT title FROM controls WHERE id = $1', [req.params.id]);
-      if (!c.rows.length) return { status: 404, error: 'Control objective not found.' };
+      const objective = await db.query('SELECT title FROM controls WHERE id = $1', [req.params.id]);
+      if (!objective.rows.length) return { status: 404, error: 'Control objective not found.' };
       let id = pattern_id;
       let label;
       if (id) {
-        const p = await db.query('SELECT name FROM delivery_patterns WHERE id = $1', [id]);
-        if (!p.rows.length) return { status: 404, error: 'Security solution not found.' };
-        label = p.rows[0].name;
+        const existing = await db.query('SELECT name FROM delivery_patterns WHERE id = $1', [id]);
+        if (!existing.rows.length) return { status: 404, error: 'Security solution not found.' };
+        label = existing.rows[0].name;
       } else if (kind === 'supplier') {
-        const p = await db.query(`SELECT id, name FROM delivery_patterns WHERE kind = 'supplier'`);
-        if (p.rows.length) { id = p.rows[0].id; label = p.rows[0].name; }
+        // There is at most one "supplier" solution (unique index uq_delivery_pattern_supplier).
+        const existing = await db.query(`SELECT id, name FROM delivery_patterns WHERE kind = 'supplier'`);
+        if (existing.rows.length) { id = existing.rows[0].id; label = existing.rows[0].name; }
       }
       if (!id) {
         label = kind === 'supplier' ? (typeof name === 'string' && name.trim() ? name.trim() : 'Provided by the supplier') : name.trim();
@@ -289,58 +383,68 @@ async function createPattern(req, res, next) {
           [label, kind, typeof notes === 'string' && notes.trim() ? notes.trim() : null, req.user.id]);
         id = rows[0].id;
       }
+      // ON CONFLICT DO NOTHING + rowCount 0 = the link was already there.
       const ins = await db.query(
         `INSERT INTO delivery_pattern_objectives (pattern_id, control_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, req.params.id]);
       if (!ins.rowCount) return { status: 409, error: `"${label}" already delivers this objective.` };
-      await audit(db, req.user.id, 'create', req.params.id, c.rows[0].title,
-        `Security solution "${label}" now delivers "${c.rows[0].title}"`);
+      await audit(db, req.user.id, 'create', req.params.id, objective.rows[0].title,
+        `Security solution "${label}" now delivers "${objective.rows[0].title}"`);
       return { id };
     });
     if (out.error) return res.status(out.status).json({ error: out.error });
     res.status(201).json({ id: out.id, patterns: await patternsFor(req.params.id) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
-// PATCH /controls/:id/patterns/:patternId — { name?, notes? }
+// PATCH /controls/:id/patterns/:patternId — { name?, notes? }, plus the cost and
+// effort estimate fields (see estimateSets). Changes the solution for EVERY
+// objective it delivers, not just this one.
+// Responses: 200 { patterns }; 400 bad input or nothing to change;
+// 404 the solution does not deliver this objective; 409 name taken.
 async function updatePattern(req, res, next) {
-  const b = req.body || {};
+  const body = req.body || {};
   const sets = []; const params = [req.params.patternId];
-  if ('name' in b) {
-    if (typeof b.name !== 'string' || !b.name.trim()) return res.status(400).json({ error: 'A security solution needs a name.' });
-    params.push(b.name.trim()); sets.push(`name = $${params.length}`);
+  if ('name' in body) {
+    if (typeof body.name !== 'string' || !body.name.trim()) return res.status(400).json({ error: 'A security solution needs a name.' });
+    params.push(body.name.trim()); sets.push(`name = $${params.length}`);
   }
-  if ('notes' in b) { params.push(typeof b.notes === 'string' && b.notes.trim() ? b.notes.trim() : null); sets.push(`notes = $${params.length}`); }
+  if ('notes' in body) { params.push(typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null); sets.push(`notes = $${params.length}`); }
   // The estimates (v170 cost, v173 effort): each set together, all null to
   // clear it. Never defaulted.
-  const est = estimateSets(b, req.user.id, sets, params);
+  const est = estimateSets(body, req.user.id, sets, params);
   if (est.error) return res.status(400).json({ error: est.error });
   if (!sets.length) return res.status(400).json({ error: 'Nothing to change.' });
   try {
     const done = await withActor(req.user.id, async (db) => {
-      const l = await linked(db, req.params.patternId, req.params.id);
-      if (!l) return false;
+      const link = await linked(db, req.params.patternId, req.params.id);
+      if (!link) return false;
       const { rows } = await db.query(
         `UPDATE delivery_patterns SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING name`, params);
       await audit(db, req.user.id, 'update', req.params.id, rows[0].name,
-        `Security solution "${l.name}" changed${l.name !== rows[0].name ? ` — now "${rows[0].name}"` : ''}${sharedNote(l.objectives)}`);
+        `Security solution "${link.name}" changed${link.name !== rows[0].name ? ` — now "${rows[0].name}"` : ''}${sharedNote(link.objectives)}`);
       return true;
     });
     if (!done) return res.status(404).json({ error: 'Security solution not found on this objective.' });
     res.json({ patterns: await patternsFor(req.params.id) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
 // DELETE /controls/:id/patterns/:patternId — this objective no longer uses the
 // solution. A solution left delivering nothing is removed from the library.
+// Responses: 200 { patterns }; 404 the solution does not deliver this objective.
+// Unlike DELETE /controls/solutions/:patternId/objectives/:controlId, which
+// leaves an unused solution in the library.
 async function deletePattern(req, res, next) {
   try {
     const gone = await withActor(req.user.id, async (db) => {
+      // DELETE ... USING joins the solution and the objective so RETURNING can
+      // give their names for the audit row.
       const { rows } = await db.query(
         `DELETE FROM delivery_pattern_objectives o USING delivery_patterns p, controls c
           WHERE o.pattern_id = $1 AND o.control_id = $2 AND p.id = o.pattern_id AND c.id = o.control_id
@@ -362,6 +466,9 @@ async function deletePattern(req, res, next) {
 }
 
 // POST /controls/:id/patterns/:patternId/parts — { component_id, location, service_system_id? }
+// service_system_id is needed (and only kept) when location is 'service'.
+// Responses: 201 { patterns }; 400 bad input or checkPart's refusal;
+// 404 the solution does not deliver this objective; 409 part already there.
 async function addPart(req, res, next) {
   const { component_id, location, service_system_id } = req.body || {};
   if (!UUID_RE.test(component_id || '')) return res.status(400).json({ error: 'Choose a component.' });
@@ -369,28 +476,30 @@ async function addPart(req, res, next) {
   if (location === 'service' && !UUID_RE.test(service_system_id || '')) return res.status(400).json({ error: 'Choose the security system this part is on.' });
   try {
     const out = await withActor(req.user.id, async (db) => {
-      const l = await linked(db, req.params.patternId, req.params.id);
-      if (!l) return null;
+      const link = await linked(db, req.params.patternId, req.params.id);
+      if (!link) return null;
       const bad = await checkPart(db, { component_id, location, service_system_id });
       if (bad) return bad;
       await db.query(
         `INSERT INTO delivery_pattern_parts (pattern_id, component_id, location, service_system_id) VALUES ($1, $2, $3, $4)`,
         [req.params.patternId, component_id, location, location === 'service' ? service_system_id : null]);
       const cc = await db.query('SELECT name FROM control_components WHERE id = $1', [component_id]);
-      await audit(db, req.user.id, 'update', req.params.id, l.name,
-        `Part "${cc.rows[0]?.name}" (${location.replace('_', ' ')}) added to security solution "${l.name}"${sharedNote(l.objectives)}`);
+      await audit(db, req.user.id, 'update', req.params.id, link.name,
+        `Part "${cc.rows[0]?.name}" (${location.replace('_', ' ')}) added to security solution "${link.name}"${sharedNote(link.objectives)}`);
       return true;
     });
     if (!out) return res.status(404).json({ error: 'Security solution not found on this objective.' });
     if (out.error) return res.status(out.status).json({ error: out.error });
     res.status(201).json({ patterns: await patternsFor(req.params.id) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
 // DELETE /controls/:id/patterns/:patternId/parts/:partId
+// The part must belong to that solution AND the solution must deliver this
+// objective. Responses: 200 { patterns }; 404 part not found that way.
 async function removePart(req, res, next) {
   try {
     const gone = await withActor(req.user.id, async (db) => {
@@ -413,6 +522,7 @@ async function removePart(req, res, next) {
 // The same library seen from the other side: one solution, every objective it
 // delivers, its parts, and where it is in place.
 
+// Audit row for a change made from the SOLUTION's page: entity_id = the solution's id.
 const solutionAudit = (db, userId, action, patternId, label, narrative) => db.query(
   `INSERT INTO audit_log (user_id, action, entity_type, entity_id, entity_label, human_narrative)
    VALUES ($1, $2, 'delivery_pattern', $3, $4, $5)`, [userId, action, patternId, label, narrative]);
@@ -420,6 +530,10 @@ const solutionAudit = (db, userId, action, patternId, label, narrative) => db.qu
 // Per system: is the solution in place there, and how complete is it? A parts
 // solution reads the same for every objective; a supplier one differs by
 // objective (evidence covers some), so the worst state is shown.
+// One row per system where the solution is in play (HAVING bool_or(in_play)),
+// with the worst state across its objectives: the array_agg ... ORDER BY
+// [1] picks 'incomplete' over 'degraded' over anything else. Unlike
+// NEED_WITHOUT_SQL it does not filter out inactive systems.
 const SYSTEMS_SQL = `
   SELECT ps.system_id, s.name AS system_name, d.name AS department_name,
          bool_or(ps.in_play) AS in_play,
@@ -438,7 +552,8 @@ const SYSTEMS_SQL = `
    ORDER BY lower(s.name)`;
 
 // Systems that need an objective the solution delivers and have no solution in
-// place for it: where this one could go next.
+// place for it: where this one could go next. "Need" = the objective is
+// recorded on the system with status 'missing'.
 const NEED_WITHOUT_SQL = `
   SELECT s.id, s.name
     FROM system_controls sc
@@ -450,6 +565,9 @@ const NEED_WITHOUT_SQL = `
    GROUP BY s.id, s.name
    ORDER BY lower(s.name)`;
 
+// One solution with its fit, the systems it is in place on and need_without;
+// null if there is no such solution. Used by every /controls/solutions/:patternId
+// response.
 async function solutionById(id) {
   const { rows } = await query(`${SOLUTION_SQL} WHERE p.id = $1`, [id]);
   if (!rows.length) return null;
@@ -460,6 +578,7 @@ async function solutionById(id) {
 }
 
 // GET /controls/solutions/:patternId
+// Responses: 200 { solution }; 404 no such solution.
 async function getSolution(req, res, next) {
   try {
     const s = await solutionById(req.params.patternId);
@@ -470,6 +589,9 @@ async function getSolution(req, res, next) {
 
 // POST /controls/solutions — { name, kind?, notes? }. Delivers nothing until an
 // objective is added to it.
+// kind 'supplier' needs no name ("Provided by the supplier" is used).
+// Responses: 201 { solution }; 400 bad kind or no name; 409 name taken, or a
+// second "supplier" solution (only one is allowed).
 async function createSolution(req, res, next) {
   const { kind = 'parts', notes } = req.body || {};
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -478,69 +600,79 @@ async function createSolution(req, res, next) {
   try {
     const id = await withActor(req.user.id, async (db) => {
       const label = name || 'Provided by the supplier';
-      const { rows: [r] } = await db.query(
+      const { rows: [created] } = await db.query(
         `INSERT INTO delivery_patterns (name, kind, notes, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
         [label, kind, typeof notes === 'string' && notes.trim() ? notes.trim() : null, req.user.id]);
-      await solutionAudit(db, req.user.id, 'create', r.id, label, `Security solution "${label}" created`);
-      return r.id;
+      await solutionAudit(db, req.user.id, 'create', created.id, label, `Security solution "${label}" created`);
+      return created.id;
     });
     res.status(201).json({ solution: await solutionById(id) });
   } catch (err) {
     if (err?.code === '23505' && /uq_delivery_pattern_supplier/.test(err.constraint || '')) {
       return res.status(409).json({ error: 'There is already a "provided by the supplier" solution — add objectives to it instead.' });
     }
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
 // PATCH /controls/solutions/:patternId — { name?, notes? }
+// Also: the cost and effort estimates (see estimateSets); solution_pattern
+// (a P1–P8 code from lib/solutionPatterns, or null); slots_not_needed (slot
+// keys of that pattern). Setting solution_pattern alone resets
+// slots_not_needed to empty. The parts' own slot_key values are left as they
+// are when the pattern changes.
+// Responses: 200 { solution }; 400 bad input, unknown slot, or nothing to
+// change; 404 no such solution; 409 name taken.
 async function updateSolution(req, res, next) {
-  const b = req.body || {};
+  const body = req.body || {};
   const sets = []; const params = [req.params.patternId];
-  if ('name' in b) {
-    if (typeof b.name !== 'string' || !b.name.trim()) return res.status(400).json({ error: 'A security solution needs a name.' });
-    params.push(b.name.trim()); sets.push(`name = $${params.length}`);
+  if ('name' in body) {
+    if (typeof body.name !== 'string' || !body.name.trim()) return res.status(400).json({ error: 'A security solution needs a name.' });
+    params.push(body.name.trim()); sets.push(`name = $${params.length}`);
   }
-  if ('notes' in b) { params.push(typeof b.notes === 'string' && b.notes.trim() ? b.notes.trim() : null); sets.push(`notes = $${params.length}`); }
+  if ('notes' in body) { params.push(typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim() : null); sets.push(`notes = $${params.length}`); }
   // The estimates (v170 cost, v173 effort): each set together, all null to
   // clear it. Never defaulted.
-  const est = estimateSets(b, req.user.id, sets, params);
+  const est = estimateSets(body, req.user.id, sets, params);
   if (est.error) return res.status(400).json({ error: est.error });
   const { costChange, effortChange } = est;
   // The security solution pattern it implements (v176): a code, or null for not
   // stated. A new pattern starts with every slot needed unless told otherwise.
-  if ('solution_pattern' in b) {
-    if (b.solution_pattern !== null && !patternOf(b.solution_pattern)) {
+  if ('solution_pattern' in body) {
+    if (body.solution_pattern !== null && !patternOf(body.solution_pattern)) {
       return res.status(400).json({ error: `solution_pattern is one of ${PATTERNS.map((x) => x.code).join(', ')}, or null.` });
     }
-    params.push(b.solution_pattern); sets.push(`solution_pattern = $${params.length}`);
-    if (!('slots_not_needed' in b)) sets.push(`slots_not_needed = '{}'`);
+    params.push(body.solution_pattern); sets.push(`solution_pattern = $${params.length}`);
+    if (!('slots_not_needed' in body)) sets.push(`slots_not_needed = '{}'`);
   }
-  if ('slots_not_needed' in b) {
-    const list = b.slots_not_needed;
+  if ('slots_not_needed' in body) {
+    const list = body.slots_not_needed;
     if (!Array.isArray(list) || list.some((k) => typeof k !== 'string')) return res.status(400).json({ error: 'slots_not_needed is a list of slot keys.' });
     params.push([...new Set(list)]); sets.push(`slots_not_needed = $${params.length}::text[]`);
   }
   if (!sets.length) return res.status(400).json({ error: 'Nothing to change.' });
   try {
     const found = await withActor(req.user.id, async (db) => {
+      // The values before the change, for the audit narrative ("was → now").
       const before = await db.query(
         `SELECT name, cost_one_off::float AS one_off, cost_annual::float AS annual, cost_basis AS basis,
                 effort_hours_month::float AS hours, effort_basis, solution_pattern
            FROM delivery_patterns WHERE id = $1`, [req.params.patternId]);
       if (!before.rows.length) return false;
       // Slots not needed must be slots of the pattern it implements.
-      if ('slots_not_needed' in b) {
-        const code = 'solution_pattern' in b ? b.solution_pattern : before.rows[0].solution_pattern;
-        const bad = b.slots_not_needed.filter((k) => !slotOf(code, k));
+      if ('slots_not_needed' in body) {
+        const code = 'solution_pattern' in body ? body.solution_pattern : before.rows[0].solution_pattern;
+        const bad = body.slots_not_needed.filter((k) => !slotOf(code, k));
         if (bad.length) {
           return { status: 400, error: code ? `${patternOf(code).name} has no slot ${bad.join(', ')}.` : 'Choose the pattern before saying which of its slots are not needed.' };
         }
       }
-      const { rows: [r] } = await db.query(
+      const { rows: [updated] } = await db.query(
         `UPDATE delivery_patterns SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING name`, params);
       const was = before.rows[0];
+      // Each piece of the narrative is '' unless that thing was in the request.
+      // `x.basis && {...}` passes false (→ "not known") when there is no estimate.
       const cost = costChange
         ? `; estimated cost ${describeCost(was.basis && { oneOff: was.one_off, annual: was.annual, basis: was.basis })} → ${describeCost(costChange.basis && costChange)}`
         : '';
@@ -548,25 +680,29 @@ async function updateSolution(req, res, next) {
         ? `; estimated effort ${describeEffort(was.effort_basis && { hours: was.hours, basis: was.effort_basis })} → ${describeEffort(effortChange.basis && effortChange)}`
         : '';
       const label = (code) => (code ? `${code} ${patternOf(code).name}` : 'not stated');
-      const pattern = 'solution_pattern' in b && was.solution_pattern !== b.solution_pattern
-        ? `; pattern ${label(was.solution_pattern)} → ${label(b.solution_pattern)}` : '';
-      const notNeeded = 'slots_not_needed' in b
-        ? `; slots not needed: ${b.slots_not_needed.length ? b.slots_not_needed.join(', ') : 'none'}` : '';
-      await solutionAudit(db, req.user.id, 'update', req.params.patternId, r.name,
-        `Security solution "${was.name}" changed${was.name !== r.name ? ` — now "${r.name}"` : ''}${cost}${effort}${pattern}${notNeeded}`);
+      const pattern = 'solution_pattern' in body && was.solution_pattern !== body.solution_pattern
+        ? `; pattern ${label(was.solution_pattern)} → ${label(body.solution_pattern)}` : '';
+      const notNeeded = 'slots_not_needed' in body
+        ? `; slots not needed: ${body.slots_not_needed.length ? body.slots_not_needed.join(', ') : 'none'}` : '';
+      await solutionAudit(db, req.user.id, 'update', req.params.patternId, updated.name,
+        `Security solution "${was.name}" changed${was.name !== updated.name ? ` — now "${updated.name}"` : ''}${cost}${effort}${pattern}${notNeeded}`);
       return true;
     });
     if (found && found.error) return res.status(found.status).json({ error: found.error });
     if (!found) return res.status(404).json({ error: 'Security solution not found.' });
     res.json({ solution: await solutionById(req.params.patternId) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
 // DELETE /controls/solutions/:patternId — out of the library, and so off every
 // objective it delivered. Refused while anything else still depends on it.
+// Its delivery_pattern_objectives and parts go with it (by the schema's
+// cascade); an architecture rule or a system's choice that still points at it
+// blocks the delete with a foreign key error, answered as 409.
+// Responses: 204 deleted; 404 no such solution; 409 still depended on.
 async function deleteSolution(req, res, next) {
   try {
     const gone = await withActor(req.user.id, async (db) => {
@@ -588,11 +724,14 @@ async function deleteSolution(req, res, next) {
 }
 
 // POST /controls/solutions/:patternId/objectives — { control_id }
+// Responses: 201 { solution }; 400 control_id not a UUID; 404 the solution or
+// the objective does not exist; 409 it already delivers that objective.
 async function addSolutionObjective(req, res, next) {
   const { control_id } = req.body || {};
   if (!UUID_RE.test(control_id || '')) return res.status(400).json({ error: 'Choose a control objective.' });
   try {
     const out = await withActor(req.user.id, async (db) => {
+      // Cross join of two single-row lookups: a row only when both exist.
       const { rows: [ctx] } = await db.query(
         `SELECT p.name, c.title FROM delivery_patterns p, controls c WHERE p.id = $1 AND c.id = $2`, [req.params.patternId, control_id]);
       if (!ctx) return { status: 404, error: 'Security solution or control objective not found.' };
@@ -609,6 +748,7 @@ async function addSolutionObjective(req, res, next) {
 
 // DELETE /controls/solutions/:patternId/objectives/:controlId — the solution
 // stays in the library, delivering its other objectives (or none, for now).
+// Responses: 200 { solution }; 400 controlId not a UUID; 404 not linked.
 async function removeSolutionObjective(req, res, next) {
   if (!UUID_RE.test(req.params.controlId || '')) return res.status(400).json({ error: 'Invalid controlId.' });
   try {
@@ -628,6 +768,10 @@ async function removeSolutionObjective(req, res, next) {
 }
 
 // POST /controls/solutions/:patternId/parts — { component_id, location, service_system_id?, slot_key? }
+// As addPart, plus an optional slot_key, which must be a slot of the
+// solution's pattern.
+// Responses: 201 { solution }; 400 bad input, unknown slot or checkPart's
+// refusal; 404 no such solution; 409 the part is already there.
 async function addSolutionPart(req, res, next) {
   const { component_id, location, service_system_id } = req.body || {};
   const slotKey = req.body?.slot_key || null;
@@ -636,48 +780,50 @@ async function addSolutionPart(req, res, next) {
   if (location === 'service' && !UUID_RE.test(service_system_id || '')) return res.status(400).json({ error: 'Choose the security system this part is on.' });
   try {
     const out = await withActor(req.user.id, async (db) => {
-      const { rows: [p] } = await db.query(`SELECT name, kind, solution_pattern FROM delivery_patterns WHERE id = $1`, [req.params.patternId]);
-      if (!p) return { status: 404, error: 'Security solution not found.' };
-      if (slotKey && !slotOf(p.solution_pattern, slotKey)) return { status: 400, error: `"${p.name}" has no pattern slot ${slotKey}.` };
+      const { rows: [solution] } = await db.query(`SELECT name, kind, solution_pattern FROM delivery_patterns WHERE id = $1`, [req.params.patternId]);
+      if (!solution) return { status: 404, error: 'Security solution not found.' };
+      if (slotKey && !slotOf(solution.solution_pattern, slotKey)) return { status: 400, error: `"${solution.name}" has no pattern slot ${slotKey}.` };
       const bad = await checkPart(db, { component_id, location, service_system_id });
       if (bad) return bad;
       await db.query(
         `INSERT INTO delivery_pattern_parts (pattern_id, component_id, location, service_system_id, slot_key) VALUES ($1, $2, $3, $4, $5)`,
         [req.params.patternId, component_id, location, location === 'service' ? service_system_id : null, slotKey]);
       const cc = await db.query('SELECT name FROM control_components WHERE id = $1', [component_id]);
-      await solutionAudit(db, req.user.id, 'update', req.params.patternId, p.name,
-        `Part "${cc.rows[0]?.name}" (${location.replace('_', ' ')}) added to security solution "${p.name}"`);
+      await solutionAudit(db, req.user.id, 'update', req.params.patternId, solution.name,
+        `Part "${cc.rows[0]?.name}" (${location.replace('_', ' ')}) added to security solution "${solution.name}"`);
       return {};
     });
     if (out.error) return res.status(out.status).json({ error: out.error });
     res.status(201).json({ solution: await solutionById(req.params.patternId) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }
 
 // PATCH /controls/solutions/:patternId/parts/:partId — { slot_key } (v176): the
 // pattern slot this part fills, or null to let it be matched by its type and place.
+// Responses: 200 { solution }; 400 no slot_key in the body, or not a slot of the
+// solution's pattern (or the solution has no pattern); 404 no such part on it.
 async function setSolutionPartSlot(req, res, next) {
-  const b = req.body || {};
-  if (!('slot_key' in b)) return res.status(400).json({ error: 'Say which slot the part fills: slot_key, or null.' });
+  const body = req.body || {};
+  if (!('slot_key' in body)) return res.status(400).json({ error: 'Say which slot the part fills: slot_key, or null.' });
   try {
     const out = await withActor(req.user.id, async (db) => {
-      const { rows: [x] } = await db.query(
+      const { rows: [part] } = await db.query(
         `SELECT p.name, p.solution_pattern, cc.name AS component
            FROM delivery_pattern_parts pp
            JOIN delivery_patterns p ON p.id = pp.pattern_id
            JOIN control_components cc ON cc.id = pp.component_id
           WHERE pp.id = $1 AND pp.pattern_id = $2`, [req.params.partId, req.params.patternId]);
-      if (!x) return { status: 404, error: 'Part not found.' };
-      const slot = b.slot_key === null ? null : slotOf(x.solution_pattern, b.slot_key);
-      if (b.slot_key !== null && !slot) {
-        return { status: 400, error: x.solution_pattern ? `${patternOf(x.solution_pattern).name} has no slot ${b.slot_key}.` : 'Choose the solution\'s pattern first.' };
+      if (!part) return { status: 404, error: 'Part not found.' };
+      const slot = body.slot_key === null ? null : slotOf(part.solution_pattern, body.slot_key);
+      if (body.slot_key !== null && !slot) {
+        return { status: 400, error: part.solution_pattern ? `${patternOf(part.solution_pattern).name} has no slot ${body.slot_key}.` : 'Choose the solution\'s pattern first.' };
       }
-      await db.query('UPDATE delivery_pattern_parts SET slot_key = $1 WHERE id = $2', [b.slot_key, req.params.partId]);
-      await solutionAudit(db, req.user.id, 'update', req.params.patternId, x.name,
-        `Part "${x.component}" of security solution "${x.name}" ${slot ? `fills "${slot.label}"` : 'is matched to its pattern by type and place'}`);
+      await db.query('UPDATE delivery_pattern_parts SET slot_key = $1 WHERE id = $2', [body.slot_key, req.params.partId]);
+      await solutionAudit(db, req.user.id, 'update', req.params.patternId, part.name,
+        `Part "${part.component}" of security solution "${part.name}" ${slot ? `fills "${slot.label}"` : 'is matched to its pattern by type and place'}`);
       return {};
     });
     if (out.error) return res.status(out.status).json({ error: out.error });
@@ -686,6 +832,7 @@ async function setSolutionPartSlot(req, res, next) {
 }
 
 // DELETE /controls/solutions/:patternId/parts/:partId
+// Responses: 200 { solution }; 404 no such part on this solution.
 async function removeSolutionPart(req, res, next) {
   try {
     const gone = await withActor(req.user.id, async (db) => {
@@ -709,10 +856,18 @@ async function removeSolutionPart(req, res, next) {
 // solution, as the person choosing; every choice is audited with the reason.
 // Choosing it says HOW the objective is delivered; whether it is implemented is
 // still the SoA's to say.
+// The component and the solution are found by NAME (CIRKS_NAME, ignoring case
+// and surrounding spaces), so one someone created by hand is reused.
+// Responses:
+//   201 { id, patterns } — the CIRKS solution's id and the objective's solutions
+//   400 CIRKS cannot deliver this objective (not listed in lib/cirksDelivers.js)
+//   404 no such objective
+//   409 a same-named component is not organisation-wide, a same-named solution
+//       is not made of parts, or CIRKS already delivers this objective
 async function useCirks(req, res, next) {
   try {
     const out = await withActor(req.user.id, async (db) => {
-      const c = await db.query(
+      const objective = await db.query(
         `SELECT c.title, c.reference_code,
                 COALESCE((SELECT json_agg(json_build_object('standard', s.code, 'ref', sc.ref_code))
                             FROM control_mappings cm
@@ -720,8 +875,8 @@ async function useCirks(req, res, next) {
                             JOIN standards s ON s.id = sc.standard_id
                            WHERE cm.control_id = c.id), '[]'::json) AS refs
            FROM controls c WHERE c.id = $1`, [req.params.id]);
-      if (!c.rows.length) return { status: 404, error: 'Control objective not found.' };
-      const why = cirksReasonFor(c.rows[0].refs, c.rows[0].reference_code);
+      if (!objective.rows.length) return { status: 404, error: 'Control objective not found.' };
+      const why = cirksReasonFor(objective.rows[0].refs, objective.rows[0].reference_code);
       if (!why) return { status: 400, error: 'CIRKS does not deliver this control objective. Choose or create the security solution that does.' };
 
       // The component: CIRKS, once for the organisation. Created operational: the
@@ -757,14 +912,14 @@ async function useCirks(req, res, next) {
       const ins = await db.query(
         `INSERT INTO delivery_pattern_objectives (pattern_id, control_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [sol.id, req.params.id]);
       if (!ins.rowCount) return { status: 409, error: `"${CIRKS_NAME}" already delivers this objective.` };
-      await audit(db, req.user.id, 'create', req.params.id, c.rows[0].title,
-        `Security solution "${CIRKS_NAME}" chosen for "${c.rows[0].title}" (${why.ref}): ${why.reason}`);
+      await audit(db, req.user.id, 'create', req.params.id, objective.rows[0].title,
+        `Security solution "${CIRKS_NAME}" chosen for "${objective.rows[0].title}" (${why.ref}): ${why.reason}`);
       return { id: sol.id };
     });
     if (out.error) return res.status(out.status).json({ error: out.error });
     res.status(201).json({ id: out.id, patterns: await patternsFor(req.params.id) });
   } catch (err) {
-    const r = refusal(err); if (r) return res.status(r[0]).json({ error: r[1] });
+    const refused = refusal(err); if (refused) return res.status(refused[0]).json({ error: refused[1] });
     next(err);
   }
 }

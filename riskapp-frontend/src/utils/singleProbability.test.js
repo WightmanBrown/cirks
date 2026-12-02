@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Showing three stored probabilities as one figure and spreading one figure
+// back to three.
+// Run this file alone: npx vitest run src/utils/singleProbability.test.js
 import { describe, it, expect } from 'vitest';
 import { collapse, expand, isMixed, tripleText } from './singleProbability';
 

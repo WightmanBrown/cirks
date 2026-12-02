@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ControlSetsSetupPage.jsx — "Objectives & standards": import control
+// objectives, switch standards on or off, load each standard's requirements,
+// and import the mappings between the two.
+//
+// URL: /setup/control-sets. App.jsx lets any signed-in user reach the address;
+// the page shows a CapabilityGate unless the user has controls.import (by
+// default admin only). The API checks controls.import again on every change
+// and is the real authority; reading the list needs controls.read.
+//
+// API calls (../api):
+//   getStandards()                      GET   /standards — every standard with its counts
+//   setStandardEnabled(id, on)          PATCH /standards/:id { is_enabled }
+//   importControls(file)                POST  /controls/import — step 1, control objectives CSV
+//   importStandardControls(id, file)    POST  /standards/:id/controls/import — step 2, one standard's requirements
+//   importControlMappings(file)         POST  /standards/mappings/import — step 3, objective-to-requirement mappings
+// After every change the list is fetched again, so the counts on the cards
+// are the server's.
+//
+// Built from: Shell, StandardCard and UploadButton (below), Spinner, HelpDot,
+// CapabilityGate. "Open SoA" on a card goes to /soa/:code.
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -19,6 +40,12 @@ import styles from './ControlSetsSetupPage.module.css';
 // Here an admin enables standards and imports their reference catalogues + the
 // crosswalk. Only NIST CSF 2.0 ships with its wording (public domain); ISO and
 // CIS ship as reference numbers only; a licensed copy uploaded here gives them words.
+//
+// State: standards (from GET /standards), loading, error (one banner for any
+// failure: a load, a toggle or an import), result (the outcome of the last
+// import, shown until the next one starts), busy (which upload is running:
+// 'native', 'maps' or 'ref-<standard id>', so only that button says
+// "Importing…").
 export function ControlSetsSetupPage() {
   const { hasCapability } = useAuth();
   const navigate = useNavigate();
@@ -29,25 +56,35 @@ export function ControlSetsSetupPage() {
   const [result, setResult]       = useState(null);   // { label, imported, skipped, errors }
   const [busy, setBusy]           = useState('');      // key of the in-flight upload
 
+  // Fetch the standards. A successful load clears any earlier error banner.
+  // useCallback keeps `load` the same function between renders, so the effect
+  // below runs once on mount rather than after every render.
   const load = useCallback(async () => {
     setLoading(true);
-    try { const d = await getStandards(); setStandards(d.standards); setError(''); }
+    try { const data = await getStandards(); setStandards(data.standards); setError(''); }
     catch { setError('Could not load control sets.'); }
     finally { setLoading(false); }
   }, []);
 
+  // Runs before the permission check below (hooks cannot come after an early
+  // return), so it fetches even for a user who will only see the gate.
   useEffect(() => { load(); }, [load]);
 
   if (!hasCapability('controls.import')) {
     return <CapabilityGate capability="controls.import" feature="import control sets" />;
   }
 
+  // Shared by all three kinds of upload. key: which button is busy; label: the
+  // name used in the result banner and error message; fn: the API function,
+  // called with the chosen file; file: undefined if the picker was cancelled.
+  // The API's summary ({ imported, updated, skipped, errors: [{ row, message }] })
+  // is shown as-is; the API's error text is shown when it sends one.
   async function runImport(key, label, fn, file) {
     if (!file) return;
     setBusy(key); setResult(null); setError('');
     try {
-      const r = await fn(file);
-      setResult({ label, ...r });
+      const summary = await fn(file);
+      setResult({ label, ...summary });
       await load();
     } catch (e) {
       setError(e?.response?.data?.error || `Import failed for ${label}.`);
@@ -56,6 +93,9 @@ export function ControlSetsSetupPage() {
     }
   }
 
+  // Switch a standard on or off (whether it shows as a view on the Statement
+  // of Applicability and in reports), then reload. The API's error text is not
+  // shown here, only a fixed message.
   async function toggleEnabled(s) {
     try { await setStandardEnabled(s.id, !s.is_enabled); await load(); }
     catch { setError(`Could not update ${s.name}.`); }
@@ -159,6 +199,11 @@ export function ControlSetsSetupPage() {
   );
 }
 
+// One standard's card. Props: s (a standard from GET /standards: name,
+// version, code, is_enabled, bundled, license, and the counts reference_count,
+// mapped_count, applicable_count), busy (its upload is running), onToggle,
+// onFile(file) (upload its requirements), onOpenSoa. "Open SoA" appears only
+// once the standard has requirements loaded.
 function StandardCard({ s, busy, onToggle, onFile, onOpenSoa }) {
   return (
     <div className={`${styles.card} ${s.is_enabled ? '' : styles.cardOff}`}>
@@ -188,6 +233,9 @@ function StandardCard({ s, busy, onToggle, onFile, onOpenSoa }) {
   );
 }
 
+// A styled button that opens a hidden file picker. Props: label, busy (disable
+// and say "Importing…"), small (compact style for cards), onFile(file).
+// The ref points at the hidden <input type="file">.
 function UploadButton({ label, busy, small, onFile }) {
   const ref = useRef(null);
   return (
@@ -204,6 +252,8 @@ function UploadButton({ label, busy, small, onFile }) {
         type="file"
         accept=".csv,.tsv,.txt"
         style={{ display: 'none' }}
+        // Clear the input's value straight away so choosing the same file again
+        // still fires onChange (a re-upload after fixing the CSV).
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onFile(f); }}
       />
     </>

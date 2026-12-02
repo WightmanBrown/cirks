@@ -1,5 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SiroReportPage.jsx
+ *
+ * The SIRO's report (docs/reporting-siro.md), for the Senior Information Risk
+ * Owner: decisions for the SIRO (report 2) — who may accept a risk, risks at
+ * or above the action threshold with nothing planned, risks above what an
+ * asset owner may accept, active and expired exceptions, actions awaiting
+ * SIRO sign-off — and each department's risk against the thresholds (report
+ * 1). Live (derived on read by the server) and printable from the browser;
+ * parts marked data-print="hide" are left off the paper. A risk's name
+ * unfolds its answer (who decided what) beneath its row.
+ *
+ * URL: /reporting/siro. Address parameter ?show=<box> (one of SHOW below)
+ * filters the decision lists to what one headline box counts.
+ *
+ * Who: the route is open to any signed-in user; the page needs reports.read
+ * (admin, ciso, siro, risk_analyst) and shows CapabilityGate otherwise. The
+ * API checks the same capability. Read only: nothing is changed from here.
+ *
+ * API: getSiroReport (GET /reports/siro) — { generated_at, thresholds,
+ *      decisions, exposure }.
+ *
+ * Built from: Shell, BackButton, HelpDot, ViewModeToggle (business words or
+ * expert numbers for scores), RatingChip, SortableTh, CapabilityGate,
+ * PanelQuestions (links to the question pages), and RiskOpener /
+ * RiskAnswerRow / useRiskUnfold.
+ */
 import { Fragment, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getSiroReport } from '../api';
@@ -18,18 +45,19 @@ import { useUrlState } from '../hooks/useUrlState';
 import { CapabilityGate } from '../components/CapabilityGate';
 import styles from './SiroReportPage.module.css';
 
-// The SIRO's report (docs/reporting-siro.md): decisions for the SIRO (report 2)
-// and exposure against the thresholds (report 1). Live, derived on read, and
-// printable from the browser. Every row opens the thing it counts.
 
+// Treatment decision code → word; accepted_role → a short role name (any role
+// not listed is shown as stored).
 const TREATMENT = { mitigate: 'Mitigate', accept: 'Accept', avoid: 'Avoid', transfer: 'Transfer' };
 const ROLE = {
   admin: 'Admin', ciso: 'CISO', siro: 'SIRO', risk_analyst: 'Risk analyst',
   information_asset_owner: 'IAO', security_consultant: 'Security consultant',
 };
+// plural(2, 'day') = "2 days"; date() = "5 Nov 2026", or '—' when empty.
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const date = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 
+// A titled report section with its help dot and an optional introduction.
 function Section({ title, helpKey, intro, children }) {
   return (
     <section className={styles.section}>
@@ -40,6 +68,9 @@ function Section({ title, helpKey, intro, children }) {
   );
 }
 
+// One headline number. Props: value, of (optional "of N"), label, warn (draw
+// it in the warning colour), active (this box is the current filter) and
+// onClick (when given, the box is a button that filters the lists).
 function Stat({ value, of, label, warn, active, onClick }) {
   const body = (<>
     <span className={`${styles.statValue} ${warn ? styles.statWarn : ''}`}>
@@ -54,18 +85,24 @@ function Stat({ value, of, label, warn, active, onClick }) {
   );
 }
 
+// The accountable owner of a risk or department row; notes when the SIRO is
+// standing in because the department has no IAO.
 function Owner({ r }) {
   // owner_names is the department's accountable people, already joined (v_department_risk_owner).
   if (!r.owner_names) return <span className={styles.muted}>—</span>;
   return <>{r.owner_names}{r.owner_is_siro_fallback && <span className={styles.note}>SIRO: no IAO</span>}</>;
 }
 
+// A risk score: the band word in business view, the number in expert view.
 function Score({ value, isExpert }) {
   if (value == null) return <span className={styles.muted}>—</span>;
   return <RatingChip value={value} scale="risk" variant={isExpert ? 'number' : 'word'} />;
 }
 
-// A list of risks, the same columns wherever it appears.
+// A list of risks, the same columns wherever it appears. Props: rows (the
+// risks; renamed `given` inside, since `rows` is then the sorted copy),
+// isExpert, empty (the sentence when there are none), showStages (add the
+// Target column). Each table keeps its own sort and its own unfolded risk.
 function RiskTable({ rows: given, isExpert, empty, showStages = false }) {
   const [openId, toggle] = useRiskUnfold();
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
@@ -121,15 +158,27 @@ function RiskTable({ rows: given, isExpert, empty, showStages = false }) {
 // in the address (?show=), so Back returns to the same list and it can be shared.
 const SHOW = ['need', 'decided', 'above', 'active', 'expired', 'signoff'];
 
+// Report 2. Props: d = report.decisions (lists of risks, acceptances,
+// breaches and actions, each computed by the server), t = report.thresholds
+// (action threshold, analyst_max, owner_max, max_exception_days,
+// expiring_days), isExpert.
+// The filter lives in the address (?show=); a value not in SHOW is ignored,
+// so a hand-edited address cannot break the page.
 function Decisions({ d, t, isExpert }) {
   const [openId, toggle] = useRiskUnfold();
   const [rawShow, setShow] = useUrlState('show', '');
   const show = SHOW.includes(rawShow) ? rawShow : '';
+  // "No action and no exception" is the sum of three server lists.
   const needAnswer = d.decided_not_delivered.length + d.accept_not_recorded.length + d.no_decision.length;
   const outside = d.acceptances.filter((e) => !e.within_authority_now);
   const expiring = d.acceptances.filter((e) => e.expiring_soon);
+  // pick(k): the click handler for a box — selects it, or clears the filter
+  // if it is already selected. see(...keys): whether a list is shown under the
+  // current filter (everything is shown when there is none).
   const pick = (k) => () => setShow(show === k ? '' : k);
   const see = (...keys) => !show || keys.includes(show);
+  // For each box, a sentence saying where its number comes from, shown while
+  // that box is selected.
   const why = {
     need: `${plural(needAnswer, 'risk scores', 'risks score')} ${t.action} or higher with no open security action and no exception: `
       + `${d.decided_not_delivered.length} with a treatment decided but no security action, `
@@ -178,6 +227,7 @@ function Decisions({ d, t, isExpert }) {
         <RiskTable rows={d.decided_not_delivered} isExpert={isExpert} empty="None: every decided treatment has a security action." />
       </>}
 
+      {/* The next lists are hidden when empty, unless their box is selected (then "None." says so). */}
       {see('need') && (show === 'need' || d.accept_not_recorded.length > 0) && <>
         <h3 className={styles.subTitle}>Decided to accept, with no exception recorded <HelpDot k="siro.accept_not_recorded" placement="bottom" /></h3>
         <RiskTable rows={d.accept_not_recorded} isExpert={isExpert} empty="None." />
@@ -293,6 +343,8 @@ function Decisions({ d, t, isExpert }) {
 // Exposure by department. The headline counts, the now-and-after table and the
 // top risks repeated what the decisions above already show (tester's review,
 // 2026-11-16); the department summary stays, and the rest is one question away.
+// Props: x = report.exposure (by_department rows, current totals, total),
+// t = report.thresholds. The footer row is the organisation's totals.
 function Exposure({ x, t }) {
   return (
     <Section title="Risk by department" helpKey="siro.exposure"
@@ -337,6 +389,11 @@ function Exposure({ x, t }) {
   );
 }
 
+// The page. State: report (null until loaded), error. viewMode is the
+// person's business/expert choice. A failed load shows a fixed sentence, not
+// the API's message.
+// Note: unlike the other reports, the CapabilityGate here is returned without
+// <Shell>, so a person without reports.read sees it with no menu bar.
 export function SiroReportPage() {
   const { hasCapability } = useAuth();
   const viewMode = useViewMode();

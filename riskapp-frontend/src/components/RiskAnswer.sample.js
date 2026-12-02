@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// Test fixture only: imported by RiskAnswer.test.jsx, never by the app.
+// Field names mirror the API's JSON, so do not rename them here.
 // A GET /risks/:id/answer response, for tests: decided, not agreed, nothing in
 // place lowering confidentiality, no action.
+// overrides: top-level sections to replace (e.g. { work: {...} }); shallow, so pass a whole section.
 export function riskAnswerSample(overrides = {}) {
   return {
     risk_id: 'r1', system_id: 's1', system_name: 'Payroll', threat_name: 'Ransomware',

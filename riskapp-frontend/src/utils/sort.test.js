@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The shared sort orders for the asset, system and service lists and their
+// dashboard widgets.
+// Run this file alone: npx vitest run src/utils/sort.test.js
 import { describe, test, expect } from 'vitest';
 import { byMaxRiskThenMeanCiaThenName } from './assetSort';
 import { byMaxRiskDescThenName } from './systemSort';

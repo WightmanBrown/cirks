@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ImpactTableEditor.jsx — the edit form for one impact table: its
+// name and description, the five business impact level statements (1dBIL: one
+// sentence per level 1–5), and in expert view the fifteen C/I/A statements
+// (3dBIL: per level, per dimension). Used by pages/ImpactTablesPage.jsx when a
+// table is in edit mode.
+// Props: impactTable — the table from GET /bil/impact-tables/:id (name,
+// description, bil_levels, cia_levels); onSaved — called after a save so the
+// page reloads; isExpert — show the C/I/A grid and save it.
+// API: getBilReference() → GET /bil/reference (example wording to adopt);
+// updateImpactTable → PUT /bil/impact-tables/:id; updateImpactTableBilLevels →
+// PUT …/bil-levels; updateImpactTableCiaLevels → PUT …/cia-levels.
 import { useState, useEffect } from 'react';
 import {
   updateImpactTable,
@@ -12,6 +24,8 @@ import { HelpDot } from './HelpDot';
 
 const DIM_LABELS = { c: 'Confidentiality', i: 'Integrity', a: 'Availability' };
 
+// The form keeps draft copies of every field and sends them all on Save.
+// bilDraft is keyed by level (1–5); ciaDraft by "<level>_<dimension>", e.g. "3_c".
 export function ImpactTableEditor({ impactTable, onSaved, isExpert = false }) {
 
   const [name,        setName]        = useState(() => impactTable?.name || '');
@@ -47,10 +61,15 @@ export function ImpactTableEditor({ impactTable, onSaved, isExpert = false }) {
     setCiaDraft(cia);
   }, [impactTable]);
 
+  // The reference wording for "Adopt example text"; without it the picker is
+  // simply empty.
   useEffect(() => {
     getBilReference().then(setBilRef).catch(() => {});
   }, []);
 
+  // Copy the five level descriptions of one reference sub-category into the
+  // 1dBIL drafts. The reference is the HMG IS1 business impact level table,
+  // hence the name. Levels the reference leaves blank keep their draft.
   function adoptIS1(subcatId) {
     const updates = {};
     for (const cat of (bilRef || [])) {
@@ -64,6 +83,10 @@ export function ImpactTableEditor({ impactTable, onSaved, isExpert = false }) {
     setAdoptPicker(false);
   }
 
+  // Save is up to three separate requests, in order: name/description (only
+  // if changed), the five BIL statements, then (expert view) the fifteen C/I/A
+  // statements. A blank statement is sent as null. If a later request fails,
+  // the earlier ones have already been saved.
   async function handleSave() {
     setSaving(true);
     setError('');
@@ -105,6 +128,7 @@ export function ImpactTableEditor({ impactTable, onSaved, isExpert = false }) {
     }
   }
 
+  // How many of the five BIL statements have text, for the "n/5 defined" count.
   const bilFilled = [1, 2, 3, 4, 5].filter(l => bilDraft[l]?.trim()).length;
 
   return (

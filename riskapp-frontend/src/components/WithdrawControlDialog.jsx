@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/WithdrawControlDialog.jsx — the "Withdraw from use" dialog on
+// pages/ControlDetailPage.jsx. API: previewControlWithdrawal →
+// GET /controls/:id/withdrawal (what it would remove and which risks would
+// rise, worked out by doing it and rolling back); withdrawControlFromUse →
+// POST /controls/:id/withdraw { reason }. The server refuses (409) a control
+// delivered organisation-wide or for a group, and its message is shown.
 
 import { useEffect, useState } from 'react';
 import { Modal } from './Modal';
@@ -16,8 +23,10 @@ import styles from './WithdrawControlDialog.module.css';
 // and the answer comes from the server running the real withdrawal and rolling
 // it back — not from a second implementation of the arithmetic.
 
+// Props: controlId; title — the control's name, for the heading; onClose —
+// cancel; onDone(result) — called with the withdraw response after it succeeds.
 export default function WithdrawControlDialog({ controlId, title, onClose, onDone }) {
-  const [preview, setPreview] = useState(null);
+  const [preview, setPreview] = useState(null);   // the GET /withdrawal answer; null while it loads
   const [error, setError]     = useState('');
   const [reason, setReason]   = useState('');
   const [busy, setBusy]       = useState(false);
@@ -41,38 +50,42 @@ export default function WithdrawControlDialog({ controlId, title, onClose, onDon
     }
   }
 
-  const r = preview?.removed;
-  const risks = preview?.risks_moved || [];
+  const removed = preview?.removed;          // { systems, threats, judged_residuals, open_items }
+  const risks = preview?.risks_moved || [];  // each risk that would rise, before and after
 
   return (
+    // While withdrawing, Escape or a click outside does nothing: closing then
+    // would hide whether it worked.
     <Modal label={`Withdraw ${title} from use`} onClose={busy ? () => {} : onClose} busy={busy}>
       <div className={styles.modal}>
         <h2 className={styles.title}>Withdraw from use <HelpDot k="withdraw_control.title" placement="bottom" /></h2>
         <p className={styles.lede}>{title}</p>
 
+        {/* The error shows here only when the preview failed; once there is a
+            preview it shows beneath the reason box instead. */}
         {error && !preview && <p className={styles.error} role="alert">{error}</p>}
         {!preview && !error && <p className={styles.loading}>Working out what this would do…</p>}
 
         {preview && (
           <>
             <ul className={styles.effects}>
-              <li><strong>{r.systems.length}</strong> system{r.systems.length === 1 ? '' : 's'} it is recorded on
-                {r.systems.length > 0 && (
-                  <span className={styles.detail}>{r.systems.map(s => `${s.name} (${s.status})`).join(', ')}</span>
+              <li><strong>{removed.systems.length}</strong> system{removed.systems.length === 1 ? '' : 's'} it is recorded on
+                {removed.systems.length > 0 && (
+                  <span className={styles.detail}>{removed.systems.map(s => `${s.name} (${s.status})`).join(', ')}</span>
                 )}
               </li>
-              <li><strong>{r.threats.length}</strong> threat link{r.threats.length === 1 ? '' : 's'}
-                {r.threats.length > 0 && <span className={styles.detail}>{r.threats.map(t => t.name).join(', ')}</span>}
+              <li><strong>{removed.threats.length}</strong> threat link{removed.threats.length === 1 ? '' : 's'}
+                {removed.threats.length > 0 && <span className={styles.detail}>{removed.threats.map(t => t.name).join(', ')}</span>}
                 <span className={styles.detail}>This is what removes it from the risks it counts on.</span>
               </li>
-              <li><strong>{r.judged_residuals}</strong> judged residual{r.judged_residuals === 1 ? '' : 's'}
+              <li><strong>{removed.judged_residuals}</strong> judged residual{removed.judged_residuals === 1 ? '' : 's'}
                 <span className={styles.detail}>
                   Assessments of what it reduces a risk to. Left behind, they come back if it is ever
                   linked to that threat again.
                 </span>
               </li>
-              {r.open_items > 0 && (
-                <li><strong>{r.open_items}</strong> planned item{r.open_items === 1 ? '' : 's'} withdrawn
+              {removed.open_items > 0 && (
+                <li><strong>{removed.open_items}</strong> planned item{removed.open_items === 1 ? '' : 's'} withdrawn
                   <span className={styles.detail}>Kept on the record with a note saying why.</span></li>
               )}
             </ul>

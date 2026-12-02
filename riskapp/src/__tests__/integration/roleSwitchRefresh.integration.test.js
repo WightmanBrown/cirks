@@ -15,7 +15,7 @@
 // the elevation vanishes silently, and the resulting error names the wrong cause.
 
 const jwt = require('jsonwebtoken');
-const { query, request, app, USERS } = require('./helpers');
+const { query, request, app, USERS, refreshCookieOf, refreshWith } = require('./helpers');
 
 const made = { users: [] };
 let analyst;                       // holds risk_analyst (primary) + admin
@@ -156,9 +156,7 @@ describe('refresh restores the session role', () => {
       .send({ role: 'admin' });
     expect(jwt.decode(sw.body.access_token).role).toBe('admin');
 
-    const refreshed = await request(app)
-      .post('/api/v1/auth/refresh')
-      .send({ refresh_token: login.body.refresh_token });
+    const refreshed = await refreshWith(refreshCookieOf(login));
     expect(refreshed.status).toBe(200);
 
     // Before v105 this was 'risk_analyst' — the elevation vanished silently.
@@ -167,9 +165,7 @@ describe('refresh restores the session role', () => {
 
   test('without a switch, refresh returns the primary role', async () => {
     const login = await doLogin();
-    const refreshed = await request(app)
-      .post('/api/v1/auth/refresh')
-      .send({ refresh_token: login.body.refresh_token });
+    const refreshed = await refreshWith(refreshCookieOf(login));
     expect(jwt.decode(refreshed.body.access_token).role).toBe('risk_analyst');
   });
 
@@ -182,9 +178,7 @@ describe('refresh restores the session role', () => {
 
     await query(`DELETE FROM user_roles WHERE user_id = $1 AND role = 'admin'`, [analyst]);
     try {
-      const refreshed = await request(app)
-        .post('/api/v1/auth/refresh')
-        .send({ refresh_token: login.body.refresh_token });
+      const refreshed = await refreshWith(refreshCookieOf(login));
       expect(refreshed.status).toBe(200);
       // The stored hint still says admin; the user no longer holds it, so the
       // refresh must fall back rather than re-issue an elevation that was taken
@@ -203,12 +197,12 @@ describe('refresh restores the session role', () => {
       .set('Authorization', `Bearer ${login.body.access_token}`)
       .send({ role: 'admin' });
 
-    let token = login.body.refresh_token;
+    let token = refreshCookieOf(login);
     for (let i = 0; i < 3; i++) {
-      const r = await request(app).post('/api/v1/auth/refresh').send({ refresh_token: token });
+      const r = await refreshWith(token);
       expect(r.status).toBe(200);
       expect(jwt.decode(r.body.access_token).role).toBe('admin');
-      token = r.body.refresh_token;      // rotation: each refresh issues a new one
+      token = refreshCookieOf(r);        // rotation: each refresh sets a new cookie
     }
   });
 });

@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SystemsPage.jsx
+//
+// The list of systems, at /systems. Search by name, filter by department (and
+// the "Security systems" facet), sort by any column; clicking a row unfolds a
+// summary card under it (SystemSummaryCard) that links to /systems/:id.
+// "+ New System" opens the guided create page, /systems/new.
+// Access: any signed-in user reaches the route; the API needs systems.read
+//   to list. The New System button is shown by role (CAN_CREATE below), not
+//   by capability. An IAO or IAM starts filtered to their own department.
+// API: GET /systems (getSystems) for the list; GET /systems/:id (getSystem)
+//   for each row the first time it is unfolded, to add its information
+//   assets and top risk to the card.
+// Address (query string) keys: ?q= (search), the department filter
+//   (useUrlDepartmentScope), the sort (useUrlSortState) and the unfolded row
+//   (useSelectedRow), so Back from a system returns to the same list.
+// Built from: Shell, BackButton, AssignedPerson, CiaBadge, RatingChip,
+//   SortableTh, HelpDot, ViewModeToggle (business view: one Impact column;
+//   expert view: separate C, I, A columns), SystemSummaryCard,
+//   DepartmentScopeFilter.
+
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getSystems, getSystem } from '../api';
@@ -37,15 +57,27 @@ const SYSTEM_ACCESSORS = {
   risk:   (s) => s.max_risk_score,
 };
 
+// CAN_CREATE: roles shown the New System button. It matches the roles that
+// hold systems.write by default (riskapp/src/auth/capabilityDefaults.js), but
+// is a fixed list, so it will not follow an admin's change to role
+// permissions; the API is what decides.
+// DEPT_SCOPED: roles whose list starts on their own department.
+// RISK_CLASS: the colour class for each risk level's pill.
 const CAN_CREATE  = new Set(['ciso', 'admin', 'risk_analyst', 'security_consultant', 'information_asset_manager']);
 const DEPT_SCOPED = new Set(['information_asset_owner', 'information_asset_manager']);
 const RISK_CLASS  = { critical: styles.riskCritical, high: styles.riskHigh, medium: styles.riskMedium, low: styles.riskLow };
+// The Risk column: the system's highest risk level as a coloured pill, or a
+// dash when it has no scored risk.
 function RiskPill({ level }) {
   if (!level) return <span className={styles.riskNone}>—</span>;
   return <span className={`${styles.riskPill} ${RISK_CLASS[level] ?? ''}`}>{level}</span>;
 }
 
 
+// The page. State: `systems` (the list), `loading`, `error` (the API's
+// message, shown in place of the table), `search` (the search box, mirrored
+// into ?q=), `detailCache` (system id → GET /systems/:id reply, so a row
+// unfolded twice is fetched once).
 export function SystemsPage() {
   const { user }   = useAuth();
   const navigate   = useNavigate();
@@ -70,6 +102,9 @@ export function SystemsPage() {
   const isDeptScoped = DEPT_SCOPED.has(user?.role);
 
   // Lazy-fetch detail (information assets, top risk) when a row is expanded.
+  // Skipped when it is already cached. `cancelled` stops a slow reply from
+  // writing after the page has gone. A failed fetch is ignored: the card then
+  // shows only what the list row carries.
   useEffect(() => {
     if (!selectedId || detailCache[selectedId]) return;
     let cancelled = false;
@@ -91,6 +126,8 @@ export function SystemsPage() {
   }, []);
 
   // Shared with Assets / Services / Exceptions — see utils/departmentScope.
+  // scopeCtl.filtered is the systems after the department filter and facet;
+  // the search box is applied on top of it below.
   const scopeCtl = useUrlDepartmentScope({
     rows: systems,
     userDeptId: user?.department_id,
@@ -176,6 +213,9 @@ export function SystemsPage() {
                   <tbody>
                     {sorted.map(s => {
                       const isSelected = selectedId === s.id;
+                      // How many columns the summary row spans. (The table has
+                      // 8 columns in expert view and 6 in business view, so
+                      // this is one more than needed; a wider span is harmless.)
                       const colCount   = 9 - (isExpert ? 0 : 2);
                       return (
                         <React.Fragment key={s.id}>

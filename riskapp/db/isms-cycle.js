@@ -41,14 +41,30 @@
 // untreated pairs (and so fewer top-of-scale risks). To rehearse repeatedly from
 // a truly identical starting point, re-apply seed-data/demo/system-controls.csv
 // statuses before re-running.
+//
+// Who runs it: whoever builds a demo or training dataset, after import.js has
+// loaded the architecture (the Misty Isles builder runs it for you). The API
+// must be running and reachable at --base. It talks to the database directly
+// as well (to choose what to do and to skip what is done), through the same
+// connection settings as src/db/pool.js.
+// Env: JWT_ACCESS_SECRET (required: tokens are signed with it, so it must be
+// the RUNNING server's secret or every call is a 401), ISMS_BASE (API base,
+// default http://localhost:3000/api/v1), DEMO_PASSWORD (see ensureSecretary),
+// and the database connection.
+// Output: one numbered phase at a time, with ✓ done, · skipped and ! failed
+// lines. A failed API call is logged and the run continues; the exit status
+// is 1 if any call failed ("N failed" in the last line) or on a fatal error
+// ("[isms-cycle] ERROR: ...").
 
 require('dotenv').config();
 const jwt = require('jsonwebtoken');
 const { pool, query } = require('../src/db/pool');
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
+// See HELP below for the flags. Unknown flags are ignored without a warning;
+// a non-number after --hold-back gives NaN, which main() treats as the default.
 function parseArgs(argv) {
-  const out = { base: process.env.ISMS_BASE || 'http://localhost:3000/api/v1' };
+  const out = { base: process.env.ISMS_BASE || process.env.CIRKS_API_URL || 'http://localhost:3000/api/v1' };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--base') out.base = argv[++i];
@@ -66,7 +82,7 @@ CIRKS ISMS-cycle driver — generates the operational tier against the real API.
 
   node db/isms-cycle.js [options]
 
-  --base <url>       API base (default http://localhost:3000/api/v1, or $ISMS_BASE)
+  --base <url>       API base (default $ISMS_BASE, else $CIRKS_API_URL, else http://localhost:3000/api/v1)
   --dry-run          report the plan; make no writes
   --reset            delete previously generated risks + meetings first
   --assess-backlog   assess EVERY identified threat that has no risk yet,
@@ -76,11 +92,12 @@ CIRKS ISMS-cycle driver — generates the operational tier against the real API.
                      stays visible — it is a real state, not an omission
   -h, --help         this message
 
-Requires JWT_ACCESS_SECRET and a reachable API. Run it from the app container:
-  docker compose exec app node riskapp/db/isms-cycle.js
+Requires JWT_ACCESS_SECRET and a reachable API. Run it in the tools container:
+  docker compose run --rm tools node riskapp/db/isms-cycle.js
 `;
 
 // ── tiny logger ──────────────────────────────────────────────────────────────
+// phase() prints a numbered heading; ok / skip / warn print an indented line.
 let step = 0;
 const log = (m) => console.log(m);
 const phase = (m) => console.log(`\n── ${++step}. ${m} ${'─'.repeat(Math.max(0, 60 - m.length))}`);
@@ -89,10 +106,18 @@ const skip = (m) => console.log(`   · ${m}`);
 const warn = (m) => console.log(`   ! ${m}`);
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
-let BASE = '';
-let DRY = false;
+let BASE = '';      // API base URL without a trailing slash; set in main()
+let DRY = false;    // --dry-run: no writes (GETs still run)
+// posts: writes made (or that would be made); skipped: 409s treated as
+// "already exists"; failed: any other failed call. Printed at the end.
 const counters = { posts: 0, skipped: 0, failed: 0 };
 
+// One HTTP call to the API as the persona whose token is given. Returns the
+// parsed JSON body ({} for an empty body, { raw } for non-JSON text). Throws
+// an Error carrying .status and .body for any non-2xx answer; the message is
+// "<METHOD> <path> → <status> <error>", which is what you see in the log.
+// In a dry run a write is not sent and { __dry: true } comes back instead.
+// Uses the global fetch (Node 18 or later).
 async function api(token, method, path, body) {
   if (DRY && method !== 'GET') { counters.posts++; return { __dry: true }; }
   const res = await fetch(BASE + path, {
@@ -119,6 +144,8 @@ async function api(token, method, path, body) {
 }
 
 // Run an API call, tolerating an expected conflict (already-exists) as a skip.
+// Any other failure is counted and logged, and null is returned, so one bad
+// call never stops the cycle. Callers treat null as "did not happen".
 async function tolerate(fn, label) {
   try { return await fn(); }
   catch (err) {
@@ -129,12 +156,16 @@ async function tolerate(fn, label) {
 }
 
 // ── deterministic helpers (no Math.random: re-runs must be reproducible) ─────
+// A stable pseudo-random number in [0, 1) from a string (the FNV-1a hash):
+// the same input always gives the same number, so "random" choices repeat
+// exactly from run to run.
 function hash01(s) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
   return h / 4294967296;
 }
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+// n days from today at 09:00 UTC (negative n = in the past).
 const daysFromNow = (n) => {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() + n);
@@ -146,6 +177,9 @@ const isoDate = (d) => d.toISOString().slice(0, 10);
 // ── personas ─────────────────────────────────────────────────────────────────
 // Resolved by ROLE from the live DB, so this works against any populated org
 // rather than only the Misty Isles fixture.
+// Returns { role: user } with the OLDEST active user of each role (DISTINCT
+// ON (role) keeps the first row per role in ORDER BY role, created_at). Throws
+// unless a risk analyst, a CISO and an admin exist.
 async function resolvePersonas() {
   const { rows } = await query(`
     SELECT DISTINCT ON (role) id, email, full_name, role
@@ -157,8 +191,11 @@ async function resolvePersonas() {
   return byRole;
 }
 
+// Sign a 2-hour access token for a user, exactly as the server would after a
+// sign-in (sub = user id). Only works if JWT_ACCESS_SECRET matches the running
+// server's.
 function tokenFor(user) {
-  if (!process.env.JWT_ACCESS_SECRET) throw new Error('JWT_ACCESS_SECRET is not set — run this inside the app container');
+  if (!process.env.JWT_ACCESS_SECRET) throw new Error('JWT_ACCESS_SECRET is not set — run this in the tools container (docker compose run --rm tools …)');
   return jwt.sign(
     { sub: user.id, email: user.email, role: user.role },
     process.env.JWT_ACCESS_SECRET,
@@ -168,6 +205,11 @@ function tokenFor(user) {
 
 // A meeting_secretary is required for the SWG lifecycle and a fresh org may not
 // have one. Create the persona through the admin API rather than inserting.
+// KNOWN FAILURE: since v164 POST /admin/users refuses a `password` in the body
+// (400 "A new account is created with sign-in locked"), and this sends one,
+// so on an organisation with no meeting secretary this step fails and the run
+// stops with "could not create or find a meeting_secretary". Workaround: create
+// a meeting_secretary in the app (or with import.js) first.
 async function ensureSecretary(personas, adminToken) {
   if (personas.meeting_secretary) {
     skip(`secretary exists — ${personas.meeting_secretary.full_name}`);
@@ -198,13 +240,16 @@ async function ensureSecretary(personas, adminToken) {
 
 // ── risk selection ───────────────────────────────────────────────────────────
 // Builds a browsable, deliberately-spread portfolio rather than one risk per
-// pair (222 pairs would be noise). Because residual probability is a MAX over
-// the threat's controls — an unjudged or non-operational control holds the risk
-// at the threat's inherent — the spread is driven by each pair's gap count:
+// pair (222 pairs would be noise). The spread comes from three tiers, decided
+// by whether the system has any working control against the threat (see the
+// comment inside the function for why, not by how many gaps it has):
 //
-//   clean   (0 gaps)  → every control judged down → visibly reduced, green/amber
-//   gappy   (1–2)     → the gaps hold it near inherent → amber/red + real candidates
-//   critical(3+)      → high-impact systems, the ones that earn actions/exceptions
+//   untreated (nothing deployed) → stays at the threat's inherent: top of scale
+//   partial   (degraded only)    → one below inherent
+//   treated   (one operational)  → two below inherent
+//
+// (Corrected 2026-11-28: this used to describe the older MAX / gap-count model,
+// which the code below no longer follows.)
 //
 // `opts.perSystemCap` bounds how many risks one system may take — 2 keeps a
 // browsable demo portfolio spread across the estate. `opts.excludeSystemIds`
@@ -212,6 +257,8 @@ async function ensureSecretary(personas, adminToken) {
 // under the v100 model that is a real workflow state worth showing, not an
 // omission. Both matter when assessing the backlog in bulk, where the point is
 // coverage rather than spread.
+// Returns up to `limit` { system_id, system_name, threat_id, threat_name,
+// impact, inherent, tier, ... } pairs that have no active risk yet.
 async function planRisks(limit, opts = {}) {
   const perSystemCap   = opts.perSystemCap ?? 2;
   const excludeSystems = opts.excludeSystemIds || new Set();
@@ -224,6 +271,11 @@ async function planRisks(limit, opts = {}) {
   //   treated   (has operational) → inherent - 2
   // Tiering on gap COUNT (the intuitive reading) is wrong here: a pair with four
   // gaps and one operational control scores exactly the same as a pristine one.
+  // One row per identified (system, threat) pair with no active risk, with
+  // how many of the controls that counter the threat (control_threats) are
+  // operational / degraded on that system. The LEFT JOIN keeps controls not
+  // deployed on the system, so treating_controls counts every countering one.
+  // Pairs whose threat no control counters drop out (JOIN control_threats).
   const { rows } = await query(`
     SELECT s.id  AS system_id, s.name AS system_name, s.owner_user_id,
            GREATEST(COALESCE(s.impact_c,1), COALESCE(s.impact_i,1), COALESCE(s.impact_a,1)) AS impact,
@@ -279,6 +331,9 @@ async function planRisks(limit, opts = {}) {
                                              // re-picking a pair means a 409.
   const pairKey = (r) => r.system_id + '|' + r.threat_id;
 
+  // Pick up to `max` more pairs from one tier, best-ranked first, honouring the
+  // overall limit, the per-system cap and the held-back systems. Returns how
+  // many it took.
   const take = (tier, max) => {
     let taken = 0;
     for (const r of tiered.filter(x => x.tier === tier).sort(rankBy[tier])) {
@@ -308,8 +363,9 @@ async function planRisks(limit, opts = {}) {
 
 // The analyst's judgement of each threat-linked control's residual probability.
 // Honest to the model: only an operational control earns a reduction; a degraded
-// one earns less; unknown/missing/not-deployed earn none, which (being a MAX)
-// holds the whole risk at the threat's inherent until the gap is closed.
+// one earns less; unknown/missing/not-deployed earn none (the judgement equals
+// the inherent, so judgeCoverage does not record it).
+// (Corrected 2026-11-28: said "being a MAX", the model planRisks says was replaced.)
 function judgeFor(status, inherent) {
   if (status === 'operational') return clamp(inherent - 2, 1, 5);
   if (status === 'degraded')    return clamp(inherent - 1, 1, 5);
@@ -321,6 +377,9 @@ const RATIONALE = (threat, system) =>
   + `Scored from the threat's inherent likelihood and the controls currently deployed on the system.`;
 
 // ── phases ───────────────────────────────────────────────────────────────────
+// Phase: POST /risks as the analyst for each planned pair, at the threat's
+// inherent probability, treatment "mitigate", review in 180 days. Returns the
+// risks made (with the threat's probabilities as `inherent`).
 async function raiseRisks(tokens, personas, target, opts = {}) {
   phase('Analyst raises risks');
   // `target` is the size of the whole portfolio, not a per-run batch — otherwise
@@ -360,6 +419,9 @@ async function raiseRisks(tokens, personas, target, opts = {}) {
   return created;
 }
 
+// Phase: for every active risk with no per-control judgement yet, PUT a
+// judged residual probability for each control countering its threat, from
+// the control's status on the system (judgeFor).
 async function judgeCoverage(tokens) {
   phase('Analyst judges the coverage panel (per-control residual probability)');
   // Driven from the DB, not from the risks this run happened to create, so a
@@ -375,6 +437,8 @@ async function judgeCoverage(tokens) {
 
   let judged = 0;
   for (const row of risks) {
+    // r.inherent.probability_x is the threat's inherent probability (row holds
+    // the threat's columns).
     const r = { ...row, inherent: row };
     const { rows: controls } = await query(`
       SELECT c.id, COALESCE(sc.status::text, 'not_deployed') AS status
@@ -400,6 +464,8 @@ async function judgeCoverage(tokens) {
   ok(`${judged} per-control judgements recorded`);
 }
 
+// Phase: the CISO validates everything in the pending queue, except one risk
+// (chosen by hash) which is returned to the analyst with a note.
 async function validateRisks(tokens, risks) {
   phase('CISO validates the queue');
   const pending = await api(tokens.ciso, 'GET', '/governance/risks/pending');
@@ -429,6 +495,9 @@ async function validateRisks(tokens, risks) {
   ok(`${validated} validated, ${returned} returned to the analyst`);
 }
 
+// Phase: for each risk at or above the mandatory action score without an
+// action, build one from the gap (as the analyst), accept all but the last
+// two (as the CISO), then complete up to two items on a third of them.
 async function buildActions(tokens, personas) {
   phase('Gap-driven security actions — build, accept, progress');
   // Actions are mandatory at or above org_config.mandatory_action_score.
@@ -455,6 +524,8 @@ async function buildActions(tokens, personas) {
 
     // Every non-operational component is mandatory — the endpoint rejects the
     // action if one would be left uncovered. Controls: take the worst first.
+    // (Since v154 the candidates endpoint returns controls: [] and control
+    // items are refused, so the control half below adds nothing.)
     const items = [
       ...cand.components
         .filter(c => !c.already_in_open_action)
@@ -522,6 +593,8 @@ async function buildActions(tokens, personas) {
   ok(`${completed} action items completed`);
 }
 
+// Phase: the CISO accepts the three highest-scoring validated risks without
+// an active exception as time-bounded exceptions (90, 135 and 180 days).
 async function acceptExceptions(tokens) {
   phase('CISO accepts a small number of risks as time-bounded exceptions');
   const { rows } = await query(`
@@ -542,7 +615,7 @@ async function acceptExceptions(tokens) {
   ];
   const CADENCE = ['monthly', 'quarterly', 'quarterly'];
 
-  let n = 0;
+  let exceptionsMade = 0;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const made = await tolerate(() => api(tokens.ciso, 'POST', `/risks/${r.id}/exceptions`, {
@@ -551,11 +624,16 @@ async function acceptExceptions(tokens) {
       review_cadence: CADENCE[i % CADENCE.length],
       notes: `Accepted at score ${r.risk_score} — ${r.threat_name} on ${r.system_name}.`,
     }), `exception on ${r.threat_name} / ${r.system_name}`);
-    if (made || DRY) n++;
+    if (made || DRY) exceptionsMade++;
   }
-  ok(`${n} exceptions accepted`);
+  ok(`${exceptionsMade} exceptions accepted`);
 }
 
+// Phase, as the meeting secretary: a meeting three weeks ago taken through
+// its whole life (plan, agenda, attendees, decisions, close, minutes, issue),
+// skipped if any meeting has issued minutes; then a meeting in 14 days left
+// open, skipped if an open (not closed) one exists. Every failed step is
+// logged and the next one still runs, so a meeting can be left half-done.
 async function runMeetingCycle(tokens, personas) {
   phase('SWG meeting — plan, agenda, decisions, close, issue minutes');
 
@@ -666,6 +744,12 @@ Date of next meeting: as circulated.`;
 // Deletes ONLY the operational tier this script produces. The architecture tier
 // (departments, users, assets, systems, services, components, threats, controls
 // and the risk surface) is never touched.
+// NOTE: despite "ONLY what this script produces", these statements empty the
+// tables completely: every meeting, every action (including actions raised
+// from findings, not risks) and every exception (including accepted
+// findings), whoever made them. Not in a transaction, so a failure part-way
+// leaves some tables emptied. Uploaded meeting attachment files stay on disk.
+// For a demo/training database only.
 async function reset() {
   phase('Reset — removing previously generated operational data');
   if (DRY) { skip('dry run — nothing deleted'); return; }
@@ -689,6 +773,10 @@ async function reset() {
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
+// Order: personas and tokens → API reachability check → optional reset →
+// secretary → then either the full cycle (36-risk portfolio, judgements,
+// validation, actions, exceptions, meetings) or, with --assess-backlog,
+// risks for every outstanding exposure except the held-back systems.
 async function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) { console.log(HELP); return; }
@@ -707,7 +795,7 @@ async function main() {
   try {
     await api(tokens.ciso, 'GET', '/org/phase');
   } catch (err) {
-    throw new Error(`API not reachable at ${BASE} (${err.message}). Run inside the app container, or pass --base.`);
+    throw new Error(`API not reachable at ${BASE} (${err.message}). Run it in the tools container, or pass --base.`);
   }
 
   log(`   analyst   ${personas.risk_analyst.full_name} <${personas.risk_analyst.email}>`);
@@ -729,7 +817,7 @@ async function main() {
     // with a known, reported backlog — it is less. Those systems keep their
     // identified threats unassessed, which the SWG agenda item then reports.
     const holdBack = Number.isInteger(opts.holdBack) ? opts.holdBack : 4;
-    const { rows: cand } = await query(`
+    const { rows: unassessedSystems } = await query(`
       SELECT DISTINCT st.system_id, s.name
         FROM system_threats st
         JOIN systems s ON s.id = st.system_id AND s.is_active
@@ -738,22 +826,25 @@ async function main() {
                             AND r.threat_id = st.threat_id AND r.is_active)
        ORDER BY s.name`);
     // Deterministic pick so a re-run holds back the SAME systems.
-    const held = [...cand].sort((a, b) => hash01(a.name) - hash01(b.name)).slice(0, holdBack);
+    const held = [...unassessedSystems].sort((a, b) => hash01(a.name) - hash01(b.name)).slice(0, holdBack);
     const excludeSystemIds = new Set(held.map(r => r.system_id));
 
-    const { rows: tot } = await query(`
+    // How many identified (system, threat) pairs have no active risk.
+    const { rows: outstanding } = await query(`
       SELECT count(*)::int n FROM system_threats st
        WHERE NOT EXISTS (SELECT 1 FROM risks r
                           WHERE r.system_id = st.system_id
                             AND r.threat_id = st.threat_id AND r.is_active)`);
 
     phase('Assess the identified backlog');
-    log(`   ${tot[0].n} exposures outstanding; holding back ${held.length} system(s) so the`);
+    log(`   ${outstanding[0].n} exposures outstanding; holding back ${held.length} system(s) so the`);
     log(`   identified-but-unassessed state stays visible:`);
     held.forEach(h => log(`     · ${h.name}`));
 
     const { rows: have } = await query('SELECT count(*)::int n FROM risks WHERE is_active');
-    risks = await raiseRisks(tokens, personas, have[0].n + tot[0].n, {
+    // Target = every risk that exists plus every outstanding exposure, i.e. no
+    // portfolio limit; the held-back systems are what stays unassessed.
+    risks = await raiseRisks(tokens, personas, have[0].n + outstanding[0].n, {
       perSystemCap: Infinity,
       excludeSystemIds,
     });

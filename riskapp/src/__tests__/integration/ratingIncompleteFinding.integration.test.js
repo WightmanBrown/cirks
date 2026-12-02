@@ -157,10 +157,14 @@ describe('accepting and completing it', () => {
     expect(rated.status).toBe(204);
     expect((await findings()).map(x => x.asset_id)).not.toContain(assetId);
 
-    expect((await complete('owner')).status).toBe(200);
+    // The IAO raised it, so someone else completes it (action.complete, v186).
+    const own = await complete('owner');
+    expect(own.status).toBe(403);
+    expect(own.body.rule).toBe('action.complete');
+    expect((await complete('analyst')).status).toBe(200);
     const { rows } = await query(
       `SELECT status, completed_by FROM security_actions WHERE id = $1`, [actionId]);
-    expect(rows[0]).toMatchObject({ status: 'completed', completed_by: USERS.owner.id });
+    expect(rows[0]).toMatchObject({ status: 'completed', completed_by: USERS.analyst.id });
   });
 
   test('with nothing missing there is nothing to raise an action against', async () => {

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (C) 2026 Wightman Brown Limited */
+.gate { color: var(--text-primary); line-height: 1.55; text-align: left; }
+.title { font-family: var(--font-display); font-size: var(--text-xl); margin: 0 0 4px; }
+.muted { color: var(--text-secondary); font-size: var(--text-hint); }
+.error { color: var(--red-light); }
+.back {
+  font: inherit; font-size: var(--text-sm); background: none; border: none;
+  color: var(--text-secondary); cursor: pointer; margin-top: 14px; padding: 0;
+}

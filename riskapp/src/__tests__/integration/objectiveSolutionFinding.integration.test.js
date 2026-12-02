@@ -79,7 +79,9 @@ describe('the response', () => {
   test('it closes itself when a solution delivers the objective, and the action can then complete', async () => {
     await query(`INSERT INTO delivery_pattern_objectives VALUES ($1, $2)`, [ids.pattern, ids['no solution']]);
     expect(await holds('no solution')).toBe(false);
-    expect((await api('ciso', 'post', `/actions/${actionId}/complete`)).status).toBe(200);
+    // The CISO raised it, so someone else completes it (action.complete, v186).
+    expect((await api('ciso', 'post', `/actions/${actionId}/complete`)).status).toBe(403);
+    expect((await api('analyst', 'post', `/actions/${actionId}/complete`)).status).toBe(200);
   });
 
   test('ruling the objective not applicable closes it too', async () => {

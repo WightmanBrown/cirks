@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SystemsReportPage.jsx
+//
+// "My systems" (for an IAM) or "Systems report" (for a reader who may pick
+// the department), at /reporting/systems. Read-only; printable. Panels: the
+// systems at a glance (one row each, linking to /reporting/systems/:id),
+// My record (only when the reader cannot choose a department, i.e. it is
+// their own), and Shared interests (other departments relying on these
+// systems).
+// Access: any signed-in user reaches the route; the page needs
+//   reports.department and shows CapabilityGate without it. The API decides
+//   which department the reader sees and whether they may choose
+//   (`can_choose` in the reply).
+// API: GET /reports/systems[?department_id=] (getSystemsReport);
+//   GET /departments (getDepartments) for the picker, only once the reply
+//   says the reader may choose.
+// Built from: Shell, BackButton, HelpDot, PanelQuestions (links to the
+//   question pages for this department), CapabilityGate, CompletenessRing,
+//   and the small components below.
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getSystemsReport, getDepartments } from '../api';
@@ -20,9 +39,12 @@ import own from './DepartmentReportPage.module.css';
 // person's own record. "My systems" is the department's systems (decision 2);
 // "managed by me" narrows it where a system names this person as its manager.
 
+// plural(): "3 systems". day(): "5 Nov 2026".
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
+// A titled report panel with its help dot. `helpKey` is the help entry for
+// the title.
 function Panel({ title, helpKey, children }) {
   return (
     <section className={styles.panel}>
@@ -32,11 +54,15 @@ function Panel({ title, helpKey, children }) {
   );
 }
 
+// A risk score in its colour band, or a dash when there is none.
 function Score({ value }) {
   if (value == null) return <span className={styles.note}>—</span>;
   return <span className={`${rep.score} ${rep[`band_${scoreLevel(value)}`]}`}>{value}</span>;
 }
 
+// "Since last month" for system `s`: the change in how many of its risks
+// score at or above the action threshold, against the API's snapshot from a
+// month ago (`s.since`; absent when there is none). Fewer is good (green).
 function Since({ s }) {
   if (!s.since) return <span className={styles.note}>—</span>;
   const d = s.at_or_above_action - s.since.at_or_above_action;
@@ -44,6 +70,9 @@ function Since({ s }) {
   return <span className={`${rep.state} ${d < 0 ? rep.good : rep.bad}`}>{d < 0 ? `${-d} fewer` : `${d} more`}</span>;
 }
 
+// The at-a-glance table. Props: r (the whole report), mineOnly (show only the
+// systems that name the reader as manager). t is the action threshold, used
+// in a column heading.
 function SystemsTable({ r, mineOnly }) {
   const t = r.thresholds.action;
   const rows = mineOnly ? r.systems.filter((s) => s.managed_by_me) : r.systems;
@@ -92,6 +121,10 @@ function SystemsTable({ r, mineOnly }) {
   );
 }
 
+// "My record": counts of what CIRKS has recorded under the reader's name in
+// the period (rec.days), and the items they completed. Each line is
+// [count, noun, what happened]; the noun is pluralised by plural() and its
+// number then stripped, because the number is shown in bold in front.
 function Record({ rec }) {
   const lines = [
     [rec.items_completed, 'security action item', 'completed'],
@@ -126,6 +159,9 @@ function Record({ rec }) {
   );
 }
 
+// "Shared interests": which other departments' services use these systems,
+// with their IAOs and the information assets they hold here, and how many
+// other departments' systems this department depends on.
 function Shared({ r }) {
   const rel = r.shared.relied_on;
   return (
@@ -164,6 +200,9 @@ function Shared({ r }) {
   );
 }
 
+// The page. State: `chosen` (the department picked; '' = the API's default,
+// the reader's own), `mineOnly` (the "Managed by me" filter), `r` (the
+// report, null while loading), `departments` (for the picker), `error`.
 export function SystemsReportPage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.department');
@@ -173,18 +212,24 @@ export function SystemsReportPage() {
   const [departments, setDepartments] = useState([]);
   const [error, setError] = useState(null);
 
+  // Load the report, again whenever another department is picked.
   useEffect(() => {
     if (!allowed) return;
     setError(null);
     getSystemsReport(chosen || undefined).then(setR)
       .catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
   }, [allowed, chosen]);
+  // Fetch the department list once, only for a reader the API lets choose.
+  // The reply may be { departments } or a bare array.
   useEffect(() => {
     if (r?.can_choose && !departments.length) getDepartments().then((d) => setDepartments(d.departments || d)).catch(() => {});
   }, [r, departments.length]);
 
   if (!allowed) return <Shell><CapabilityGate capability="reports.department" feature="read the systems report" /></Shell>;
 
+  // How many of the systems name the reader as manager; the All / Managed by
+  // me buttons only show when there is at least one. (`mineOnly` is not reset
+  // when the department changes.)
   const mine = r ? r.systems.filter((s) => s.managed_by_me).length : 0;
   return (
     <Shell>
@@ -201,6 +246,8 @@ export function SystemsReportPage() {
           <div className={own.controls} data-print="hide">
             {r?.can_choose && (
               <label className={styles.field}>Department
+                {/* Clearing the report first shows "Producing the report…"
+                    while the new department loads. */}
                 <select value={chosen || r.department.id} onChange={(e) => { setR(null); setChosen(e.target.value); }}>
                   {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>

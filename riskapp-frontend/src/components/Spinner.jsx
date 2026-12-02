@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/Spinner.jsx — the shared three-dot loading indicator. Used by
+// WalkableGraph and many list and detail pages (control library, SoA, findings,
+// SIRO cycles, actions ...). Props: tone ('amber' | 'muted'). No API calls.
+// aria-hidden: it is decoration; each page shows its own "Loading…" words.
 import styles from './Spinner.module.css';
 
 /**
@@ -11,6 +16,7 @@ import styles from './Spinner.module.css';
 export function Spinner({ tone = 'amber' }) {
   return (
     <span className={tone === 'muted' ? styles.muted : styles.amber} aria-hidden>
+      {/* the three dots; the CSS animates each one */}
       <span /><span /><span />
     </span>
   );

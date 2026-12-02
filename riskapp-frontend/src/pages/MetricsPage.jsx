@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/MetricsPage.jsx — the Insights hub: a card for each report the person
+// may read.
+//
+// URL: /reporting. Any signed-in user may open it (App.jsx). Each card is shown
+// only when the user's active role has the capability in REPORTS[].cap, checked
+// with hasCapability. That only hides the link: each report page gates itself
+// (CapabilityGate) and the API checks again, so a card shown in error would
+// still lead to a refusal, not to data.
+//
+// API calls: none (capabilities come from AuthContext).
+// Built from: Shell, BackButton; it borrows SiroReportPage's CSS module for the
+// card layout rather than having its own.
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Shell } from '../components/Shell';
@@ -7,7 +19,7 @@ import { BackButton } from '../components/BackButton';
 import { HelpDot } from '../components/HelpDot';
 import styles from './SiroReportPage.module.css';
 
-// Metrics & Reporting: the reports a person may read. Reports are added role by
+// Insights (called "Metrics & Reporting" until 2026-11-04): the reports a person may read. Reports are added role by
 // role (docs/reporting-siro.md is the first); each is listed here behind the
 // capability that guards it.
 const REPORTS = [
@@ -57,6 +69,8 @@ const REPORTS = [
   },
 ];
 
+// The page. No props, no state: the card list is REPORTS filtered by capability,
+// worked out again on each render (so it follows a role switch).
 export function MetricsPage() {
   const { hasCapability } = useAuth();
   const mine = REPORTS.filter((r) => hasCapability(r.cap));

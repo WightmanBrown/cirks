@@ -9,6 +9,8 @@
 // tiebreaker, then name. max_risk_score rolls up service → linked assets →
 // systems → risks (backend-computed).
 
+// Rows come from GET /services; effective_c/i/a is the service's derived
+// C/I/A (business services are never rated directly).
 function riskRank(service) {
   return service.max_risk_score ?? 0;
 }

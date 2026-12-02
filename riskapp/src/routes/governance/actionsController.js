@@ -4,15 +4,27 @@
 
 const { query } = require('../../db/pool');
 
+// The security_actions.status values a caller may filter on ('overdue' is a
+// pseudo-status handled separately below).
 const VALID_STATUSES = new Set(['planned', 'in_progress', 'completed', 'deferred', 'cancelled']);
 
 /**
  * GET /api/v1/governance/sap/actions
  *
  * Returns all security actions with joined owner and plan data.
+ * Guard: governance.review (ciso). Organisation-wide, read only.
+ *
+ * Both joins are INNER: an action not yet in a security action plan (plan_id
+ * NULL, e.g. one built from a gap) or with no primary owner is left OUT of
+ * this list. The retired GET /sap/actions/:id was dropped for the same reason.
  * Optional query param:
  *   ?status=overdue              — target_date past and not done/cancelled
  *   ?status=planned|in_progress|completed|deferred|cancelled
+ *
+ * Each row also carries progress_notes (the latest note, if any), is_overdue,
+ * and risk_id: the FIRST risk the action was linked to (an action can address
+ * several risks; only one is returned here, for the link on the page).
+ * Ordered overdue first, then by target date (undated last), then newest.
  *
  * Response:
  *   200 { actions: [...] }

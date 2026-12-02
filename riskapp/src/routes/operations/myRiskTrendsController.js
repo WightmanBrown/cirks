@@ -26,10 +26,21 @@
  * last SWG its score is treated as unchanged (counts as neither increased nor
  * reduced).
  *
- * Role: information_asset_owner. "Mine" is derived (v108): the risks on systems
+ * Role: information_asset_owner (risk_trends.read is also held by IAM, but an
+ * IAM is never in owner_user_ids, so gets zeros). "Mine" is derived (v108): the risks on systems
  * in a department where the caller is the accountable owner — its IAO, or the
  * SIRO where that department has none. A SIRO therefore sees the risks of every
- * unstaffed department, which is exactly what the fallback means.
+ * unstaffed department, which is exactly what the fallback means. (The siro
+ * role does not hold risk_trends.read, so today the fallback never applies.)
+ *
+ * KNOWN PROBLEM (not fixed in this comment-only pass): since v90 the
+ * residual_impact_* columns are always NULL, so the prev_residual_imp_* values
+ * in risk_residual_history are NULL too and score_before_swg below comes out
+ * as 0 for any risk whose probability changed after the last SWG. Every such
+ * risk then counts as "increased", even when its probability went down.
+ *
+ * Returns one object: { last_swg_date, new_count, eliminated_count,
+ * increased_count, reduced_count }. Read only.
  */
 
 const { query } = require('../../db/pool');
@@ -39,6 +50,8 @@ async function getMyRiskTrends(req, res, next) {
     const userId = req.user.id;
 
     const { rows } = await query(`
+      -- last_swg: the date of the latest SWG meeting whose minutes were issued
+      -- (NULL when none; the comparisons below then use 1970-01-01).
       WITH last_swg AS (
         SELECT
           MAX(meeting_date)                          AS dt,
@@ -47,7 +60,9 @@ async function getMyRiskTrends(req, res, next) {
         WHERE minutes_issued_at IS NOT NULL
       ),
 
-      -- All risks belonging to this user (active or recently deactivated)
+      -- All risks belonging to this user (active or recently deactivated):
+      -- risks on systems of departments where the caller is listed as a risk
+      -- owner in v_department_risk_owner.
       my_risks AS (
         SELECT
           r.id,
@@ -102,6 +117,8 @@ async function getMyRiskTrends(req, res, next) {
             AND created_at > (SELECT COALESCE(dt, '1970-01-01'::date) FROM last_swg)
         )::int                                                 AS new_count,
 
+        -- Retired risks use updated_at as "when retired": any later edit to a
+        -- retired risk moves it, so this is approximate.
         COUNT(*) FILTER (
           WHERE NOT is_active
             AND retired_reason IS DISTINCT FROM 'raised_in_error'

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SoaFindingsPanel.jsx — the SoA findings panel. Used on
+// pages/StatementOfApplicabilityPage.jsx (every finding) and
+// pages/ControlDetailPage.jsx (one objective's). API: getSoaFindings(controlId)
+// → GET /soa/findings[?control_id=]. Grouping and the wording of each finding
+// type come from utils/soaFindings.js (groupFindings).
 
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -19,10 +25,15 @@ import { HelpDot } from './HelpDot';
 //
 // `controlId` narrows it to one objective (the objective page), where it renders
 // nothing when there is nothing to say. `refreshKey` re-fetches after an edit.
+// `findingsData`, when given, is used instead of fetching (no caller passes it
+// today). `canDecide` false hides the "Change the decision" links for a reader
+// who cannot edit the SoA.
 export default function SoaFindingsPanel({ controlId, refreshKey, findingsData, onDecide, canDecide = true }) {
-  const [data, setData] = useState(findingsData ?? null);
+  const [data, setData] = useState(findingsData ?? null);   // { findings: [...] } from the API
   const [failed, setFailed] = useState(false);
 
+  // Fetch on arrival and again whenever refreshKey changes (the page bumps it
+  // after an edit). Data passed in by the caller wins over fetching.
   useEffect(() => {
     if (findingsData) { setData(findingsData); return; }
     let live = true;
@@ -32,6 +43,8 @@ export default function SoaFindingsPanel({ controlId, refreshKey, findingsData, 
     return () => { live = false; };
   }, [controlId, refreshKey, findingsData]);
 
+  // On one objective's page the panel is optional, so a failure or an empty
+  // result shows nothing; on the SoA page it says so in words.
   if (failed) return controlId ? null : <p className={styles.note}>Could not load the SoA findings.</p>;
   if (!data) return null;
   const groups = groupFindings(data.findings);
@@ -57,6 +70,8 @@ export default function SoaFindingsPanel({ controlId, refreshKey, findingsData, 
           <ul className={styles.list}>
             {g.controls.map(c => (
               <li key={c.control_id} className={styles.item}>
+                {/* On the objective's page the decision form opens in place;
+                    elsewhere the link opens it on the objective's page. */}
                 {canDecide && (onDecide ? (
                   <button type="button" className={styles.decide} onClick={onDecide}>Change the decision →</button>
                 ) : (
@@ -67,6 +82,8 @@ export default function SoaFindingsPanel({ controlId, refreshKey, findingsData, 
                     {c.ref && <span className={styles.ref}>{c.ref}</span>} {c.title}
                   </Link>
                 )}
+                {/* risksLabel returns nothing for a finding type where the count
+                    of risks is not worth saying. */}
                 {c.risks_affected > 0 && g.risksLabel(c.risks_affected) && (
                   <span className={styles.risks}>{g.risksLabel(c.risks_affected)}</span>
                 )}

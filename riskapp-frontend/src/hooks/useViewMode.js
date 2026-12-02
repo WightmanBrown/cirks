@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// hooks/useViewMode.js — API calls: GET and PUT /users/me/view-mode. Used by
+// the entity list and detail pages, the risk pages and some reports, paired
+// with the <ViewModeToggle> control. Unlike useMenuMode, every page calling
+// this hook gets its own copy and fetches the default again; a page that
+// shows the toggle passes `isExpert` down to its children rather than letting
+// them call the hook themselves (they would not follow the page's toggle).
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getViewMode, putViewMode } from '../api';
@@ -32,6 +39,9 @@ export function useViewMode() {
   const [mode,         setModeState]    = useState('business');
   const [loading,      setLoading]      = useState(true);
 
+  // Load the account default. If the request fails, business view is used and
+  // nothing is shown. `cancelled` stops a slow answer for a previous user
+  // overwriting the current one.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -58,6 +68,9 @@ export function useViewMode() {
     setModeState(newMode);
   }, []);
 
+  // Errors from the PUT are thrown to the caller. ViewModeToggle does not catch
+  // them, so a failed save shows nothing on screen; it appears only as an
+  // "Uncaught (in promise)" error in the browser console.
   const saveDefault = useCallback(async () => {
     await putViewMode(mode);
     setSavedDefault(mode);

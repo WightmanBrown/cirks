@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The knowledge graph's node colours are distinct from each other and
+// from the component colours, and every node type has its own shape and legend line.
+// Run this file alone: npx vitest run src/utils/graphNodeStyle.test.js
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

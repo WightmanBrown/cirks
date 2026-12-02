@@ -1,5 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SecurityExceptionsPage.jsx
+ *
+ * The Security Exceptions register: every risk that has been formally
+ * ACCEPTED (an "exception": the risk is knowingly carried, for a stated
+ * reason, until an expiry date). Shows counts by expiry state, a red section
+ * for acceptances that expired without renewal ("in contravention of
+ * policy"), then the active list with filters. Clicking a row opens the risk
+ * (/risks/:id). Renew / Revoke open ExceptionFormModal.
+ * Only risk exceptions are listed here; a finding's acceptance is not.
+ *
+ * URL: /exceptions. Address parameters: ?sort= (active table) and
+ * ?sort_breaches= (expired table), plus the department scope.
+ *
+ * Who: route guard exceptions.read (every role; IAM and IAO for their own
+ * department by default). The list is organisation-wide for transparency
+ * (v68), so the department filter only narrows the view. Renew and revoke
+ * need exceptions.accept on the server (admin, ciso, siro) — see canWrite
+ * below.
+ *
+ * API: getExceptionStats (GET /exceptions/stats), getActiveExceptions
+ *      (GET /exceptions/active?expiry_status=), getEscalatedExceptions
+ *      (GET /exceptions/escalated — expired acceptances whose risk is still
+ *      open). Renewing and revoking are done inside ExceptionFormModal
+ *      (PATCH /risks/:id/exceptions/:eid/renew | /revoke).
+ *
+ * Built from: Shell, BackButton, ReadOnlyBadge, HelpDot, SortableTh,
+ * DepartmentScopeFilter + useDepartmentScope, ExceptionFormModal.
+ */
 import { useState, useEffect } from 'react';
 import { useNavigate }         from 'react-router-dom';
 import { useAuth }             from '../context/AuthContext';
@@ -17,11 +46,13 @@ import { ExceptionFormModal }  from '../components/ExceptionFormModal';
 import { scoreLevel }           from '../utils/riskColors';
 import styles from './SecurityExceptionsPage.module.css';
 
+// A date as "05 Nov 2026"; '—' when missing.
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+// Days until expiry in words: "12d", "expires today" or "3d overdue".
 function fmtDays(d) {
   if (d == null) return '—';
   if (d < 0)   return `${Math.abs(d)}d overdue`;
@@ -29,6 +60,7 @@ function fmtDays(d) {
   return `${d}d`;
 }
 
+// Risk band (from scoreLevel) → its pill colour.
 const LEVEL_CLASS = {
   low:      styles.levelLow,
   medium:   styles.levelMedium,
@@ -36,12 +68,14 @@ const LEVEL_CLASS = {
   critical: styles.levelCritical,
 };
 
+// How often the acceptance must be reviewed (review_cadence) → word.
 const CADENCE_LABEL = {
   monthly:   'Monthly',
   quarterly: 'Quarterly',
   annual:    'Annual',
 };
 
+// The expiry chips; the value is sent to the API as expiry_status.
 const EXPIRY_FILTERS = [
   { value: '',         label: 'All' },
   { value: 'overdue',  label: 'Overdue' },
@@ -49,6 +83,7 @@ const EXPIRY_FILTERS = [
   { value: 'ok',       label: 'Ok' },
 ];
 
+// The level chips; applied in the browser (see load()).
 const LEVEL_FILTERS = [
   { value: '',         label: 'All levels' },
   { value: 'critical', label: 'Critical' },
@@ -71,6 +106,11 @@ export const EXCEPTION_ACCESSORS = {
   overdue:    (e) => e.days_overdue,
 };
 
+// The page. State: items (active acceptances, after the level filter, most
+// urgent first), breaches (expired, risk still open), stats (the counts
+// banner), loading, error, expiryFilter and levelFilter (the chips; kept in
+// state, not the address), modal ({ mode: 'renew'|'revoke', exception } while
+// the dialog is open).
 export function SecurityExceptionsPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -84,8 +124,16 @@ export function SecurityExceptionsPage() {
   const [levelFilter,  setLevelFilter]  = useState('');
   const [modal,        setModal]        = useState(null); // { mode, exception }
 
+  // Who is shown Renew / Revoke. NOTE: this list includes risk_analyst and
+  // information_asset_owner, but the API only lets exceptions.accept holders
+  // (admin, ciso, siro by default) renew or revoke, so those two roles see the
+  // buttons and get a refusal from the dialog.
   const canWrite = ['ciso', 'risk_analyst', 'admin', 'siro', 'information_asset_owner'].includes(user?.role);
 
+  // Fetch the counts, the active list (filtered by expiry on the server) and
+  // the expired list together; then apply the level filter and order the list:
+  // overdue, then due soon, then ok, soonest expiry first within each. A
+  // column sort chosen by the person overrides that order.
   async function load() {
     setLoading(true);
     setError(null);
@@ -121,6 +169,7 @@ export function SecurityExceptionsPage() {
     }
   }
 
+  // Reload whenever a chip changes (load reads both filters).
   useEffect(() => { load(); }, [expiryFilter, levelFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Exceptions are deliberately org-wide for transparency (v68), so this filter
@@ -144,6 +193,7 @@ export function SecurityExceptionsPage() {
   const itemTh   = { sortKey: itemSort.sortKey,   sortDir: itemSort.sortDir,   onSort: itemSort.toggleSort };
   const breachTh = { sortKey: breachSort.sortKey, sortDir: breachSort.sortDir, onSort: breachSort.toggleSort };
 
+  // COUNT(*) is a bigint, which the pg driver hands over as a string; hence Number().
   const overdue = Number(stats?.overdue  || 0);
   const dueSoon = Number(stats?.due_soon || 0);
   const ok      = Number(stats?.ok       || 0);
@@ -232,6 +282,7 @@ export function SecurityExceptionsPage() {
                       <td className={styles.td}>
                         <span className={`${styles.daysPill} ${styles.days_overdue}`}>{e.days_overdue}d</span>
                       </td>
+                      {/* stopPropagation on the cell: the buttons must not also open the risk. */}
                       {canWrite && (
                         <td className={styles.td} onClick={ev => ev.stopPropagation()}>
                           <div className={styles.actions}>
@@ -277,6 +328,7 @@ export function SecurityExceptionsPage() {
         </div>
 
         {loading && <div className={styles.loadingBar} />}
+        {/* The error shows only when there is nothing to show; a failed refresh keeps the old rows. */}
         {!loading && error && !items.length && <p className={styles.errorMsg}>{error}</p>}
 
         {!loading && !error && items.length === 0 && (
@@ -360,6 +412,7 @@ export function SecurityExceptionsPage() {
         )}
       </div>
 
+      {/* The dialog expects the exception's id as `id`; the list rows call it exception_id. */}
       {modal && (
         <ExceptionFormModal
           mode={modal.mode}

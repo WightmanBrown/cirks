@@ -1,5 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/RunMeetingPage.jsx
+ *
+ * The meeting "kiosk": a full-screen view used DURING a Security Working Group
+ * (SWG) meeting to step through the agenda one item at a time, mark each item
+ * discussed, write what was decided, and — for risks and actions — apply the
+ * decision in CIRKS there and then (validate or return a risk, accept or
+ * cancel a proposed security action).
+ *
+ * It deliberately does NOT use <Shell> (no menu or top bar): it is meant to be
+ * put on a projector. "← Exit kiosk" and "Finish meeting →" go back to the
+ * meeting's normal page, /meetings/:id (MeetingDetailPage).
+ *
+ * URL: /meetings/:id/run. Route guard: meetings.read (admin, ciso,
+ * meeting_secretary, risk_analyst, siro). Recording a decision needs
+ * meetings.decide on the server (admin, ciso, meeting_secretary, siro); the
+ * page decides from the ROLE (canEdit below), so a risk analyst watches
+ * read-only. Validating or returning a risk additionally needs risks.validate
+ * (CISO only) — the server checks that inside the decision call.
+ *
+ * Once minutes are issued everything is locked (the API answers 409). Once the
+ * meeting is closed, decision text can still be edited but the
+ * validate/return/accept/cancel actions are refused by the API (409).
+ *
+ * API: getMeeting (GET /meetings/:id), getAgenda (GET /meetings/:id/agenda),
+ *      recordDecision (POST /meetings/:id/agenda/items/:iid/decision).
+ *
+ * Built from: ReadOnlyBadge, HelpDot, and the local EntityContext and
+ * DecisionForm below.
+ */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -8,6 +38,7 @@ import styles from './RunMeetingPage.module.css';
 import { ReadOnlyBadge } from '../components/ReadOnlyBadge';
 import { HelpDot } from '../components/HelpDot';
 
+// Agenda section key (meeting_agenda_items.category) → the heading shown.
 const CATEGORY_LABELS = {
   opening:          'Opening',
   previous_minutes: 'Previous Minutes & Actions Arising',
@@ -31,17 +62,23 @@ const DECISION_CATEGORIES = new Set([
   'risk_validation', 'action_adoption', 'exceptions',
 ]);
 
+// A date as e.g. "5 Nov 2026"; '—' when missing.
 function formatDate(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+// Where an agenda item stands: 'decided' (a decision has been recorded),
+// 'discussed' (saved at least once — the API stamps discussed_at on every
+// save) or 'pending' (not touched yet). Drives the sidebar icons, the dots and
+// the progress bar.
 function itemStatus(item) {
   if (item.decision_recorded_at) return 'decided';
   if (item.discussed_at)         return 'discussed';
   return 'pending';
 }
 
+// The sidebar icon. Decided and discussed both show a tick; only colour (CSS) tells them apart.
 function statusIcon(item) {
   const s = itemStatus(item);
   if (s === 'decided')   return '✓';
@@ -51,10 +88,17 @@ function statusIcon(item) {
 
 // ── Decision actions available per item ───────────────────────────────────────
 
+// The buttons that APPLY a decision to the record, for this item and role.
+// Each entry: key (sent to the API as `action`), label, variant (colour) and
+// requiresNotes (the notes box must be filled — the API wants 10+ characters
+// when returning a risk). An empty list means the item only takes text.
 function getActions(item, userRole) {
   const { category, entity_type, risk_data, action_data } = item;
   const isCiso = userRole === 'ciso' || userRole === 'admin';
 
+  // A risk awaiting validation (or returned and resubmitted). Shown to the CISO
+  // and to admin; note the server allows only holders of risks.validate (CISO
+  // by default) and refuses admin with a 403.
   if (category === 'risk_validation' && entity_type === 'risk') {
     const vs = risk_data?.validation_status;
     if ((vs === 'pending' || vs === 'returned') && isCiso) {
@@ -94,6 +138,10 @@ function hasPendingEntityAction(item) {
 
 // ── Entity context block ──────────────────────────────────────────────────────
 
+// A few facts about what the agenda item is about, from the data the agenda
+// call joins onto it: a risk (threat, system, department, validation state),
+// a security action (title, treatment, status) or a risk exception (threat,
+// system, expiry, status). Nothing for items with no linked record.
 function EntityContext({ item }) {
   const { risk_data: r, action_data: a, exception_data: e, entity_type } = item;
 
@@ -142,6 +190,18 @@ function EntityContext({ item }) {
 
 // ── Decision form ─────────────────────────────────────────────────────────────
 
+// The working area for one agenda item. Props:
+//   item      — the agenda item (with its joined risk/action/exception data)
+//   meetingId — for the API call
+//   canEdit   — false shows the recorded decision only
+//   userRole  — the active role, to choose the hints and the action buttons
+//   onSaved   — called with the updated item after a successful save
+// State: decisionText and secretaryNotes (the two text boxes), selectedAction
+// (which apply-button is pressed in, waiting for "Confirm"), notes (the
+// reason box for a return), saving, error (the API's message, shown above the
+// buttons).
+// The page also passes key={item.id}, so moving to another item gives a fresh
+// form anyway; the reset effect below is a second guard.
 function DecisionForm({ item, meetingId, canEdit, userRole, onSaved }) {
   const actions = getActions(item, userRole);
   const isDecisionCategory = DECISION_CATEGORIES.has(item.category);
@@ -167,6 +227,16 @@ function DecisionForm({ item, meetingId, canEdit, userRole, onSaved }) {
     // text fields would clobber in-progress edits on every keystroke.
   }, [item.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Save the item. With no action this just records text (and marks the item
+  // discussed). With an action the server applies it to the risk or security
+  // action first and fails the whole save if it refuses.
+  // What is sent:
+  //   decision_text   — for a decision section ALWAYS sent (null when blank),
+  //                     which makes the server stamp decision_recorded_at, so
+  //                     the item then counts as "decided" even with no text;
+  //                     elsewhere only when something was typed
+  //   secretary_notes — only when changed
+  //   action, notes   — when an apply-button was confirmed
   async function handleSubmit(actionOverride) {
     const action = actionOverride ?? selectedAction;
     setSaving(true);
@@ -189,6 +259,7 @@ function DecisionForm({ item, meetingId, canEdit, userRole, onSaved }) {
     }
   }
 
+  // These choose the main button's wording (Mark as discussed / Update notes / Update).
   const alreadyDecided  = !!item.decision_recorded_at;
   const alreadyDiscussed = !!item.discussed_at;
 
@@ -323,6 +394,10 @@ function DecisionForm({ item, meetingId, canEdit, userRole, onSaved }) {
 
 // ── RunMeetingPage ─────────────────────────────────────────────────────────────
 
+// The page. State: meeting (its dates decide the lifecycle state), items (the
+// agenda), currentIdx (the item on screen; position in `items`), loading,
+// error. sidebarItemRef points at the active sidebar button so it can be
+// scrolled into view.
 export function RunMeetingPage() {
   const { id } = useParams();
   const { user } = useAuth();
@@ -335,6 +410,8 @@ export function RunMeetingPage() {
   const [error,      setError]      = useState(null);
   const sidebarItemRef = useRef(null);
 
+  // Load the meeting and its agenda together. A failure shows err.message
+  // (axios's "Request failed with status code …"), not the API's own text.
   const load = useCallback(async () => {
     try {
       const [mData, aData] = await Promise.all([getMeeting(id), getAgenda(id)]);
@@ -354,6 +431,8 @@ export function RunMeetingPage() {
     sidebarItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [currentIdx]);
 
+  // After a save: merge the server's copy of the item into the list and move
+  // on to the next item (stays put on the last one).
   function handleSaved(updatedItem) {
     setItems(prev => prev.map(it => it.id === updatedItem.id ? { ...it, ...updatedItem } : it));
     if (currentIdx < items.length - 1) {
@@ -361,11 +440,16 @@ export function RunMeetingPage() {
     }
   }
 
+  // Who may record: the four roles holding meetings.decide by default, worked
+  // out from the role name rather than the capability. Never after minutes are
+  // issued.
   const isSecretary = user?.role === 'meeting_secretary';
   const isCiso      = user?.role === 'ciso';
   const canEdit     = (isSecretary || isCiso || user?.role === 'siro' || user?.role === 'admin')
                       && !meeting?.minutes_issued_at;
 
+  // The lifecycle state shown in the header badge, derived from which
+  // timestamps are set (the latest one wins).
   const state   = meeting ? (
     meeting.minutes_issued_at ? 'minutes_issued' :
     meeting.closed_at         ? 'closed' :
@@ -374,6 +458,7 @@ export function RunMeetingPage() {
 
   const current = items[currentIdx];
 
+  // Progress: items discussed or decided, as a count and a percentage.
   const doneCount    = items.filter(i => itemStatus(i) !== 'pending').length;
   const decidedCount = items.filter(i => itemStatus(i) === 'decided').length;
   const pct          = items.length ? Math.round((doneCount / items.length) * 100) : 0;

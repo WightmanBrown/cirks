@@ -46,4 +46,17 @@ function as(key, method, path) {
 
 const { withActor } = require('../../db/pool');
 
-module.exports = { app, pool, query, withActor, request, USERS, IT_DEPT, tokenFor, as };
+// The refresh token a sign-in or refresh answer set as its cookie (H-02: it is
+// never in the body), or undefined when the answer set none.
+function refreshCookieOf(res) {
+  const c = (res.headers['set-cookie'] || []).find((v) => v.startsWith('cirks_refresh='));
+  const value = c && c.slice('cirks_refresh='.length).split(';')[0];
+  return value ? decodeURIComponent(value) : undefined;
+}
+
+// POST /auth/refresh with a refresh token in its cookie, as the browser sends it.
+function refreshWith(token) {
+  return request(app).post('/api/v1/auth/refresh').set('Cookie', `cirks_refresh=${token}`).send({});
+}
+
+module.exports = { app, pool, query, withActor, request, USERS, IT_DEPT, tokenFor, as, refreshCookieOf, refreshWith };

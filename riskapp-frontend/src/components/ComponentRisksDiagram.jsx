@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ComponentRisksDiagram.jsx — the picture heading a component's
+// Risks tab, drawn with RelationDiagram (THE box-and-stick diagram).
+// Used by: pages/ComponentDetailPage.jsx; the builder functions are tested
+// directly. No API calls.
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { bandStripe } from './SystemRisksDiagram';
@@ -27,18 +32,26 @@ import { riskWord } from '../utils/ratingScale';
 //   component  GET /components/:id (name, component_type, systems with
 //              department_id and risks, vulnerable_on)
 
-const MAX_SYSTEMS = 10;
-const MAX_RISKS = 8;
+const MAX_SYSTEMS = 10;   // systems drawn; the rest become one "N more" box
+const MAX_RISKS = 8;      // risks drawn for the chosen system
 // A risk the component is named on is outlined in red, solid (a dashed red box
 // means a gap elsewhere in these pictures).
 export const NAMED = 'var(--red)';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const fitsOneLine = (t) => (t || '').length <= 24;
+// A numeric rating chip (risk by default), or nothing for a missing / zero value.
 const chip = (v, scale = 'risk') => (v ? <RatingChip value={v} scale={scale} variant="number" /> : null);
+// The component's type as the tag word of its box. Note: this prints the type
+// as plain text, which CLAUDE.md asks never to do (TypeBadge); see the bug list.
 const TYPE = { people: 'People', process: 'Process', information: 'Policy or document', technology: 'Technology', facility: 'Facility' };
 
-// The component's systems, those it is named on first, then worst risk first;
-// each with its risks worst first and which of them name the component.
+// The component's systems in display order: most risks naming the component
+// first, then the worst named risk, then highest impact, then name. Each comes
+// with its risks (named ones first, then worst first), `worst` (its highest
+// risk score), `worstNamed` (the highest among the named), `impact` (the
+// system's highest C/I/A) and `namedCount`. Zeros become null throughout, so
+// "nothing" never shows as a 0 chip.
+// A risk is "named" when its id is in component.vulnerable_on (risk_components).
 export function componentSystemsOf(component) {
   const named = new Set((component.vulnerable_on || []).map((v) => v.risk_id));
   return (component.systems || []).map((s) => {
@@ -64,6 +77,14 @@ export function componentCriticality(component) {
   return { impact, namedRisk, from: systems.filter((s) => impact && s.impact === impact) };
 }
 
+// Builds the boxes and lines: column 0 the component, column 1 its systems,
+// column 2 the risks of the chosen system.
+//   selectedId — chosen system id; the first system when not found.
+//   onSelect(systemId, listAll?) — choose a system (listAll from "N more risks").
+//   onComponent — the component box was clicked.
+//   onRisk(riskId) — a risk box was clicked.
+//   onMore — the "N more systems" box was clicked.
+// Returns { nodes, links, label, systems, chosen }.
 export function componentRisksNodes(component, selectedId, { onSelect = () => {}, onComponent = () => {}, onRisk = () => {}, onMore = () => {} } = {}) {
   const all = componentSystemsOf(component);
   const chosenIdx = Math.max(0, all.findIndex((s) => s.id === selectedId));
@@ -75,10 +96,12 @@ export function componentRisksNodes(component, selectedId, { onSelect = () => {}
   const sel = systems.indexOf(chosen);
   const nodes = [];
   const links = [];
-  const sysCount = systems.length + (hidden ? 1 : 0);
+  const sysCount = systems.length + (hidden ? 1 : 0);   // boxes in the systems column
 
   const risks = chosen ? chosen.risks.slice(0, MAX_RISKS) : [];
   const more = chosen ? chosen.risks.length - risks.length : 0;
+  // Rows of the risk column, centred on the chosen system's row (as in
+  // AssetRisksDiagram); `mid` is where a lone "None active" box goes.
   const count = Math.max(risks.length + (more ? 1 : 0), 1);
   const base = Math.max(0, sel - (count - 1) / 2);
   const mid = base + (count - 1) / 2;
@@ -145,6 +168,8 @@ export function componentRisksNodes(component, selectedId, { onSelect = () => {}
   return { nodes, links, label, systems: all, chosen };
 }
 
+// The component. Props: component (GET /components/:id), selected (system id)
+// and the callbacks described on componentRisksNodes.
 export function ComponentRisksDiagram({ component, selected, onSelect, onComponent, onRisk, onMore }) {
   const { nodes, links, label } = componentRisksNodes(component, selected, { onSelect, onComponent, onRisk, onMore });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

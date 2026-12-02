@@ -21,6 +21,10 @@ const THREAT_B = '33333333-0000-0000-0000-000000000002';
 const CONTROL  = '55555555-0000-0000-0000-000000000001';
 
 let systemId, riskA, riskB, actionId;
+// The seed already links CONTROL to both threats, and other suites rely on
+// those links (auditJudgements judges a risk with CONTROL in place). This suite
+// unlinks them through the API, so its clean-up puts back the ones that were there.
+let seedLinks = [];
 
 const unlink = (threatId, who = 'ciso') => request(app)
   .delete(`/api/v1/threats/${threatId}/controls/${CONTROL}`)
@@ -45,6 +49,9 @@ beforeAll(async () => {
      VALUES ('UNLINK system', $1, $2, 3, 3, 3) RETURNING id`, [IT_DEPT, USERS.owner.id]);
   systemId = s.rows[0].id;
 
+  seedLinks = (await query(
+    `SELECT control_id, threat_id, created_by, notes FROM control_threats
+      WHERE control_id = $1 AND threat_id = ANY($2)`, [CONTROL, [THREAT_A, THREAT_B]])).rows;
   for (const t of [THREAT_A, THREAT_B]) {
     await query(`INSERT INTO control_threats (control_id, threat_id, created_by)
                  VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [CONTROL, t, USERS.analyst.id]);
@@ -80,6 +87,11 @@ afterAll(async () => {
   await query(`DELETE FROM systems WHERE id = $1`, [systemId]);
   await query(`DELETE FROM control_threats WHERE control_id = $1
                  AND threat_id = ANY($2)`, [CONTROL, [THREAT_A, THREAT_B]]);
+  // Put back the links the seed had: other suites rely on them.
+  for (const l of seedLinks) {
+    await query(`INSERT INTO control_threats (control_id, threat_id, created_by, notes)
+                 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [l.control_id, l.threat_id, l.created_by, l.notes]);
+  }
 });
 
 beforeEach(async () => {

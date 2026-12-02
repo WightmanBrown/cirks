@@ -157,7 +157,11 @@ describe('answering the finding', () => {
   test('renewed terms fix it, and then it completes', async () => {
     await api('ciso', 'patch', `/suppliers/relationships/${relId}`).send({ contract_end: future(700) });
     expect(await finding()).toBeNull();
-    expect((await api('owner', 'post', `/actions/${actionId}/complete`)).status).toBe(200);
+    // The IAO raised it, so someone else completes it (action.complete, v186).
+    const own = await api('owner', 'post', `/actions/${actionId}/complete`);
+    expect(own.status).toBe(403);
+    expect(own.body.rule).toBe('action.complete');
+    expect((await api('analyst', 'post', `/actions/${actionId}/complete`)).status).toBe(200);
   });
 
   test('acceptance is the CISO\'s, not the IAO\'s', async () => {

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: sortRows: blanks last in either direction, numbers and numeric strings by
+// value, references with numbers in them in natural order.
+// Run this file alone: npx vitest run src/hooks/useTableSort.test.js
 import { describe, test, expect } from 'vitest';
 import { sortRows } from './useTableSort';
 

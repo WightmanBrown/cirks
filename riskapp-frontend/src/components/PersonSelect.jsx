@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/PersonSelect.jsx — a drop-down for choosing a person. Used by
+// DocumentLifecycle (document owner and approver) and
+// pages/SystemCreateWizard.jsx. No API calls: the caller passes the people.
+// Props: value (selected user id), onChange(id, or null for "nobody" — the
+// empty option), users (each with id, full_name, role, department_name; see
+// personLabel in utils/roles.js), suggestedId, placeholder (the empty
+// option's text), warning, disabled, id (for a <label htmlFor>).
 import { personLabel } from '../utils/roles';
 import styles from './PersonSelect.module.css';
 

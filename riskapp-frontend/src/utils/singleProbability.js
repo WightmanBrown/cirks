@@ -13,6 +13,9 @@
 // Owner's instruction, 2026-09-18: "the full CIA rating for probability is just
 // making the view complex and adds nothing but confusion".
 
+// Used by RiskDetailPage, RiskControlsDiagram and ActionDetailPage. Values are
+// 1–5; `prefix` lets the same helpers read other triples (an item's `target`
+// is { c, i, a }, so callers pass '' for it).
 const DIMS = ['c', 'i', 'a'];
 
 /**

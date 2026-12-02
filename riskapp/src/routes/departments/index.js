@@ -2,6 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// /api/v1/departments — the organisation's departments: create, list, view one,
+// edit, delete.
+//
+// Routes:
+//   POST   /departments        create            (departments.write: admin, ciso)
+//   GET    /departments        list with counts  (any signed-in user)
+//   GET    /departments/:id    one department, its staff and what it holds (any signed-in user)
+//   PATCH  /departments/:id    edit name/description/owner (departments.write)
+//   DELETE /departments/:id    delete, only when empty (departments.write)
+//
+// Tables: writes departments. Reads users, information_assets, systems,
+// business_services, impact_tables, risks, supplier_relationships and the
+// v_active_exceptions view for the counts.
+//
+// Reads are not department-scoped and have no capability guard: every role
+// sees every department (the department pickers across the app need the list).
+// Writes are not wrapped in withActor and no trigger audits the departments
+// table, so only api_request_log records who changed a department.
+
 const { Router }      = require('express');
 const authenticate    = require('../../middleware/authenticate');
 const { requireCapability } = require('../../auth/permissions');
@@ -13,6 +32,10 @@ router.use(authenticate);
 const canManage = requireCapability('departments.write');
 
 // POST /departments — create a new department
+// Body: { name (required), description?, owner_user_id? }. Blank strings are
+// stored as NULL. Returns 201 with the new row. 400 when name is missing or
+// blank. A duplicate name breaks the UNIQUE constraint departments_name_key
+// and reaches the error handler as a 500, not a friendly 409.
 router.post('/', canManage, async (req, res, next) => {
   try {
     const { name, description, owner_user_id } = req.body;
@@ -30,6 +53,14 @@ router.post('/', canManage, async (req, res, next) => {
 });
 
 // GET /departments — list with owner/manager staff + roll-up counts
+// One row per department. iao_names / iam_names are comma-separated names of
+// the ACTIVE users whose PRIMARY role (users.role) is information asset owner /
+// manager in that department — someone holding the role only as an extra role
+// (user_roles) is not listed. The counts are correlated sub-queries, one per
+// column, run for each department; fine at tens of departments.
+// impact_table_count counts only department-level tables (scope='department'),
+// not the organisation-wide ones. active_risk_count follows the risk's SYSTEM's
+// department, because risks have no department of their own.
 router.get('/', async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -68,6 +99,11 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /departments/:id — full department summary (profile + staff + roll-ups)
+// Returns the department row (with owner name/email) merged with the counts
+// below, plus arrays staff, systems (with the highest active risk score on
+// each), assets and services. Staff includes inactive users, listed after the
+// active ones. 404 when no department has that id. A malformed id (not a UUID)
+// is a database error and comes back as 500, not 404.
 router.get('/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -82,6 +118,7 @@ router.get('/:id', async (req, res, next) => {
     );
     if (dept.rowCount === 0) return res.status(404).json({ error: 'Department not found.' });
 
+    // Five independent reads, run in parallel.
     const [staff, counts, systems, assets, services] = await Promise.all([
       query(
         `SELECT id, full_name, email, role, is_active
@@ -120,6 +157,11 @@ router.get('/:id', async (req, res, next) => {
 });
 
 // PATCH /departments/:id — edit name / description / owner
+// Body: any of { name, description, owner_user_id }; fields left out are kept.
+// Because COALESCE keeps the old value when given NULL, this route can change a
+// description or owner but cannot CLEAR one (sending null or '' leaves it as
+// it was). 400 when name is sent blank; 404 when the department does not exist.
+// Renaming to a name another department already has is a 500 (unique constraint).
 router.patch('/:id', canManage, async (req, res, next) => {
   try {
     const { name, description, owner_user_id } = req.body;
@@ -142,6 +184,8 @@ router.patch('/:id', canManage, async (req, res, next) => {
 });
 
 // DELETE /departments/:id
+// IN_USE_ONE: the singular word for each count below, used to build the 409
+// message ("1 system", but "3 systems" — the plural is the key itself).
 const IN_USE_ONE = {
   people: 'person', systems: 'system', assets: 'asset', services: 'service',
   impact_tables: 'impact table', supplier_relationships: 'supplier relationship',
@@ -149,6 +193,10 @@ const IN_USE_ONE = {
 // Refused while anything still belongs to the department. Some references
 // would block the delete anyway, but people and impact tables would be cut
 // loose silently (ON DELETE SET NULL), so every kind is checked here and named.
+// Only ACTIVE people block the delete; inactive accounts in the department are
+// left behind with their department cleared by the foreign key.
+// Returns 204 when deleted; 409 { error, in_use: { people: 2, ... } } listing
+// only the kinds that are non-zero; 404 when there was no such department.
 router.delete('/:id', canManage, async (req, res, next) => {
   try {
     const { rows: [inUse] } = await query(
@@ -161,6 +209,7 @@ router.delete('/:id', canManage, async (req, res, next) => {
          (SELECT COUNT(*)::int FROM supplier_relationships sr WHERE sr.department_id = $1) AS supplier_relationships`,
       [req.params.id]
     );
+    // held: [[kind, count], ...] for every kind the department still has.
     const held = Object.entries(inUse || {}).filter(([, n]) => n > 0);
     if (held.length > 0) {
       const words = held.map(([k, n]) => `${n} ${n === 1 ? IN_USE_ONE[k] : k.replace('_', ' ')}`).join(', ');

@@ -6,7 +6,15 @@ import styles from './EntitySummaryCard.module.css';
 import cardStyles from './ImpactTableSummaryCard.module.css';
 import { HelpDot } from './HelpDot';
 
+//
+// components/ImpactTableSummaryCard.jsx — used only by pages/ImpactTablesPage.jsx.
+// No API calls: the page passes the table from GET /bil/impact-tables.
+// CLAUDE.md: the title ends with EntityKind ("… - impact table").
+
 // Compact read-only summary for the unfold row on ImpactTablesPage.
+// Props: table (scope, department_name, published_at, mandatory, description);
+// openHref — the "Open details" link, omitted to hide it.
+// A table is published when it has a published_at date, else a draft.
 export function ImpactTableSummaryCard({ table, openHref }) {
   if (!table) return null;
 

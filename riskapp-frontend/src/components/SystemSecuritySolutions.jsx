@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SystemSecuritySolutions.jsx — on a system's page
+// (pages/SystemDetailPage.jsx), the security solutions that the components
+// recorded on the system trigger (through security pattern triggers), each
+// drawn as trigger → solution → its parts with each part's state here, or as
+// a list. The page also uses triggeredSolutions to know which gaps are already
+// drawn here. No API calls: `solutions` is the `solutions` list of
+// GET /systems/:id/security, and recording a missing part is the page's
+// `onRecord`.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { PatternChip } from './PatternChip';
 import { HelpDot } from './HelpDot';
 import styles from './SystemSecuritySolutions.module.css';
 
+// "1 gap" / "2 gaps"; `many` for irregular plurals.
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // A part's state on this system, in the three words the picture uses. A part
@@ -16,9 +26,13 @@ export function partState(part) {
   if (part.status === 'degraded') return 'degraded';
   return 'gap';
 }
+// Which kind of gap, in words: never recorded (status null), recorded with an
+// unknown state, or recorded as missing.
 const GAP_WORD = (part) => (part.status == null ? 'not recorded' : part.status === 'unknown' ? 'state unknown' : 'missing');
 const STATE_WORD = (part) => ({ ok: 'in place', degraded: 'degraded', gap: GAP_WORD(part) }[partState(part)]);
 
+// The solution's state as a whole for its tab: { tone, word }. Any gap wins
+// ("2 gaps"), then any degraded part, else complete.
 export function solutionState(solution) {
   const states = solution.parts.map(partState);
   const gaps = states.filter(s => s === 'gap').length;
@@ -27,34 +41,45 @@ export function solutionState(solution) {
   return { tone: 'ok', word: 'complete' };
 }
 
+// The heading a part is drawn under: where the part must be.
 const laneOf = (p) => (p.location === 'on_system' ? 'On this system'
   : p.location === 'service' ? `On a security system: ${p.service_system_name || 'not placed'}`
   : 'Once for the organisation');
 
 // Only the solutions a recorded component triggers. One chosen for an objective
 // a threat calls for belongs to the risk workflow, not to this tab (owner, 2026-10-06).
+// Each kept solution gains `triggers`: the names of the components that
+// trigger it here, each once.
 export const triggeredSolutions = (solutions) => (solutions || [])
   .map(s => ({ ...s, triggers: [...new Set(s.reasons.filter(r => r.reason === 'architecture').map(r => r.trigger_component_name))] }))
   .filter(s => s.triggers.length > 0);
 
 // The ideal solution as an underlay (a faint outline for every part), the
 // trigger highlighted, what this system has laid over it, and the gaps left bare.
+// Drawn in SVG with fixed coordinates: triggers in a column at x 8–198, the
+// solution box at 258–448, the parts at 512–792, each in the lane for where
+// it must be.
 function SolutionDiagram({ solution }) {
-  const W = 800;
+  const W = 800;   // the drawing's width in SVG units; it scales to fit
+  // Lay out the right-hand column top to bottom: a lane heading (20 high)
+  // whenever the lane changes, then a part (40 high). A heading is added each
+  // time the lane differs from the part before, so parts are expected in lane
+  // order.
   const rows = []; let y = 12; let lane = null;
   solution.parts.forEach(p => {
-    const l = laneOf(p);
-    if (l !== lane) { if (lane) y += 6; rows.push({ lane: l, y }); y += 20; lane = l; }
+    const partLane = laneOf(p);
+    if (partLane !== lane) { if (lane) y += 6; rows.push({ lane: partLane, y }); y += 20; lane = partLane; }
     rows.push({ part: p, y }); y += 40;
   });
-  const trigH = solution.triggers.length * 46 - 6;
-  const H = Math.max(y + 4, trigH + 60, 130);
-  const cy = H / 2;
+  const trigH = solution.triggers.length * 46 - 6;   // height of the trigger column
+  const H = Math.max(y + 4, trigH + 60, 130);        // the tallest column, at least 130
+  const cy = H / 2;                                  // the solution box sits half way down
   const trigTop = cy - trigH / 2;
   return (
     <div className={styles.scroll}>
       <svg className={styles.diagram} viewBox={`0 0 ${W} ${H}`} role="img"
         aria-label={`${solution.triggers.join(' and ')} ${solution.triggers.length === 1 ? 'triggers' : 'trigger'} the security solution ${solution.pattern_name}. Its parts: ${solution.parts.map(p => `${p.component_name}, ${STATE_WORD(p)}`).join('; ')}`}>
+        {/* Curved lines first, so the boxes are drawn over their ends. */}
         {solution.triggers.map((t, i) => (
           <path key={t} className={styles.edge} d={`M198 ${trigTop + i * 46 + 20} C 228 ${trigTop + i * 46 + 20}, 228 ${cy}, 258 ${cy}`} />
         ))}
@@ -75,6 +100,8 @@ function SolutionDiagram({ solution }) {
         {rows.map(r => {
           if (r.lane) return <text key={r.lane} className={styles.eyebrow} x="512" y={r.y + 12}>{r.lane.toUpperCase()}</text>;
           const st = partState(r.part);
+          // Two rectangles: the faint outline of the ideal part, and what the
+          // system has, which the state's class fills in or leaves bare.
           return (
             <g key={r.part.component_id + r.part.location} className={styles[st]}>
               <rect className={styles.ideal} x="512" y={r.y} width="280" height="32" rx="6" />
@@ -89,14 +116,21 @@ function SolutionDiagram({ solution }) {
   );
 }
 
+// Props: solutions (see the header), canEdit (may record parts on the
+// system), onRecord(componentId, status) — record a part that is not on the
+// system yet as operational, degraded or missing.
 export function SystemSecuritySolutions({ solutions, canEdit, onRecord }) {
   const wanted = triggeredSolutions(solutions);
-  const [selected, setSelected] = useState(null);
-  const [view, setView] = useState('picture');
+  const [selected, setSelected] = useState(null);   // the pattern_id of the tab chosen; null = not chosen yet
+  const [view, setView] = useState('picture');      // 'picture' or 'list'
   if (wanted.length === 0) {
     return <p className={styles.muted}>No component recorded on this system triggers a security solution.</p>;
   }
+  // The solution shown: the one chosen, else the first with something wrong,
+  // else the first.
   const s = wanted.find(x => x.pattern_id === selected) || wanted.find(x => solutionState(x).tone === 'warn') || wanted[0];
+  // Parts that belong on this system and have never been recorded on it: the
+  // reader is offered buttons to record them.
   const unrecorded = s.parts.filter(p => p.location === 'on_system' && p.status == null);
 
   return (

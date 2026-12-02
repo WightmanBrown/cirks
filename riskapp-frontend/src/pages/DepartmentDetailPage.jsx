@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/DepartmentDetailPage.jsx — one department: its owner, counts, people,
+// systems, information assets and business services.
+// URL: /departments/:id. Who: any signed-in user can view (plain ProtectedRoute
+// in App.jsx). Edit, Remove and "Set up services" show only with
+// departments.write; without it a read-only badge is shown. The API checks
+// the same capability on PATCH and DELETE and is the real authority.
+// API: getDepartment (GET /departments/:id), updateDepartment (PATCH
+// /departments/:id), deleteDepartment (DELETE /departments/:id).
+// Built from: Shell, BackButton, EntityKind, ReadOnlyBadge, HelpDot, EditModal
+// (below); "Set up services" goes to DepartmentSetupWizard.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -13,6 +24,8 @@ import { ReadOnlyBadge } from '../components/ReadOnlyBadge';
 import { scoreLevel } from '../utils/riskColors';
 import styles from './DepartmentDetailPage.module.css';
 
+// Short display names for the People table's Role column; an unknown role
+// shows its raw key.
 const ROLE_LABEL = {
   admin: 'Admin', ciso: 'CISO', risk_analyst: 'Risk Analyst',
   information_asset_manager: 'IAM', information_asset_owner: 'IAO',
@@ -21,6 +34,11 @@ const ROLE_LABEL = {
   security_architect: 'Security Architect',
 };
 
+// The "Edit Department" pop-up. Props: dept (the loaded department, which
+// pre-fills the form and supplies its own staff as the Owner choices), onClose,
+// onSaved (called after a successful save; the page then reloads). Keeps the
+// form fields, a saving flag and an error message (the API's own text when
+// it sends one).
 function EditModal({ dept, onClose, onSaved }) {
   const [name, setName]   = useState(dept.name || '');
   const [desc, setDesc]   = useState(dept.description || '');
@@ -36,6 +54,8 @@ function EditModal({ dept, onClose, onSaved }) {
       await updateDepartment(dept.id, {
         name: name.trim(),
         description: desc.trim(),
+        // Choosing "— none —" sends no owner, and the API (COALESCE) then keeps the
+        // current one, so an owner cannot be cleared from here.
         owner_user_id: ownerId || undefined,
       });
       onSaved();
@@ -79,6 +99,10 @@ function EditModal({ dept, onClose, onSaved }) {
   );
 }
 
+// The page. No props; the department id comes from the address. Keeps the
+// loaded department, loading/error state, whether the edit pop-up is open, and
+// the remove button's own busy flag and error (shown under the header, so a
+// refused removal does not hide the page).
 export function DepartmentDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -92,6 +116,8 @@ export function DepartmentDetailPage() {
 
   const canManage = hasCapability('departments.write');
 
+  // Fetch (or re-fetch after an edit) the department. A new :id in the address
+  // gives a new load and so a fresh fetch. A load error replaces the whole page.
   const load = useCallback(() => {
     getDepartment(id)
       .then(setDept)
@@ -119,6 +145,8 @@ export function DepartmentDetailPage() {
   if (loading) return <Shell><div className={styles.page}><BackButton /><p className={styles.muted}>Loading…</p></div></Shell>;
   if (error || !dept) return <Shell><div className={styles.page}><BackButton /><p className={styles.errorMsg}>{error || 'Not found.'}</p></div></Shell>;
 
+  // The figures in the strip under the owner; warn colours a non-zero risk or
+  // exception count.
   const stats = [
     { label: 'Active users',  value: dept.active_user_count },
     { label: 'Assets',        value: dept.asset_count },
@@ -206,6 +234,8 @@ export function DepartmentDetailPage() {
             : (
               <div className={styles.chipList}>
                 {dept.systems.map(s => {
+                  // The system's highest risk score as a level word (also its colour class);
+                  // no tag when it has no scored risks.
                   const level = s.max_risk_score != null ? scoreLevel(s.max_risk_score) : null;
                   return (
                     <button key={s.id} className={styles.entChip} onClick={() => navigate(`/systems/${s.id}`)}>

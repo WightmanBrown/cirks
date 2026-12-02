@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/CisoCiaWidget.jsx — the CISO's "Impact Tables" dashboard widget:
+// how many of the organisation's impact tables are still unpublished. The
+// name is historical (it once counted CIA analysis). Listed in ROLE_WIDGETS in
+// pages/DashboardPage.jsx. No props. API: getImpactTables() →
+// GET /bil/impact-tables. The whole widget is a link to
+// /impact-tables?scope=organisation. Shares CisoPendingWidget's styles.
 import { useEffect, useState } from 'react';
 import { useNavigate }         from 'react-router-dom';
 import { getImpactTables }     from '../api';
@@ -7,7 +14,7 @@ import styles                  from './CisoPendingWidget.module.css';
 import { HelpDot }              from './HelpDot';
 
 export function CisoCiaWidget() {
-  const [pending, setPending] = useState(null);
+  const [pending, setPending] = useState(null);   // { drafts, total } for organisation-scope tables
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
   const navigate = useNavigate();
@@ -27,6 +34,7 @@ export function CisoCiaWidget() {
         if (!cancelled) {
           const status = err.response?.status;
           const detail = err.response?.data?.error || err.message;
+          // Shown in the widget, with the HTTP status when there is one.
           setError(status ? `${status}: ${detail}` : detail);
         }
       } finally {

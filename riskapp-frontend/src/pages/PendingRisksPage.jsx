@@ -5,6 +5,14 @@
  *
  * Lists all pending/returned risks awaiting CISO validation.
  * Clicking a row opens the risk, where the CISO validates or returns it.
+ *
+ * Route: /risks/pending. App.jsx guards it with governance.review (the CISO
+ *   by default); the API checks the same capability.
+ * API: GET /governance/risks/pending (getPendingRisks), optionally with
+ *   ?status=pending|returned → { risks: [...] }.
+ * Built from: Shell, BackButton, Spinner, SortableTh, HelpDot, and the Stat
+ *   and RiskRow components below. Sorting via useTableSort, with the sort
+ *   kept in the address so Back returns to the same order.
  */
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -21,6 +29,7 @@ import styles from './PendingRisksPage.module.css';
 
 // Column key → value, for sorting the queue by a header (useTableSort). The
 // asset column sorts by the asset's name, then by the system it sits on.
+// Exported for PendingRisksPage.sort.test.jsx.
 export const PENDING_RISK_ACCESSORS = {
   status:     (r) => r.validation_status,
   threat:     (r) => r.threat_name,
@@ -30,6 +39,9 @@ export const PENDING_RISK_ACCESSORS = {
   identified: (r) => r.identified_at,
 };
 
+// The page. State: the risks returned for the current filter, a loading flag,
+// the error text (shown with a Retry button in place of the table), and the
+// status filter tab.
 export function PendingRisksPage() {
   const navigate = useNavigate();
   const [risks,      setRisks]      = useState([]);
@@ -37,6 +49,8 @@ export function PendingRisksPage() {
   const [error,      setError]      = useState('');
   const [statusFilter, setStatusFilter] = useState('');  // '' | 'pending' | 'returned'
 
+  // Load the queue. The filter is applied by the API, so changing the tab
+  // re-creates this function and the effect below fetches again.
   const fetchRisks = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -57,6 +71,8 @@ export function PendingRisksPage() {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(risks, { accessors: PENDING_RISK_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort, className: thStyles.th };
 
+  // The stats count the rows currently loaded, so they follow the filter:
+  // on the "pending" tab, Returned shows 0.
   const pendingCount  = risks.filter((r) => r.validation_status === 'pending').length;
   const returnedCount = risks.filter((r) => r.validation_status === 'returned').length;
 
@@ -151,6 +167,7 @@ export function PendingRisksPage() {
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
+// One number in the stats row, in the given colour.
 function Stat({ label, value, color }) {
   return (
     <div className={styles.stat}>
@@ -161,6 +178,8 @@ function Stat({ label, value, color }) {
 }
 
 
+// One row of the queue. Props: risk (one item from the API), onClick (opens
+// the risk). The row also opens on Enter, for keyboard users.
 function RiskRow({ risk, onClick }) {
   const statusClass = risk.validation_status === 'returned'
     ? styles.statusReturned

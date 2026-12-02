@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/QuestionPages.jsx
+//
+// Four Insights "question" pages, one exported component each:
+//   QualityQuestionPage   /reporting/quality   GET /reports/quality
+//   StandardQuestionPage  /reporting/standard  GET /reports/standards, then
+//                                              GET /reports/standards/:code
+//   WorkQuestionPage      /reporting/work      GET /reports/work
+//   ChangesQuestionPage   /reporting/changes   GET /reports/changes
+// Each wraps components/QuestionPage.jsx, which draws the title, the intro,
+// the department picker, loading and errors, and checks access: reports.read,
+// or reports.department for the two that can be viewed per department
+// (Work and Changes; Quality and Standard pass byDepartment={false} and are
+// organisation-wide only). The API checks again. The body of each page is
+// its own component (QualityQuestion, StandardQuestion, WorkQuestion,
+// ChangesQuestion), with a CompletenessRing summary on two of them.
+// The chosen tab, filter, standard and period live in the address (query
+// string, via useUrlState), so a view can be bookmarked or linked to and
+// Back returns to it.
+
 import { useState, useEffect } from 'react';
 import { getQualityQuestion, getReportStandards, getStandardQuestion, getWorkQuestion, getChangesQuestion } from '../api';
 import { useUrlState } from '../hooks/useUrlState';
@@ -16,9 +35,15 @@ import own from './CoverageQuestionPage.module.css';
 // quality, meeting a standard, work in progress, what changed. Each is the
 // QuestionPage frame around its part; the view lives in the address.
 
+// pick(value, tabs, fallback): `value` if it is one of the tab keys, else
+// `fallback`, so a mistyped or out-of-date address value still shows a tab.
 const pick = (value, tabs, fallback) => (tabs.some(([k]) => k === value) ? value : fallback);
+// plural(2, 'item') → "2 items".
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// Control quality: each applicable control objective's effectiveness rating,
+// by objective or by who rates them. Address keys: ?by= (tab), ?band= (rating
+// filter on the objective tab; '' shows every rating).
 export function QualityQuestionPage() {
   const TABS = [['objective', 'By control objective'], ['owner', 'Who rates them']];
   const BANDS = [['', 'Every rating'], ['weak', 'Weak'], ['not_rated', 'Not rated'], ['adequate', 'Adequate'], ['strong', 'Strong']];
@@ -52,6 +77,11 @@ export function QualityQuestionPage() {
   );
 }
 
+// Meeting a standard: which requirements of one standard are not met, by
+// requirement or by objective. Address keys: ?by= (tab), ?standard= (the
+// standard's code; empty means the first switched-on standard). `standards`
+// is the list for the picker, fetched once; the picker shows only when there
+// is more than one.
 export function StandardQuestionPage() {
   const TABS = [['requirement', 'Requirements not met'], ['objective', 'Objectives falling short']];
   const [by, setBy] = useUrlState('by', 'requirement');
@@ -59,6 +89,9 @@ export function StandardQuestionPage() {
   const [standards, setStandards] = useState(null);
   const tab = pick(by, TABS, 'requirement');
   useEffect(() => { getReportStandards().then((d) => setStandards(d.standards)).catch(() => setStandards([])); }, []);
+  // Until the standards list arrives (and if it fails or is empty) `chosen` is
+  // '', so the load below answers "no standard" without calling the API.
+  // `reload={[chosen]}` makes QuestionPage load again once a code is known.
   const chosen = code || standards?.[0]?.code || '';
   return (
     <QuestionPage title={(r) => (r?.name && !r.none ? `Meeting the ${r.name} standard` : 'Meeting a standard')} helpKey="standard.title" byDepartment={false} feature="see how a standard is met"
@@ -88,6 +121,9 @@ export function StandardQuestionPage() {
   );
 }
 
+// Work in progress: the security actions in hand, by action or by person.
+// Can be narrowed to one department (QuestionPage's picker passes `dept`).
+// Address key: ?by= (tab).
 export function WorkQuestionPage() {
   const TABS = [['action', 'The actions'], ['person', 'Who holds the work']];
   const [by, setBy] = useUrlState('by', 'action');
@@ -110,6 +146,10 @@ export function WorkQuestionPage() {
   );
 }
 
+// What changed: every risk-score change in a period, each change or by
+// cause. Address keys: ?by= (tab), ?days= (30, 90 or 365; anything else
+// falls back to 90), ?direction= ('', 'down' or 'up'; only on the "each
+// change" tab, and applied by ChangesQuestion, not by the API).
 export function ChangesQuestionPage() {
   const TABS = [['change', 'Each change'], ['cause', 'By cause']];
   const PERIODS = [['30', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last year']];

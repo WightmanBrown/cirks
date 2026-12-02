@@ -7,7 +7,8 @@
 # later; 2 CPUs, 4 GB memory, 20 GB disk). See "Unattended install" in
 # docs/INSTALL.md.
 #
-# It clones the latest release into ~/cirks of the image's default user,
+# It clones the repository's default branch (not a tagged release: add
+# `--branch vX.Y.Z` to the clone for that) into ~/cirks of the image's default user,
 # `ubuntu`, and runs deploy/install.sh --training. Allow about 20 minutes.
 #
 # - The administrator, A.James@mig.local, gets a random password, written to
@@ -23,6 +24,12 @@
 # ssh_authorized_keys:
 #   - ssh-ed25519 AAAA… you@laptop
 
+# runcmd runs once, as root, at the end of the first boot. `su - ubuntu -c`
+# runs the script as the `ubuntu` user with a login environment, which has
+# password-less sudo on Ubuntu cloud images (install.sh needs that). `set -e`:
+# any failure ends the script, and cloud-init records the error.
+# .github/workflows/install.yml (job cloud-init) rewrites the `git clone` line
+# with sed to test the current commit — change both together.
 runcmd:
   - - su
     - '-'

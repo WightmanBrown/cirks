@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/PatternDiagram.jsx — THE pattern diagram (CLAUDE.md, routes table:
+// /security-solution-patterns and /system-patterns). Draws a security solution
+// pattern or a system pattern as cards around a centre card, generic or filled
+// in with one solution's or one system's parts.
+//
+// Used by: pages/SecuritySolutionPatternsPage.jsx, pages/SystemPatternsPage.jsx,
+// SolutionPatternSection (a solution's page), SystemPatternSection (a system's
+// Components tab) and VulnerableComponentsDiagram (the risk page; CLAUDE.md:
+// "where a system's components are shown, reuse its pattern picture").
+// API calls: none; the caller passes the pattern and its fit, as the API
+// returns them (GET /controls/solution-patterns, /architecture/system-patterns,
+// a solution's or system's pattern_fit).
+// CLAUDE.md: "never print a component type as plain text" — TypeWord colours
+// the type word of each card's tag. Each slot's state is said in words, so
+// colour is never the only signal.
 import { useEffect, useRef, useState } from 'react';
 import styles from './PatternDiagram.module.css';
 
+// The five PPITF component types, as they appear in a slot's `kind`.
 const TYPES = ['people', 'process', 'information', 'technology', 'facility'];
 
 // A card's tag ("Technology · on the system · optional") with the type word in its
 // PPITF colour (--ppitf-*), as a component's type reads everywhere else.
+// kind — the slot's kind from the pattern ("technology · on the system" etc.);
+// text — the tag to draw. Only colours the first word when it really is the
+// slot's type, so a tag such as "Not answered" is left plain.
 function TypeWord({ kind, text }) {
   const type = String(kind || '').split(/[\s·]/)[0].toLowerCase();
   const first = text.split(' · ')[0];
@@ -28,6 +48,8 @@ function TypeWord({ kind, text }) {
 // (or below) the centre drops the empty band where it would be.
 
 // Three rows of three: the centre card in the middle, slots around it.
+// W×H is the whole stage in px, CW×CH one card, BAND the height of a row that
+// can be dropped when no slot uses it. AT is each position's top-left corner.
 const W = 1152, H = 568, CW = 240, CH = 104, BAND = 168, MIN_SCALE = 0.6;
 const AT = {
   centre:       { left: 464, top: 232 },
@@ -56,11 +78,16 @@ const LINE = {
   bottom_right: { centre: [704, 336], slot: [864, 400], label: { left: 794, top: 350, width: 150, align: 'left' } },
 };
 
+// The words for each slot state in a fit (the API's pattern_fit slot states).
+// Exported below as PATTERN_STATE_WORD so other parts use the same words.
 const STATE_WORD = {
   complete: 'in place', recorded: 'recorded', degraded: 'degraded', not_in_place: 'not in place yet',
   missing: 'missing', not_recorded: 'optional, not recorded', not_needed: 'not needed here',
 };
 
+// One arrow between the centre card and the slot at `position`. dir 'in' points
+// at the centre, anything else away from it. tone picks the colour class:
+// plain (generic pattern), complete, degraded, missing or quiet.
 function Arrow({ position, dir, tone }) {
   const s = LINE[position];
   const [from, to] = dir === 'in' ? [s.slot, s.centre] : [s.centre, s.slot];
@@ -69,6 +96,8 @@ function Arrow({ position, dir, tone }) {
   const ux = (to[0] - from[0]) / len, uy = (to[1] - from[1]) / len;
   const tail = [from[0] + ux * 2, from[1] + uy * 2];
   const tip = [to[0] - ux * 2, to[1] - uy * 2];
+  // The arrow head: a triangle 9 px long and 10 px wide at its base. `back` is
+  // the middle of its base; `n` is half its width, at right angles to the line.
   const back = [tip[0] - ux * 9, tip[1] - uy * 9];
   const n = [-uy * 5, ux * 5];
   const head = `${tip[0]},${tip[1]} ${back[0] + n[0]},${back[1] + n[1]} ${back[0] - n[0]},${back[1] - n[1]}`;
@@ -88,6 +117,10 @@ function partsText(slot) {
   return slot.parts.map(p => p.name).join(', ');
 }
 
+// The small line under a filled-in card's title: why a slot is empty, or the
+// worst degradation of its parts (degraded_on = the number of systems a part is
+// degraded on), or the slot's label when all is well.
+// def — the slot as the pattern defines it; slot — the same slot in the fit.
 function instanceDetail(def, slot) {
   if (slot.state === 'missing') return `required: nothing recorded as ${def.label.toLowerCase()}`;
   if (slot.state === 'not_recorded') return def.hint;
@@ -102,6 +135,9 @@ function instanceDetail(def, slot) {
 }
 
 // The scale at which W fits the element's width, between MIN_SCALE and 1.
+// Returns [ref, scale]: put the ref on the container and the hook re-measures
+// it whenever it resizes. Without ResizeObserver (old browsers, some test
+// environments) it stays at full size.
 function useFitScale() {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
@@ -123,11 +159,19 @@ function useFitScale() {
 // `marked` (a Set of component ids) rings each card holding one of them and says
 // so in words (a risk's vulnerable components, 2026-11-19); `onSlot(key, parts)`
 // makes each card a button, as the folded view of a section.
+//
+// Other props: pattern — { name, slots: [{ key, label, kind, required, hint,
+// position, arrow: { dir, label } }] }; fit — a pattern_fit ({ slots: [{ key,
+// label, state, parts }] }) or null for the generic shape; muted — drawn faded;
+// label — replaces the accessible summary worked out here.
 export function PatternDiagram({ pattern, fit = null, muted = false, label, asQuestions = false, answerHint = null,
   marked = null, markedWord = 'vulnerable', onSlot = null }) {
   const [ref, scale] = useFitScale();
+  // dy: how far the stage is shifted up when no slot sits above the centre (the
+  // empty top band is cut off); h: the height left after cutting empty bands.
   const dy = pattern.slots.some(s => ABOVE.includes(s.position)) ? 0 : BAND;
   const h = H - dy - (pattern.slots.some(s => BELOW.includes(s.position)) ? 0 : BAND);
+  // The fit's slots by key, to look each pattern slot up.
   const byKey = Object.fromEntries((fit?.slots || []).map(s => [s.key, s]));
   const summary = label || (fit
     ? `${pattern.name}: ${fit.slots.map(s => `${s.label} ${STATE_WORD[s.state]}`).join('; ')}`
@@ -147,6 +191,7 @@ export function PatternDiagram({ pattern, fit = null, muted = false, label, asQu
           {pattern.slots.map(def => {
             const at = AT[def.position];
             const slot = byKey[def.key];
+            // Without a fit the card is only generic (required) or optional.
             const state = fit ? slot?.state : (def.required ? 'generic' : 'optional');
             // A required question with nothing recorded names the question, not the
             // kind of component: "Isolated network · not answered", never "Technology · missing".
@@ -156,6 +201,8 @@ export function PatternDiagram({ pattern, fit = null, muted = false, label, asQu
               : `${def.kind}${def.required ? '' : ' · optional'}`;
             const title = unanswered ? def.label
               : fit ? (partsText(slot) || (state === 'not_needed' ? def.label : `No ${def.label.toLowerCase()}`)) : def.label;
+            // many: more than one part, so the names fill the card and the
+            // detail line is dropped. hits: this card's parts that are `marked`.
             const many = fit && (slot?.parts?.length || 0) > 1;
             const hits = marked ? (slot?.parts || []).filter(p => marked.has(p.id)) : [];
             const detail = many ? null : unanswered ? (answerHint ? `Required. ${answerHint}` : 'Required: nothing recorded answers it.')
@@ -177,6 +224,7 @@ export function PatternDiagram({ pattern, fit = null, muted = false, label, asQu
               <div key={def.key} className={cls} style={cardStyle} data-slot={def.key} data-state={state} title={tip}>{inner}</div>
             );
           })}
+          {/* Arrow labels, drawn last so they sit above the lines. */}
           {pattern.slots.filter(s => s.position !== 'centre').map(s => {
             const l = LINE[s.position].label;
             const state = byKey[s.key]?.state;

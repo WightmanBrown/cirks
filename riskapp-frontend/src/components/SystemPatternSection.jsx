@@ -1,5 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SystemPatternSection.jsx — the "System pattern" section at the top
+// of a system's Components tab, and the system's picture on the System patterns
+// page. Draws the system with PatternDiagram (THE pattern diagram).
+// Used by: pages/SystemDetailPage.jsx, pages/SystemPatternsPage.jsx (which also
+// uses slotComponentType).
+// API calls:
+//   getSystemPatterns()        GET   /architecture/system-patterns (patterns + roles)
+//   setSystemPattern()         PATCH /systems/:id/pattern
+//   setSystemComponentSlot()   PATCH /systems/:id/components/:cid/slot
+// Recording a component that answers a slot is the page's job (onAnswer).
+// Props:
+//   system          — GET /systems/:id (system_pattern, pattern_fit, components,
+//                     is_security_system, name, id).
+//   canEdit         — may change the pattern and the slots (systems.write + seat).
+//   onChanged()     — refetch the system after a save here.
+//   onAnswer(componentId, status) — record a component on the system; must
+//                     resolve truthy on success (the row then clears). status is
+//                     null for an organisation-wide component.
+//   canCreateAnswer — holds architecture.write, so may create a new component.
+//   solutions       — the system's security solutions (GET /systems/:id/security),
+//                     for the "Used by" column.
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getSystemPatterns, setSystemPattern, setSystemComponentSlot } from '../api';
@@ -21,6 +43,7 @@ import styles from './SolutionPatternSection.module.css';
 //   * everything else recorded, with the security solutions that use it.
 // With no pattern, nothing is asked: its components are listed by role, and a
 // business system is named in the component-record finding.
+// The states offered for a per-system component when it is recorded here.
 const STATUSES = [
   ['operational', 'Operational: in place and working'],
   ['degraded', 'Degraded: in place, not working properly'],
@@ -36,6 +59,11 @@ export function slotComponentType(slot) {
   return TYPES.includes(word) ? word : 'technology';
 }
 
+// One unanswered slot: a picker of the components that can play its role,
+// then (for a per-system component) a state picker, then "Record it". With
+// nothing picked and permission to create, offers "+ New …" instead.
+// State: `pick` (chosen component id) and `status` (its state here), both
+// cleared after a successful record or when the pick changes.
 function AnswerSlot({ slot, members, onAnswer, canCreate, onNew }) {
   const [pick, setPick] = useState('');
   const [status, setStatus] = useState('');
@@ -75,11 +103,15 @@ function AnswerSlot({ slot, members, onAnswer, canCreate, onNew }) {
   );
 }
 
+// The section. State: the patterns and roles (loaded once), the slot a new
+// component is being created for, and the last save error.
 export function SystemPatternSection({ system, canEdit, onChanged, onAnswer, canCreateAnswer = false, solutions = [] }) {
   const [patterns, setPatterns] = useState(null);
   const [newFor, setNewFor] = useState(null);   // the slot a new component is being created to answer
   const [roles, setRoles] = useState([]);
   const [error, setError] = useState('');
+  // Load the pattern library once. On failure `patterns` becomes [] and the
+  // whole section is hidden (no error is shown).
   useEffect(() => {
     getSystemPatterns().then(d => { setPatterns(d.patterns); setRoles(d.roles || []); }).catch(() => setPatterns([]));
   }, []);
@@ -87,16 +119,23 @@ export function SystemPatternSection({ system, canEdit, onChanged, onAnswer, can
 
   const fit = system.pattern_fit;
   const pattern = patterns.find(p => p.code === system.system_pattern) || null;
+  // Components the system actually records (not merely implied by a solution).
   const recorded = (system.components || []).filter(c => c.recorded);
+  // Run a save, then refetch; a refusal shows the server's message.
   const save = (fn) => fn().then(() => { setError(''); onChanged(); })
     .catch(e => setError(e?.response?.data?.error || 'Could not save.'));
   const choosePattern = (code) => save(() => setSystemPattern(system.id, code || null));
   const fillSlot = (componentId, key) => save(() => setSystemComponentSlot(system.id, componentId, key));
+  // Slots no role answers (fill 'explicit'): chosen from what is recorded.
   const byHand = pattern ? pattern.slots.filter(s => s.fill === 'explicit') : [];
+  // Role slots with nothing recorded to answer them.
   const unanswered = pattern ? fit.slots.filter(s => s.fill === 'role' && s.state !== 'recorded') : [];
+  // Components that can play a role and are not already on the system.
   const membersOf = (key) => (roles.find(r => r.key === key)?.members || []).filter(m => !recorded.some(c => c.id === m.id));
   // Which security solutions use a component: a part of a solution implied here.
+  // (Matched by component name, not id.)
   const usedBy = (name) => solutions.filter(s => (s.parts || []).some(p => p.component_name === name)).map(s => s.pattern_name);
+  // A role key in words (its first label).
   const roleLabel = (k) => roles.find(r => r.key === k)?.labels[0] || k;
 
   return (

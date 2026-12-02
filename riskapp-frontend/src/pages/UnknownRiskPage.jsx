@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/UnknownRiskPage.jsx
+//
+// The "Where unknown risk is hiding" report at /reporting/unknown: one list,
+// organisation-wide, of everything CIRKS cannot yet measure (threats not
+// assessed, systems with no threats or no information assets, unrated assets
+// and controls, risks past review or awaiting validation...), each group with
+// who can put it right and links to where it is done. Read-only; printable.
+// Access: any signed-in user reaches the route; the page itself needs
+//   reports.read and shows CapabilityGate (which explains what is missing)
+//   without it. The API checks reports.read again.
+// API: GET /reports/unknown (getUnknownRisk), built by computeUnknown() in
+//   riskapp/src/routes/reports/analyst.js. It returns
+//   { generated_at, thresholds: { action }, groups: [{ key, label, count, who,
+//   rows }], high_unjudged }. Each group's rows are capped at 25 by the API;
+//   `count` is the full number.
+// Built from: Shell, BackButton, HelpDot, CapabilityGate. Styles borrowed from
+//   three report pages (BoardSummary, CisoReport, DepartmentReport).
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getUnknownRisk } from '../api';
@@ -17,9 +35,15 @@ import own from './DepartmentReportPage.module.css';
 // docs/reporting-ciso.md): organisation-wide, everything CIRKS cannot yet
 // measure, each with who can put it right and a link to where it is done.
 
+// plural(3, 'risk') → "3 risks"; plural(1, 'risk') → "1 risk".
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 
-// Where each kind of row is put right.
+// Where each kind of row is put right. Keyed by the group `key` the API sends;
+// each entry turns a row into [link target, text]. A null target means there
+// is no page to fix it on, so the text is shown without a link.
+// Must have an entry for every group key in computeUnknown() (analyst.js):
+// an unknown key would make LINK[g.key] undefined and the page would crash
+// when that group is opened.
 const LINK = {
   unjudged: (x) => [`/risks/${x.risk_id}`, `${x.system_name} — ${x.threat_name}`],
   unassessed: (x) => [`/systems/${x.system_id}`, `${x.system_name} — ${x.threat_name}`],
@@ -31,12 +55,16 @@ const LINK = {
   review: (x) => [`/risks/${x.risk_id}`, `${x.system_name} — ${x.threat_name}`],
   pending: (x) => [`/risks/${x.risk_id}`, `${x.system_name} — ${x.threat_name}`],
 };
+// Optional extra text after a row, for the groups where one number explains it.
 const DETAIL = {
   unjudged: (x) => `${plural(x.objectives, 'objective')} not judged`,
   no_assets: (x) => (x.risks ? `${plural(x.risks, 'risk')} scored at the lowest impact` : null),
   ratings: (x) => `${plural(x.missing_count, 'mandatory table')} not rated`,
 };
 
+// The page. State: `r` is the whole report (null until loaded), `error` the
+// message if it fails, and `open` the key of the one group whose rows are
+// shown (null = all collapsed; opening another closes the first).
 export function UnknownRiskPage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.read');
@@ -44,6 +72,8 @@ export function UnknownRiskPage() {
   const [error, setError] = useState(null);
   const [open, setOpen] = useState(null);
 
+  // Fetch only when the role may read reports; re-runs if a role switch
+  // changes that. The API's error text is shown when it sends one.
   useEffect(() => {
     if (!allowed) return;
     getUnknownRisk().then(setR).catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
@@ -102,6 +132,7 @@ export function UnknownRiskPage() {
                           </li>
                         );
                       })}
+                      {/* The API sends at most 25 rows a group. */}
                       {g.count > g.rows.length && <li className={styles.note}>and {g.count - g.rows.length} more.</li>}
                     </ul>
                   )}

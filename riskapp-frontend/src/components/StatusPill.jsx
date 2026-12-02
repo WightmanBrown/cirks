@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/StatusPill.jsx — a security action's status as a coloured pill, on
+// pages/ActionsPage.jsx, ActionDetailPage.jsx and SiroCycleSummaryPage.jsx.
+// No API calls, no state.
 import styles from './StatusPill.module.css';
 
+// Colour class per action status. Any other status is drawn uncoloured, with
+// its underscore shown as a space.
 const STATUS_CLASS = {
   planned:     styles.statusPlanned,
   in_progress: styles.statusInProgress,

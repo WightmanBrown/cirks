@@ -38,10 +38,21 @@ import styles from './RelationDiagram.module.css';
 //          label: words written beside the link's last stretch (the value it
 //          carries into the box, e.g. "likelihood 5"); labelAt: 'start' writes it
 //          beside the first stretch, for lines that converge and share the last.
+//          arrow: false draws the line with no arrowhead (a fan-out that is
+//          a relationship, not a flow).
+//   label  one sentence describing the whole picture, for screen readers.
+//
+// CLAUDE.md, RelationDiagram: do not draw another diagram style. Used by the
+// *Diagram components (risk score, system risks, assets, threats, objectives,
+// suppliers, service systems, decisions, vulnerable components, …); each works
+// out its nodes and links and hands them here. No API calls. Tested by
+// RelationDiagram.test.jsx, which also uses routeOf and roundedPath.
 //
 // Fixed geometry, scaled to fit its column (never below MIN_SCALE; under that it
 // scrolls sideways, as the pattern diagrams do on a phone).
 
+// The geometry, in unscaled pixels. BOX_W/BOX_H are exported so callers can
+// size a custom box (render) against a standard one.
 export const BOX_W = 196;
 export const BOX_H = 80;
 const COL_GAP = 64;
@@ -50,6 +61,7 @@ const PAD = 12;
 const RADIUS = 8;
 const MIN_SCALE = 0.55;
 
+// boxOf — where a node's box sits: its left/top corner, size and centre.
 const boxOf = (n) => {
   const w = n.w ?? BOX_W;
   const h = n.h ?? BOX_H;
@@ -77,24 +89,30 @@ export function routeOf(a, b, into = 'left') {
 // shorter of its two stretches, so short jogs stay clean).
 export function roundedPath(points, r = RADIUS) {
   if (points.length < 2) return '';
-  let d = `M${points[0][0]},${points[0][1]}`;
+  let path = `M${points[0][0]},${points[0][1]}`;
   for (let i = 1; i < points.length - 1; i += 1) {
     const [px, py] = points[i - 1];
     const [x, y] = points[i];
     const [nx, ny] = points[i + 1];
     const inLen = Math.hypot(x - px, y - py);
     const outLen = Math.hypot(nx - x, ny - y);
-    const k = Math.min(r, inLen / 2, outLen / 2);
-    const ax = x - ((x - px) / (inLen || 1)) * k;
-    const ay = y - ((y - py) / (inLen || 1)) * k;
-    const bx = x + ((nx - x) / (outLen || 1)) * k;
-    const by = y + ((ny - y) / (outLen || 1)) * k;
-    d += ` L${ax},${ay} Q${x},${y} ${bx},${by}`;
+    const cut = Math.min(r, inLen / 2, outLen / 2);  // how far back from the corner the curve starts
+    // (ax, ay): `cut` back along the incoming stretch; (bx, by): `cut` along the
+    // outgoing one. A quadratic curve between them, pulled by the corner, rounds it.
+    const ax = x - ((x - px) / (inLen || 1)) * cut;
+    const ay = y - ((y - py) / (inLen || 1)) * cut;
+    const bx = x + ((nx - x) / (outLen || 1)) * cut;
+    const by = y + ((ny - y) / (outLen || 1)) * cut;
+    path += ` L${ax},${ay} Q${x},${y} ${bx},${by}`;
   }
   const last = points[points.length - 1];
-  return `${d} L${last[0]},${last[1]}`;
+  return `${path} L${last[0]},${last[1]}`;
 }
 
+// useFitScale — shrinks the picture to fit the width of its container (never
+// enlarges it, never below MIN_SCALE), and follows the container as it resizes.
+// Returns [ref for the container, scale]. Without ResizeObserver (old browsers,
+// some test set-ups) it stays at full size.
 function useFitScale(width) {
   const ref = useRef(null);
   const [scale, setScale] = useState(1);
@@ -122,6 +140,8 @@ function labelAt(points, at) {
   return { left: (x1 + x2) / 2, top: y2 - 22, transform: 'translateX(-50%)' };
 }
 
+// Box — one node: a button when it has onClick (so it is reachable by keyboard),
+// otherwise a plain box. Its accessible name is its words joined up.
 function Box({ node, box }) {
   const cls = [styles.box, node.tone ? styles[`tone_${node.tone}`] : '', node.kind ? styles[`kind_${node.kind}`] : '',
     node.render ? styles.custom : '', node.framed ? styles.framed : '', node.selected ? styles.selected : '',
@@ -153,6 +173,10 @@ function Box({ node, box }) {
   );
 }
 
+// RelationDiagram — lays out the boxes, draws the lines in one SVG under them,
+// and writes the link labels on top. The whole stage is drawn at full size and
+// scaled with a CSS transform; the outer figure is sized to the scaled result
+// so the page flows round it correctly.
 export function RelationDiagram({ nodes, links = [], label }) {
   const boxes = Object.fromEntries(nodes.map((n) => [n.id, boxOf(n)]));
   const width = Math.max(...nodes.map((n) => boxes[n.id].x + boxes[n.id].w)) + PAD;
@@ -160,7 +184,7 @@ export function RelationDiagram({ nodes, links = [], label }) {
   const [ref, scale] = useFitScale(width);
   // Lit lines are drawn last, so they lie over the trunks they share; each
   // colour has its own arrowhead.
-  const drawn = links.filter((l) => boxes[l.from] && boxes[l.to]);
+  const drawn = links.filter((l) => boxes[l.from] && boxes[l.to]);  // a link to a box not drawn is skipped
   drawn.sort((a, b) => Number(!!a.lit) - Number(!!b.lit));
   const litColours = [...new Set(drawn.filter((l) => l.lit).map((l) => l.lit))];
   const headOf = (l) => (l.lit ? `url(#rd-head-${litColours.indexOf(l.lit)})` : 'url(#rd-head)');
@@ -170,12 +194,13 @@ export function RelationDiagram({ nodes, links = [], label }) {
         <div className={styles.stage} style={{ width, height, transform: `scale(${scale})` }}>
           <svg className={styles.lines} width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
             <defs>
+              {/* Arrowheads. The ids are page-wide, so with two diagrams on one page the second's lit arrowheads take the first's colours. */}
               <marker id="rd-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M0,0 L10,5 L0,10 z" className={styles.head} />
               </marker>
-              {litColours.map((c, k) => (
-                <marker key={c} id={`rd-head-${k}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0,0 L10,5 L0,10 z" style={{ fill: c }} />
+              {litColours.map((colour, i) => (
+                <marker key={colour} id={`rd-head-${i}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0,0 L10,5 L0,10 z" style={{ fill: colour }} />
                 </marker>
               ))}
             </defs>

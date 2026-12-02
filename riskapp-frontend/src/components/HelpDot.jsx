@@ -18,6 +18,13 @@
  *
  * Positioning is anchored to this element — `placement` (top|bottom|left|right) picks
  * the side; there are no free coordinates, so help can't drift onto the wrong thing.
+ *
+ * Used on every page title, panel title and column header (CLAUDE.md "Help
+ * points"); Th, SortableTh and InfoTip wrap it. Text comes from
+ * context/HelpContext (an admin's saved text, loaded from the help API) and,
+ * when nothing is saved, from the drafts in help/defaults. Saving goes through
+ * HelpContext's saveHelp. help/defaults.test.js fails on a key used here with
+ * no draft, so a new key needs a draft too.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -33,7 +40,11 @@ const MARGIN = 8;  // kept clear of the window edge
 // side when there is no room, then slid along to stay inside the window. Fixed to
 // the window (and rendered into <body>) so a scrolling table or a card with
 // overflow hidden cannot cut it off.
+// anchor and pop are DOMRects (the dot's and the popover's), side the wanted
+// placement, view the window's { width, height }. Returns { left, top } in
+// window pixels. Exported for its test.
 export function placePopover(anchor, pop, side, view) {
+  // Whether the popover fits on each side of the dot.
   const room = {
     top: anchor.top - GAP - MARGIN >= pop.height,
     bottom: view.height - anchor.bottom - GAP - MARGIN >= pop.height,
@@ -41,14 +52,18 @@ export function placePopover(anchor, pop, side, view) {
     right: view.width - anchor.right - GAP - MARGIN >= pop.width,
   };
   const opposite = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
-  const s = room[side] || !room[opposite[side]] ? side : opposite[side];
+  // Keep the wanted side if it fits, or if the opposite side does not fit
+  // either (flipping would not help); otherwise flip.
+  const finalSide = room[side] || !room[opposite[side]] ? side : opposite[side];
+  // Positions that centre the popover on the dot, across and down.
   const cx = anchor.left + anchor.width / 2 - pop.width / 2;
   const cy = anchor.top + anchor.height / 2 - pop.height / 2;
   let left, top;
-  if (s === 'top')    { left = cx; top = anchor.top - GAP - pop.height; }
-  if (s === 'bottom') { left = cx; top = anchor.bottom + GAP; }
-  if (s === 'left')   { left = anchor.left - GAP - pop.width; top = cy; }
-  if (s === 'right')  { left = anchor.right + GAP; top = cy; }
+  if (finalSide === 'top')    { left = cx; top = anchor.top - GAP - pop.height; }
+  if (finalSide === 'bottom') { left = cx; top = anchor.bottom + GAP; }
+  if (finalSide === 'left')   { left = anchor.left - GAP - pop.width; top = cy; }
+  if (finalSide === 'right')  { left = anchor.right + GAP; top = cy; }
+  // Slide it back inside the window, MARGIN from each edge.
   const clamp = (v, max) => Math.max(MARGIN, Math.min(v, max - MARGIN));
   return {
     left: clamp(left, view.width - pop.width),
@@ -56,18 +71,30 @@ export function placePopover(anchor, pop, side, view) {
   };
 }
 
+// Props:
+//   k          — the help key; must be written literally where HelpDot is used
+//                (help/defaults.test.js reads the source text to find keys)
+//   placement  — preferred side, 'top' by default; a saved entry's side wins
+//   label      — accessible name for the dot (default "About <title>")
+//   fallback   — { title, body } to show when nothing is saved, used by
+//                InfoTip for glossary text; overrides the shipped draft
+//   className  — extra class on the wrapper
 export function HelpDot({ k, placement: placementProp = 'top', label, fallback: fallbackProp = null, className = '' }) {
+  // help(k) → the saved entry or null; drafts says whether the shipped drafts
+  // are shown; ensureKey registers a key for the admin's coverage list.
   const { help, editMode, canEditHelp, saveHelp, ensureKey, drafts } = useHelp();
   // The draft text shipped in help/defaults stands in until an admin writes their own.
   const fallback = fallbackProp || (drafts && k ? HELP_DEFAULTS[k] : null) || null;
   const dbEntry = help(k);
-  const [open, setOpen]       = useState(false);
-  const [editing, setEditing] = useState(false);
-  const wrapRef = useRef(null);
-  const popRef  = useRef(null);
+  const [open, setOpen]       = useState(false);   // popover showing
+  const [editing, setEditing] = useState(false);   // popover shows the editor rather than the text
+  const wrapRef = useRef(null);   // the dot's wrapper, for "was the click outside?"
+  const popRef  = useRef(null);   // the popover (in <body>), likewise and for measuring
+  // The side to place on, written during render and read by the layout effect,
+  // so a change of side does not need to re-run the effect.
   const placementRef = useRef('top');
-  const [pos, setPos] = useState(null);
-  const popId   = useId();
+  const [pos, setPos] = useState(null);   // { left, top } once measured; null = not placed yet
+  const popId   = useId();   // links the button to the popover for screen readers
 
   // In edit mode, register the key so the coverage view can list it even unwritten.
   useEffect(() => {
@@ -89,6 +116,10 @@ export function HelpDot({ k, placement: placementProp = 'top', label, fallback: 
 
   // Measure and place the popover once it is in the page, and keep it with the
   // dot while the page scrolls or resizes.
+  // useLayoutEffect, not useEffect, so it is placed before the browser paints
+  // and never flashes in the wrong spot. Re-runs when the editor opens, which
+  // changes the popover's size. Scroll is listened for in the capture phase
+  // (`true`) so scrolling inside any table or modal moves it too.
   useLayoutEffect(() => {
     if (!open) { setPos(null); return; }
     const place = () => {
@@ -137,6 +168,9 @@ export function HelpDot({ k, placement: placementProp = 'top', label, fallback: 
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
     >
+      {/* Hover and focus show the text; while editing they do nothing, so the
+          editor does not close under the admin's pointer. Click opens the
+          editor in edit mode, otherwise toggles the text (for touch screens). */}
       <button
         type="button"
         className={`${styles.dot} ${editable ? styles.dotEdit : ''} ${editable && uncustomised ? styles.dotEmpty : ''}`}
@@ -170,6 +204,7 @@ export function HelpDot({ k, placement: placementProp = 'top', label, fallback: 
               <>
                 {display?.title && <span className={styles.popTitle}>{display.title}</span>}
                 <span className={styles.popBody}>{display?.body}</span>
+                {/* The saved text exists only in the default language, not the reader's. */}
                 {dbEntry?.is_fallback && <span className={styles.fallback}>shown in default language</span>}
               </>
             )}
@@ -180,6 +215,11 @@ export function HelpDot({ k, placement: placementProp = 'top', label, fallback: 
   );
 }
 
+// The admin's editor inside the popover: title, body and side, saved through
+// HelpContext's saveHelp. "Clear" saves an empty body, which removes the
+// admin's text so the shipped draft shows again. Save needs a body.
+// Props: k, entry (saved text or null), fallback (draft), placement,
+// onSave(key, { title, body, placement }), onClose().
 function HelpEditor({ k, entry, fallback, placement, onSave, onClose }) {
   // Pre-fill from the saved DB text, else the code-level fallback (e.g. a glossary
   // definition) so an admin adopts-and-tweaks rather than retyping from scratch.
@@ -202,6 +242,8 @@ function HelpEditor({ k, entry, fallback, placement, onSave, onClose }) {
   };
 
   return (
+    // Stop a mousedown in the editor reaching the "click outside closes it"
+    // listener on the document.
     <span className={styles.editor} onMouseDown={(e) => e.stopPropagation()}>
       <span className={styles.editorKey}>{k}</span>
       <input

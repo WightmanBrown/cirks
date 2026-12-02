@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The wording of the component-record finding's reasons.
+// Run this file alone: npx vitest run src/utils/componentRecord.test.js
 import { componentRecordReasons } from './componentRecord';
 
 describe('componentRecordReasons', () => {

@@ -1,5 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SystemCreateWizard.jsx
+ *
+ * The guided way to create a system (owner, 2026-10-09), in five steps:
+ *   1. What it is — name, description, owning department (only asked of roles
+ *      that work across departments), owner, shared?, and "does it protect
+ *      other systems?" (a security system).
+ *   2. What it is built like — start from a standard build (a saved set of
+ *      the usual components, made on /architecture-patterns), or build a
+ *      one-off by hand.
+ *   3. Its answers — which system pattern (S1–S8) it follows and that
+ *      pattern's questions (operating system, hosting, sign-in…), each
+ *      answered by a component able to play that role (v178).
+ *   4. Anything special — extra components, and the state of everything being
+ *      recorded (required; there is deliberately no default).
+ *   5. Review — what the record will hold and which security solutions it
+ *      will imply, before anything is created; optionally save a hand-built
+ *      system as a new standard build.
+ * Nothing is written until "Create system" on the last step.
+ *
+ * URL: /systems/new (from the Systems list).
+ *
+ * Who: the route is open to any signed-in user; the page needs systems.write
+ * (admin, ciso, risk_analyst, security_consultant, and IAM for their own
+ * department) and shows CapabilityGate otherwise. Saving a standard build and
+ * the "make a standard build first" link need architecture.write (admin, ciso,
+ * risk_analyst, security_architect).
+ *
+ * API: getArchitecture (GET /architecture — roles, rules, builds),
+ *      getSystemPatterns (GET /architecture/system-patterns),
+ *      getDepartments, getUsers, searchComponents (GET /components?q=),
+ *      createSystem (POST /systems),
+ *      applySystemBuild (POST /systems/:id/builds/:buildId/apply),
+ *      linkSystemComponent (POST /systems/:id/components),
+ *      setSystemComponentStatus (PATCH /systems/:id/components/:cid),
+ *      createArchitectureItem (POST /architecture/builds) and
+ *      addArchitectureComponent (POST /architecture/builds/:id/components)
+ *      for "save as a standard build".
+ *
+ * Built from: Shell, BackButton, CapabilityGate, PersonSelect, PatternChip,
+ * HelpDot, ComponentModal (the one form for creating a component) and
+ * TypeBadge.
+ *
+ * The three exported helpers are pure functions, tested in
+ * SystemCreateWizard.test.jsx.
+ */
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
@@ -19,14 +65,8 @@ import { CROSS_DEPT_ROLES } from '../utils/departmentScope';
 import styles from './SystemCreateWizard.module.css';
 import { TypeBadge } from '../components/ComponentPill';
 
-// Creating a system, led through a standard build (owner,
-// 2026-10-09). A pattern records the usual components in one step and keeps
-// systems of the same kind alike; a one-off is still built by hand and can be
-// saved as a pattern at the end. The answers step asks which system pattern it
-// follows and that pattern's questions (v178: answered by components that can
-// play each role). The last step shows what the system's own record will imply
-// before anything is created.
 
+// The step names, in order; `step` (below) is an index into this list.
 const STEPS = ['What it is', 'What it is built like', 'Its answers', 'Anything special', 'Review'];
 // The ⓘ beside each step's label, in the same order as STEPS.
 const STEP_HELP = [
@@ -36,18 +76,21 @@ const STEP_HELP = [
   { helpKey: 'system_wizard.step.special' },
   { helpKey: 'system_wizard.step.review' },
 ];
+// The value of `mode` meaning "built by hand" (otherwise mode holds a build's id).
 const HAND = 'hand';
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // Everything the new system will record: the standard build's components, the
 // answers picked by hand (slot key → component, from the roles list), and
-// anything added specially — each once.
+// anything added specially — each once. Each component comes back with `from`
+// = 'pattern' (from the standard build), 'answer' or 'added'; where it was
+// chosen twice the first source wins, in that order.
 export function chosenComponents({ build, picks, roles, custom }) {
   const out = new Map();
   for (const c of build?.components || []) out.set(c.id, { ...c, from: 'pattern' });
   for (const [key, cid] of Object.entries(picks || {})) {
-    const m = (roles || []).find(r => r.key === key)?.members.find(x => x.id === cid);
-    if (m && !out.has(m.id)) out.set(m.id, { ...m, from: 'answer' });
+    const member = (roles || []).find(r => r.key === key)?.members.find(x => x.id === cid);
+    if (member && !out.has(member.id)) out.set(member.id, { ...member, from: 'answer' });
   }
   for (const c of custom || []) if (!out.has(c.id)) out.set(c.id, { ...c, from: 'added' });
   return [...out.values()];
@@ -55,6 +98,9 @@ export function chosenComponents({ build, picks, roles, custom }) {
 
 // The questions the chosen system pattern asks that a role answers (v178), each
 // with what answers it among the chosen components.
+// `can` says whether a component can play a role: it uses the component's own
+// roles list when it carries one, and otherwise looks the component up among
+// that role's members in the architecture library.
 export function slotsToAnswer(pattern, roles, chosen) {
   const can = (c, key) => (c.roles || (roles || []).find(r => r.key === key)?.members.find(m => m.id === c.id)?.roles || []).includes(key);
   return (pattern?.slots || []).filter(s => s.fill === 'role')
@@ -62,7 +108,10 @@ export function slotsToAnswer(pattern, roles, chosen) {
 }
 
 // The security solutions the record will imply: a rule whose trigger is among
-// the components, or (v178) names the system pattern.
+// the components, or (v178) names the system pattern. Returns one entry per
+// solution name with `by` = the reasons (trigger component names, or "its
+// pattern, S1"), duplicates removed. A preview only: the server works out the
+// real set once the system exists.
 export function impliedSolutions(rules, chosen, systemPattern = null) {
   const ids = new Set(chosen.map(c => c.id));
   const out = new Map();
@@ -74,6 +123,21 @@ export function impliedSolutions(rules, chosen, systemPattern = null) {
   return [...out.entries()].map(([name, by]) => ({ name, by: [...new Set(by)] }));
 }
 
+// The wizard. Its state, grouped by the step that fills it:
+//   loaded   — lib (the architecture library: roles, rules, builds), depts,
+//              users, patterns (the system patterns)
+//   step 1   — name, desc, deptId (only used by cross-department roles),
+//              ownerId + ownerTouched (whether the person changed the
+//              suggested owner), isShared, security (null until answered)
+//   step 2   — mode: a build's id, HAND, or undefined (not chosen yet)
+//   step 3   — sysPattern: a pattern code, '' (not sure yet) or undefined
+//              (not chosen); picks: slot key → component id chosen by hand
+//   step 4   — custom (components added by hand), search + results (the
+//              component search), showNew (the create-component dialog),
+//              status (the state given to everything recorded)
+//   step 5   — savePattern, busy, error, createdId (set once the system
+//              exists, so a retry after a later failure does not create a
+//              second system)
 export function SystemCreateWizard() {
   const navigate = useNavigate();
   const { user, hasCapability } = useAuth();
@@ -88,7 +152,7 @@ export function SystemCreateWizard() {
   const [name, setName]     = useState('');
   const [desc, setDesc]     = useState('');
   const [deptId, setDeptId] = useState('');
-  const [ownerId, setOwner] = useState('');
+  const [ownerId, setOwnerId] = useState('');
   const [ownerTouched, setOwnerTouched] = useState(false);
   const [isShared, setIsShared] = useState(false);
   const [security, setSecurity] = useState(null);     // null = not answered
@@ -109,6 +173,9 @@ export function SystemCreateWizard() {
   const [error, setError]   = useState('');
   const [createdId, setCreatedId] = useState(null);
 
+  // Load everything the steps choose from. The library is reloaded after a new
+  // component is made or a standard build is made in another tab. A failed
+  // load leaves an empty list rather than an error (the step just offers less).
   const loadLib = useCallback(() => getArchitecture().then(setLib).catch(() => setLib({ roles: [], rules: [], builds: [] })), []);
   useEffect(() => {
     loadLib();
@@ -117,10 +184,16 @@ export function SystemCreateWizard() {
     getUsers().then(u => setUsers(u || [])).catch(() => {});
   }, [loadLib]);
 
+  // The department the system will belong to: the one chosen, for a
+  // cross-department role; otherwise the person's own. Its Information Asset
+  // Owner is suggested as the owner, until the person picks someone else.
   const effectiveDeptId = (isCrossDept ? deptId : user?.department_id) || '';
   const deptIao = users.find(u => u.role === 'information_asset_owner' && u.department_id === effectiveDeptId) || null;
-  useEffect(() => { if (!ownerTouched) setOwner(deptIao?.id || ''); }, [deptIao?.id, ownerTouched]);
+  useEffect(() => { if (!ownerTouched) setOwnerId(deptIao?.id || ''); }, [deptIao?.id, ownerTouched]);
 
+  // Derived on every render: the chosen build and pattern objects, every
+  // component the system will record, the pattern's questions with their
+  // answers, the required ones still blank, and the implied solutions.
   const build = lib?.builds.find(b => b.id === mode) || null;
   const pattern = patterns.find(p => p.code === sysPattern) || null;
   const chosen = useMemo(() => chosenComponents({ build, picks, roles: lib?.roles, custom }), [build, picks, lib, custom]);
@@ -128,21 +201,28 @@ export function SystemCreateWizard() {
   const blanks = slots.filter(s => s.required && s.answers.length === 0);
   const implied = useMemo(() => impliedSolutions(lib?.rules, chosen, sysPattern || null), [lib, chosen, sysPattern]);
 
+  // Component search, 300 ms after typing stops, at least 2 characters. Leaves
+  // out policies and documents (component type 'information' — they are not
+  // parts of a system) and anything already chosen; at most 8 shown.
   useEffect(() => {
     if (search.trim().length < 2) { setResults([]); return; }
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try {
         const { components } = await searchComponents(search.trim());
         const have = new Set(chosen.map(c => c.id));
         setResults((components || []).filter(c => c.component_type !== 'information' && !have.has(c.id)).slice(0, 8));
       } catch { setResults([]); }
     }, 300);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-search on the text only
   }, [search]);
 
+  // Checked after the hooks (hooks must always run in the same order).
   if (!hasCapability('systems.write')) return <CapabilityGate capability="systems.write" feature="create a system" />;
 
+  // Whether "Next" is allowed on each step: 1 needs a name, a department (if
+  // asked) and the security question answered; 2 a build or "by hand"; 3 a
+  // pattern or "not sure yet"; 4 a state, when anything is being recorded.
   const stepOk = [
     name.trim() && (!isCrossDept || deptId) && security !== null,
     mode !== undefined,
@@ -151,6 +231,14 @@ export function SystemCreateWizard() {
     true,
   ];
 
+  // Create the system and record its components, in this order:
+  //   1. POST /systems (skipped on a retry once createdId is set)
+  //   2. apply the standard build, with the chosen state
+  //   3. link each component not from the build, and set its state
+  //   4. optionally save a hand-built system as a new standard build
+  // then open the new system's page. These are separate calls, not one
+  // transaction: if a later one fails the system exists half-recorded, and the
+  // error says so with a link to it.
   async function create() {
     setBusy(true); setError('');
     let id = createdId;
@@ -175,8 +263,9 @@ export function SystemCreateWizard() {
       }
       if (savePattern && !build && chosen.length) {
         const made = await createArchitectureItem('builds', { name: `${name.trim()} standard build` });
-        const bid = (made.build || made).id;
-        for (const c of chosen) await addArchitectureComponent('builds', bid, 'components', c.id);
+        // Accepts the new build either wrapped ({ build }) or bare.
+        const buildId = (made.build || made).id;
+        for (const c of chosen) await addArchitectureComponent('builds', buildId, 'components', c.id);
       }
       navigate(`/systems/${id}`);
     } catch (err) {
@@ -216,7 +305,7 @@ export function SystemCreateWizard() {
             )}
             <label className={styles.field}>Owner
               <PersonSelect users={users} value={ownerId} suggestedId={deptIao?.id || null}
-                onChange={v => { setOwnerTouched(true); setOwner(v || ''); }} placeholder="— unassigned —"
+                onChange={v => { setOwnerTouched(true); setOwnerId(v || ''); }} placeholder="— unassigned —"
                 warning={effectiveDeptId && !deptIao ? 'This department has no Information Asset Owner. Assign one in user administration, or pick an owner here.' : null} />
             </label>
             <label className={styles.tick}>

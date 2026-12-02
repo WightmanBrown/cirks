@@ -20,8 +20,10 @@
 //     of what this control reduces a risk to. They outlive the link: inert while
 //     nothing points at them, silently resurrected if the control is ever linked
 //     to that threat again. PR.DS-10 still carries 15 of them today.
-// Open work planned against it is withdrawn by the v119/v121 triggers as the
-// links go, with a note; nothing is deleted from the record.
+// Open work planned against it is withdrawn by the v121 trigger
+// (z_withdraw_items_on_threat_unlink) as the threat links go, with a note;
+// nothing is deleted from the record. (v119 does the same when a control is
+// excluded on a system, which this route does not do: it deletes the rows.)
 //
 // NOT touched: the SoA decision (does this objective apply at all?) and the
 // control's components. Withdrawing our implementation is not the same statement
@@ -32,9 +34,25 @@
 //
 // The preview runs the real thing and rolls back (`withRollback`), so it cannot
 // drift from the act the way a second implementation of the arithmetic would.
+//
+// Guard: controls.write for both routes (default roles: admin, ciso,
+// risk_analyst), in index.js.
+// Reads: controls, soa_entries, control_mappings/standard_controls/standards,
+//   risks, systems, threats, system_controls, control_threats,
+//   risk_control_probability, security_action_items, security_actions.
+// Deletes: control_threats, system_controls, risk_control_probability rows for
+//   the control. Writes audit_log: one summary row for the objective, one per
+//   system it was on, plus the v121 trigger's row per threat link removed.
+// Other triggers that fire on those deletes: trg_control_threats_recompute
+//   (0092) and trg_system_controls_recompute (0094) recompute the affected
+//   risks' probabilities, which is what `risks_moved` then measures.
 
 const { query, withActor, withRollback } = require('../../db/pool');
 
+// SQL expression for the objective's display code: its first mapped standard
+// reference (in standard order), else its own reference_code. Note this is the
+// opposite preference to SOLUTION_SQL in deliveryPatternsController.js, which
+// prefers the objective's own reference_code.
 const REF_SQL = `
   COALESCE((SELECT sc.ref_code FROM control_mappings cm
               JOIN standard_controls sc ON sc.id = cm.standard_control_id
@@ -42,6 +60,8 @@ const REF_SQL = `
              WHERE cm.control_id = c.id ORDER BY st.sort_index, sc.sort_index LIMIT 1),
            c.reference_code)`;
 
+// The objective with its delivery mode, display ref and SoA decision, or null.
+// `db` is anything with a .query() — the shared pool or a transaction client.
 async function loadControl(db, id) {
   const { rows } = await db.query(
     `SELECT c.id, c.title, c.delivery, ${REF_SQL} AS ref,
@@ -60,17 +80,22 @@ async function probabilities(db) {
   return new Map(rows.map(r => [r.id, r]));
 }
 
+// Compares two probabilities() snapshots and lists each risk whose C/I/A
+// probability changed, with "c/i/a" strings before and after and the scores.
+// `detail` maps risk id → { system, threat } names. Sorted with the biggest
+// score rise first.
 function movement(before, after, detail) {
   const moved = [];
-  for (const [id, b] of before) {
-    const a = after.get(id);
-    if (!a || (a.c === b.c && a.i === b.i && a.a === b.a)) continue;
+  for (const [id, wasRisk] of before) {
+    const nowRisk = after.get(id);
+    // .c/.i/.a are the risk's confidentiality/integrity/availability probabilities.
+    if (!nowRisk || (nowRisk.c === wasRisk.c && nowRisk.i === wasRisk.i && nowRisk.a === wasRisk.a)) continue;
     moved.push({
       risk_id: id,
       system: detail.get(id)?.system ?? null,
       threat: detail.get(id)?.threat ?? null,
-      before: `${b.c}/${b.i}/${b.a}`, after: `${a.c}/${a.i}/${a.a}`,
-      before_score: b.score, after_score: a.score,
+      before: `${wasRisk.c}/${wasRisk.i}/${wasRisk.a}`, after: `${nowRisk.c}/${nowRisk.i}/${nowRisk.a}`,
+      before_score: wasRisk.score, after_score: nowRisk.score,
     });
   }
   return moved.sort((x, y) => (y.after_score - y.before_score) - (x.after_score - x.before_score));
@@ -79,14 +104,18 @@ function movement(before, after, detail) {
 /**
  * Do the withdrawal. Used for real inside `withActor`, and for the preview inside
  * `withRollback` — the same code both times, which is the point.
+ *
+ * Returns { control, removed: { systems, threats, judged_residuals, open_items,
+ * items_withdrawn }, risks_moved }.
  */
 async function performWithdrawal(db, control, actorId, reason) {
   const before = await probabilities(db);
-  const { rows: names } = await db.query(
+  // Each active risk's system and threat name, to label the risks that move.
+  const { rows: riskNames } = await db.query(
     `SELECT r.id, s.name AS system, t.name AS threat
        FROM risks r JOIN systems s ON s.id = r.system_id JOIN threats t ON t.id = r.threat_id
       WHERE r.is_active`);
-  const detail = new Map(names.map(r => [r.id, r]));
+  const detail = new Map(riskNames.map(r => [r.id, r]));
 
   // What is there, recorded before it goes — an audit row per system, carrying
   // the status and provenance, so "what did we have on that system" survives.
@@ -101,6 +130,8 @@ async function performWithdrawal(db, control, actorId, reason) {
   const { rows: residuals } = await db.query(
     `SELECT risk_id, probability_c AS c, probability_i AS i, probability_a AS a
        FROM risk_control_probability WHERE control_id = $1`, [control.id]);
+  // Open work planned for this control (not done, in an action still live) —
+  // reported, and what the v121 trigger will withdraw.
   const openItems = await db.query(
     `SELECT count(*)::int AS n FROM security_action_items i
        JOIN security_actions sa ON sa.id = i.action_id
@@ -128,16 +159,16 @@ async function performWithdrawal(db, control, actorId, reason) {
 
   // Per-system rows, each recorded individually so a single system's history
   // reads correctly without unpacking the summary above.
-  for (const d of deployments) {
+  for (const deployment of deployments) {
     await db.query(
       `INSERT INTO audit_log (user_id, entity_type, entity_id, entity_label, action,
                               field_name, old_value, new_value, changes, human_narrative)
        VALUES ($1, 'system_controls', $2, $3, 'delete', 'control', $4, NULL, $5::jsonb, $6)`,
-      [actorId, d.system_id, d.system_name, control.title,
-       JSON.stringify({ control_id: control.id, ref: control.ref, status: d.status,
-                        provenance: d.provenance, exclusion_reason: d.exclusion_reason,
-                        created_at: d.created_at }),
-       `"${label}" withdrawn from "${d.system_name}" (it was ${d.status} there). Reason: ${reason}`]);
+      [actorId, deployment.system_id, deployment.system_name, control.title,
+       JSON.stringify({ control_id: control.id, ref: control.ref, status: deployment.status,
+                        provenance: deployment.provenance, exclusion_reason: deployment.exclusion_reason,
+                        created_at: deployment.created_at }),
+       `"${label}" withdrawn from "${deployment.system_name}" (it was ${deployment.status} there). Reason: ${reason}`]);
   }
 
   // The threat links go FIRST: that is what removes the control from every risk,
@@ -146,6 +177,9 @@ async function performWithdrawal(db, control, actorId, reason) {
   await db.query(`DELETE FROM system_controls WHERE control_id = $1`, [control.id]);
   await db.query(`DELETE FROM risk_control_probability WHERE control_id = $1`, [control.id]);
 
+  // Items the trigger just withdrew. now() is the transaction's start time, so
+  // "within the last minute" catches this transaction's withdrawals — and also
+  // any withdrawn for this control by another request in the minute before.
   const withdrawnNow = await db.query(
     `SELECT count(*)::int AS n FROM security_action_items
       WHERE control_id = $1 AND status = 'withdrawn' AND withdrawn_at > now() - interval '1 minute'`,
@@ -177,6 +211,9 @@ function deliveryRefusal(control) {
 }
 
 // ── GET /controls/:id/withdrawal — what withdrawing it would do ───────────────
+// Responses: 200 the performWithdrawal result plus preview: true (nothing is
+// kept — even the audit rows are rolled back); 404 no such objective; 409 the
+// objective is delivered organisation-wide or for a group.
 async function previewWithdrawal(req, res, next) {
   try {
     const control = await loadControl({ query }, req.params.id);
@@ -191,6 +228,9 @@ async function previewWithdrawal(req, res, next) {
 }
 
 // ── POST /controls/:id/withdraw — do it, with a reason ───────────────────────
+// Body: { reason } — required, at most 2000 characters.
+// Responses: 200 the performWithdrawal result; 400 no reason or too long;
+// 404 no such objective; 409 delivered organisation-wide or for a group.
 async function withdrawControl(req, res, next) {
   try {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';

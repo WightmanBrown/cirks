@@ -16,6 +16,12 @@
 // purpose — an optional application shows as not recorded, a required service
 // or control system as a gap (Billing, the ISMS, the radio system, the kiosks).
 // Security systems have no pattern here: they are asked every group, as before.
+//
+// Data plus one lookup function, required by architecture.js. The exported
+// names are also read by the integration tests (systemPatterns, buildOverlap),
+// so do not rename them. A component named in a slot must already be RECORDED
+// on the system when architecture.js runs, or it stops with
+// '<system>: "<component>" is not recorded, so it cannot fill <slot>'.
 
 const SYSTEM_PATTERNS = {
   // S7 — application on cloud infrastructure (IaaS): Azure virtual servers; the
@@ -91,10 +97,16 @@ const PLAYBOOKS_DOCUMENT = {
   description: 'The printed incident response playbooks, kept in the Castle Vaults DR room and the Crow\'s Nest Disaster Management Centre for use when systems are down.',
 };
 
-/** [pattern code, { slot: [component names] }] for a system, or null. */
+// The pattern a system follows, by its exact name, as
+//   { system_pattern: 'S1'…'S7', slots: { slot: [component names] } }
+// with every slot value turned into a list; or null for a system not listed
+// (a security system, or one the story leaves without a pattern). Used by
+// architecture.js to PATCH each system's pattern and fill its slots.
+// (Corrected comment: it used to say it returned an array.)
 function systemPatternFor(name) {
   const e = SYSTEM_PATTERNS[name];
   if (!e) return null;
+  // e is [code, { slot: name or [names] }]; normalise each slot to an array.
   const slots = Object.fromEntries(Object.entries(e[1] || {}).map(([k, v]) => [k, Array.isArray(v) ? v : [v]]));
   return { system_pattern: e[0], slots };
 }

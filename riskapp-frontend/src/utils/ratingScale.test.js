@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The impact, probability and risk-band words.
+// Run this file alone: npx vitest run src/utils/ratingScale.test.js
 import { describe, it, expect } from 'vitest';
 import {
   impactWord, impactLabel, probabilityLabel, riskWord, riskLabel,

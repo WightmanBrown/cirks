@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (C) 2026 Wightman Brown Limited */
+.banner {
+  border: 1px solid var(--red); border-radius: var(--radius-md); padding: 10px 14px; margin: 0 0 16px;
+  background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text-primary); line-height: 1.5;
+}
+.banner a { color: var(--red-light); font-weight: 600; }

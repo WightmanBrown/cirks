@@ -11,6 +11,13 @@
  * Reuses the existing CSS module (RiskHeatmapWidget.module.css) — the grid
  * and cell classes are unchanged. New layout classes (dual, panel, panelTitle)
  * are appended to the same module.
+ *
+ * The grids are RiskGrid, THE probability-impact grid (CLAUDE.md): do not draw
+ * another. Registered in ROLE_WIDGETS (pages/DashboardPage.jsx) for the CISO,
+ * risk analyst, IAM and IAO. No props.
+ * API: getCurrentRisks() (GET /operations/risk-heatmap/current) and
+ * getFutureRisks() (GET /operations/risk-heatmap/future), both scoped by the
+ * server to what this person may see.
  */
 
 import { useState, useEffect } from 'react';
@@ -23,6 +30,8 @@ import { HelpDot } from './HelpDot';
 
 // ── small reusable grid ───────────────────────────────────────────────────────
 
+// The matrix is keyed [probability][impact]; RiskGrid asks for (impact,
+// likelihood), hence the swap. An empty cell counts 0.
 function MiniGrid({ matrix, onClick, ariaLabel }) {
   return <RiskGrid size="small" countAt={(i, p) => matrix[p]?.[i] ?? 0} onClick={onClick} ariaLabel={ariaLabel} />;
 }
@@ -55,6 +64,8 @@ export function RiskHeatmapWidget() {
     return () => { cancelled = true; };
   }, []);
 
+  // Both grids place a risk by its current probability and impact, so the two
+  // are comparable; only which risks are counted differs.
   const currentMatrix = buildCurrentRiskMatrix(currentRisks);
   const futureMatrix  = buildCurrentRiskMatrix(futureRisks);
 

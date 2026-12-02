@@ -18,6 +18,13 @@ import { HelpDot } from './HelpDot';
  * from the glossary so it's adopt-and-tweak, not retype.
  *
  * Ad-hoc `text` (no term) has no stable key, so it renders as a read-only tip.
+ *
+ * Used by RiskSummaryPage and RiskDetailPage. No API calls of its own (HelpDot
+ * reads saved help text through the help context).
+ * Props: term — a key of GLOSSARY (utils/glossary.js); text — a one-off hint;
+ * label — the accessible name, else derived from the term; className.
+ * Because the key is built at run time (`glossary.<term>`), the help-defaults
+ * test cannot see it: glossary entries are not checked for drafts there.
  */
 export function InfoTip({ term, text, label, className = '' }) {
   const entry = term ? GLOSSARY[term] : null;
@@ -28,6 +35,7 @@ export function InfoTip({ term, text, label, className = '' }) {
   // Nothing to show and no editable key → render nothing.
   if (!fallback && !term) return null;
 
+  // The help key, built from the glossary term; no term means a read-only tip.
   const k    = term ? `glossary.${term}` : undefined;
   const aria = label ?? (entry ? `What does "${entry.term}" mean?` : 'More information');
 

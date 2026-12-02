@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The words for how a security solution delivers an objective.
+// Run this file alone: npx vitest run src/utils/deliveryPatterns.test.js
 import { deliverySentence, partWhere, deliveryLabel } from './deliveryPatterns';
 
 describe('delivery pattern wording', () => {

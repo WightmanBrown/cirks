@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ActionDetailPage.jsx — one security action: its status, owner,
+// dates, progress notes, what it is about, linked risks, remediation items,
+// and a plain-language record of it for audit.
+//
+// URL: /actions/:id. App.jsx requires the capability actions.read; the API
+// scopes which actions a user may open. What the user may DO is worked out
+// in the page (and re-checked by the API, which is the real authority):
+//   Accept            — actions.adopt, while the action is proposed
+//   Mark complete     — an action not about a risk; its owner, CISO, risk
+//                       analyst or admin (by role), while planned/in progress
+//   Complete an item  — mayCompleteItem (utils/itemCompletion): CISO, risk
+//                       analyst, admin or the owner of the item's system
+//   Log progress      — the owner, CISO, risk analyst or admin (by role)
+// Anyone else sees the ReadOnlyBadge ("informed" audience).
+//
+// API: getSecurityActionDetail (GET /actions/:id); acceptAction (POST
+// /risks/:riskId/actions/:id/accept) or acceptSubjectAction (POST
+// /actions/:id/accept); completeSubjectAction (POST /actions/:id/complete);
+// completeActionItem (POST /risks/:riskId/action-items/:itemId/complete);
+// updateActionProgress (PATCH /actions/:id/progress — appends a note, to the
+// action or, with an item id, to one item).
+//
+// Built from Shell, BackButton, ReadOnlyBadge, HelpDot, StatusPill and
+// ChipSelector, plus the local ActionNarrative, ItemNoteCell, ItemCompleteCell
+// and Field. The narrative text comes from utils/actionNarrative.
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -19,6 +45,7 @@ import { buildNarrative } from '../utils/actionNarrative';
 import { collapse, expand } from '../utils/singleProbability';
 import styles from './ActionDetailPage.module.css';
 
+// A risk's band (from scoreLevel) → its pill colour class.
 const LEVEL_CLASS = {
   critical: styles.levelCritical,
   high:     styles.levelHigh,
@@ -33,7 +60,11 @@ const SUBJECT_LABEL = {
   control: 'Control objective', component: 'Policy or document', organisation: 'The organisation',
   supplier_relationship: 'Supplier relationship',
 };
+// Where to link the subject; types not listed (organisation, and a supplier
+// relationship, which links to its supplier instead) are shown unlinked.
 const SUBJECT_PATH = { asset: '/assets', system: '/systems', service: '/services', control: '/controls', component: '/components' };
+// Why the action exists, by its origin (the finding that raised it). An origin
+// not listed here (e.g. objective_solution) shows no explanation.
 const ORIGIN_TEXT = {
   rating_incomplete:
     'This information asset is not rated against every mandatory impact table. Until it is, its '
@@ -53,6 +84,7 @@ const ORIGIN_TEXT = {
     + 'action cannot be completed until the record is complete; it closes on the fact, not on a click.',
 };
 
+// An item's change_kind → the words in the Change column.
 const CHANGE_KIND_LABEL = {
   control_add: 'Add control', control_improve: 'Improve control',
   component_add: 'Add component', component_improve: 'Improve component',
@@ -61,9 +93,11 @@ const CHANGE_KIND_LABEL = {
 // The audit narrative — what was decided, by whom, on what grounds, and what
 // happened. Entirely derived from the payload (utils/actionNarrative.js); the
 // material was already captured and merely never shown.
+// Props: action (the GET /actions/:id response). Renders nothing when
+// buildNarrative has nothing to say.
 function ActionNarrative({ action }) {
-  const n = buildNarrative(action);
-  if (!n) return null;
+  const narrative = buildNarrative(action);
+  if (!narrative) return null;
   // An action about something other than a risk has no items: it is about its
   // subject, and "0 of 0 items" would misdescribe it.
   const isSubject = !!action.subject_type && action.subject_type !== 'risk';
@@ -77,32 +111,32 @@ function ActionNarrative({ action }) {
       </p>
 
       <p className={styles.narrPara}>
-        <strong>{n.summary.title}</strong> is <strong>{String(n.summary.status).replace(/_/g, ' ')}</strong>
+        <strong>{narrative.summary.title}</strong> is <strong>{String(narrative.summary.status).replace(/_/g, ' ')}</strong>
         {isSubject ? '.' : <>
-          , with {n.summary.itemsDone} of {n.summary.itemsTotal} item
-          {n.summary.itemsTotal === 1 ? '' : 's'} complete
-          {n.summary.itemsWithdrawn > 0 && <>, and {n.summary.itemsWithdrawn} withdrawn</>}.
+          , with {narrative.summary.itemsDone} of {narrative.summary.itemsTotal} item
+          {narrative.summary.itemsTotal === 1 ? '' : 's'} complete
+          {narrative.summary.itemsWithdrawn > 0 && <>, and {narrative.summary.itemsWithdrawn} withdrawn</>}.
         </>}
-        {n.summary.owner && <> Overall responsibility for completion rests with <strong>{n.summary.owner}</strong>.</>}
-        {n.summary.accepted
-          ? <> It was accepted by <strong>{n.summary.accepted.by}</strong> on {n.summary.accepted.on},
+        {narrative.summary.owner && <> Overall responsibility for completion rests with <strong>{narrative.summary.owner}</strong>.</>}
+        {narrative.summary.accepted
+          ? <> It was accepted by <strong>{narrative.summary.accepted.by}</strong> on {narrative.summary.accepted.on},
               {isSubject ? ' which committed its owner to it.' : ' which froze its items, owners and targets.'}</>
           : isSubject
             ? <> It has not yet been accepted.</>
             : <> It has not yet been accepted, so its items, owners and targets can still change.</>}
-        {n.summary.targetDate && <> The agreed completion date is {n.summary.targetDate}.</>}
+        {narrative.summary.targetDate && <> The agreed completion date is {narrative.summary.targetDate}.</>}
       </p>
 
-      {n.risks.length > 0 && (
+      {narrative.risks.length > 0 && (
         <>
           <h3 className={styles.narrHead}>Why it exists <HelpDot k="action_detail.record_why" placement="bottom" /></h3>
           <ul className={styles.narrList}>
-            {n.risks.map(r => (
-              <li key={r.id}>
-                {r.headline}.{' '}
-                {r.baseline
-                  ? <>Scored <strong>{r.baseline}</strong> when the action was accepted; it stands at <strong>{r.now}</strong> today.</>
-                  : <>It stands at <strong>{r.now}</strong> today; no baseline was recorded at acceptance.</>}
+            {narrative.risks.map(risk => (
+              <li key={risk.id}>
+                {risk.headline}.{' '}
+                {risk.baseline
+                  ? <>Scored <strong>{risk.baseline}</strong> when the action was accepted; it stands at <strong>{risk.now}</strong> today.</>
+                  : <>It stands at <strong>{risk.now}</strong> today; no baseline was recorded at acceptance.</>}
               </li>
             ))}
           </ul>
@@ -111,40 +145,40 @@ function ActionNarrative({ action }) {
 
       {isSubject ? null : <>
       <h3 className={styles.narrHead}>What it changes <HelpDot k="action_detail.record_changes" placement="bottom" /></h3>
-      {n.items.length === 0 ? (
+      {narrative.items.length === 0 ? (
         <p className={styles.narrPara}>No items are recorded against this action.</p>
       ) : (
         <ol className={styles.narrItems}>
-          {n.items.map(i => (
-            <li key={i.id} className={styles.narrItem}>
-              <span className={styles.narrItemHead}>{i.headline}</span>
+          {narrative.items.map(item => (
+            <li key={item.id} className={styles.narrItem}>
+              <span className={styles.narrItemHead}>{item.headline}</span>
               <span className={styles.narrItemLine}>
-                Responsible: <strong>{i.responsible || 'not named — falls to the system owner'}</strong>
-                {i.target && <> · planned residual <strong>{i.target}</strong></>}
+                Responsible: <strong>{item.responsible || 'not named — falls to the system owner'}</strong>
+                {item.target && <> · planned residual <strong>{item.target}</strong></>}
               </span>
-              {i.rationale && (
-                <span className={styles.narrItemLine}>Rationale given: “{i.rationale}”</span>
+              {item.rationale && (
+                <span className={styles.narrItemLine}>Rationale given: “{item.rationale}”</span>
               )}
-              {i.notes.length > 0 && (
+              {item.notes.length > 0 && (
                 <ul className={styles.narrNotes}>
-                  {i.notes.map(n => (
-                    <li key={n.id}>
-                      “{n.text}” — <strong>{n.by}</strong>{n.on ? `, ${n.on}` : ''}
+                  {item.notes.map(note => (
+                    <li key={note.id}>
+                      “{note.text}” — <strong>{note.by}</strong>{note.on ? `, ${note.on}` : ''}
                     </li>
                   ))}
                 </ul>
               )}
-              {i.withdrawn ? (
+              {item.withdrawn ? (
                 <span className={styles.narrItemWithdrawn}>
                   Withdrawn — planned, then judged unnecessary. It remains on the record
                   so the decision is visible; see the note below for the reason.
                 </span>
-              ) : i.done ? (
+              ) : item.done ? (
                 <span className={styles.narrItemDone}>
-                  Completed by <strong>{i.completion.by}</strong>
-                  {i.completion.on ? ` on ${i.completion.on}` : ''}
-                  {i.confirmed && <> · residual confirmed at <strong>{i.confirmed}</strong>
-                    {i.target && i.confirmed !== i.target && <> (the plan assumed {i.target})</>}</>}.
+                  Completed by <strong>{item.completion.by}</strong>
+                  {item.completion.on ? ` on ${item.completion.on}` : ''}
+                  {item.confirmed && <> · residual confirmed at <strong>{item.confirmed}</strong>
+                    {item.target && item.confirmed !== item.target && <> (the plan assumed {item.target})</>}</>}.
                 </span>
               ) : (
                 <span className={styles.narrItemOpen}>Not yet complete.</span>
@@ -155,24 +189,24 @@ function ActionNarrative({ action }) {
       )}
       </>}
 
-      {n.notes.length > 0 && (
+      {narrative.notes.length > 0 && (
         <>
           <h3 className={styles.narrHead}>Progress recorded against the action <HelpDot k="action_detail.record_progress" placement="bottom" /></h3>
           <ul className={styles.narrNotes}>
-            {n.notes.map(x => (
-              <li key={x.id}>
-                “{x.text}” — <strong>{x.by}</strong>{x.on ? `, ${x.on}` : ''}
+            {narrative.notes.map(note => (
+              <li key={note.id}>
+                “{note.text}” — <strong>{note.by}</strong>{note.on ? `, ${note.on}` : ''}
               </li>
             ))}
           </ul>
         </>
       )}
 
-      {n.gaps.length > 0 && (
+      {narrative.gaps.length > 0 && (
         <>
           <h3 className={styles.narrHead}>What this record does not say <HelpDot k="action_detail.record_gaps" placement="bottom" /></h3>
           <ul className={styles.narrGaps}>
-            {n.gaps.map(g => <li key={g}>{g}</li>)}
+            {narrative.gaps.map(gap => <li key={gap}>{gap}</li>)}
           </ul>
         </>
       )}
@@ -184,6 +218,9 @@ function ActionNarrative({ action }) {
 // is "add", never "edit" — the previous note stays on the record. The count is
 // shown so a reader can see dialogue exists without opening it; the text itself
 // is rendered in the narrative below, in time order.
+// Props: actionId, item, onSaved (the page reloads the action).
+// State: open (the note box is showing), text, busy, err (the API's message,
+// shown beside the box).
 function ItemNoteCell({ actionId, item, onSaved }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
@@ -199,8 +236,8 @@ function ItemNoteCell({ actionId, item, onSaved }) {
       await updateActionProgress(actionId, note, item.id);
       setText(''); setOpen(false);
       onSaved();
-    } catch (e) {
-      setErr(e.response?.data?.error || 'Could not save the note.');
+    } catch (err) {
+      setErr(err.response?.data?.error || 'Could not save the note.');
     } finally { setBusy(false); }
   }
 
@@ -240,6 +277,12 @@ function ItemNoteCell({ actionId, item, onSaved }) {
 // editable — that number is what the MIN-over-deployed derivation consumes to
 // drop the risk, so it must be confirmed by whoever does the work rather than
 // assumed from the plan.
+// Props: item, riskId (the risk the completion is recorded on), onDone (the
+// page reloads), threatInherent ({ c, i, a } ceilings for expand()).
+// State: confirming (the likelihood picker is open), resid (the one figure,
+// 1–5), busy, err.
+// Since v154 the API refuses to complete a control item (409), so in practice
+// only the component branch is used; the control branch is kept for old items.
 function ItemCompleteCell({ item, riskId, onDone, threatInherent }) {
   const [confirming, setConfirming] = useState(false);
   // One figure, not three (owner, 2026-09-18) — expanded across C/I/A on submit,
@@ -253,12 +296,14 @@ function ItemCompleteCell({ item, riskId, onDone, threatInherent }) {
     try {
       await completeActionItem(riskId, item.id, body);
       onDone();
-    } catch (e) {
-      setErr(e.response?.data?.error || 'Could not complete this item.');
+    } catch (err) {
+      setErr(err.response?.data?.error || 'Could not complete this item.');
       setBusy(false);
     }
   }
 
+  // After a failed one-click completion (a component item) the button is
+  // replaced by the error; there is no retry until the page reloads.
   if (err && !confirming) {
     return <span className={styles.itemErr}>{err}</span>;
   }
@@ -305,6 +350,7 @@ function ItemCompleteCell({ item, riskId, onDone, threatInherent }) {
   );
 }
 
+// A label / value pair in the summary grid; hidden when the value is empty.
 function Field({ label, children }) {
   if (!children) return null;
   return (
@@ -315,6 +361,15 @@ function Field({ label, children }) {
   );
 }
 
+/**
+ * The action page. No props; the action id comes from the URL.
+ *
+ * State: action (the API response), loading (only for the first load and a
+ * change of id — later reloads keep the page on screen), error (fixed text,
+ * not the API's), busy / actionError (accept or complete in progress, and its
+ * failure), progressEditing / progressDraft / progressBusy (the action-level
+ * note editor).
+ */
 export function ActionDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -332,11 +387,14 @@ export function ActionDetailPage() {
   const [progressDraft,   setProgressDraft]   = useState('');
   const [progressBusy,    setProgressBusy]     = useState(false);
 
+  // Fetch the action. load(false) refreshes after a change without the
+  // loading bar, so the page does not collapse and jump to the top. Rebuilt
+  // when the id in the URL changes, which re-runs the effect below.
   const load = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
     try {
-      const d = await getSecurityActionDetail(id);
-      setAction(d);
+      const detail = await getSecurityActionDetail(id);
+      setAction(detail);
       setError('');
     } catch {
       setError('Could not load action details.');
@@ -361,6 +419,7 @@ export function ActionDetailPage() {
 
   const canAccept = status === 'proposed' && hasCapability('actions.adopt')
                     && (isSubject || (riskId && items.length > 0));
+  // Role names here, not a capability, to match the API's own rule.
   const canCompleteSubject = isSubject && ['planned', 'in_progress'].includes(status)
     && (isOwner || ['ciso', 'risk_analyst', 'admin'].includes(user?.role));
 
@@ -381,13 +440,13 @@ export function ActionDetailPage() {
   // control's confirmed residual lands on the right risk when an action spans
   // several. Falls back to the first linked risk for a single-risk action.
   const riskIdForItem = (item) =>
-    action?.risks?.find(r => r.system_id === item.system?.id)?.risk_id ?? riskId;
+    action?.risks?.find(risk => risk.system_id === item.system?.id)?.risk_id ?? riskId;
 
   // Each risk carries its threat's inherent probability — the per-dimension
   // ceiling the single confirmed figure is expanded under.
   const inherentFor = (item) => {
-    const r = action?.risks?.find(x => x.system_id === item.system?.id) ?? action?.risks?.[0];
-    return r ? { c: r.inherent_c, i: r.inherent_i, a: r.inherent_a } : undefined;
+    const risk = action?.risks?.find(candidate => candidate.system_id === item.system?.id) ?? action?.risks?.[0];
+    return risk ? { c: risk.inherent_c, i: risk.inherent_i, a: risk.inherent_a } : undefined;
   };
 
   // "Informed" audience: can read (it affects a risk in their area) but holds no
@@ -397,6 +456,8 @@ export function ActionDetailPage() {
   const informedOnly = !canCompleteAny
     && !hasCapability('actions.complete') && !hasCapability('actions.adopt');
 
+  // Accept the action — on its risk, or directly when it is not about one —
+  // then refresh. A failure shows in the lifecycle bar beside the button.
   async function handleAccept() {
     setBusy(true);
     setActionError('');
@@ -431,11 +492,17 @@ export function ActionDetailPage() {
     && (isOwner || ['ciso', 'risk_analyst', 'admin'].includes(role))
     && !['cancelled', 'completed'].includes(status);
 
+  // Open the action-level note editor, pre-filled with the latest note. The
+  // API appends rather than replaces, so saving the pre-filled text unchanged
+  // records it a second time.
   function openProgressEditor() {
     setProgressDraft(action?.progress_notes ?? '');
     setProgressEditing(true);
   }
 
+  // Save an action-level note. Its error goes into actionError, which is only
+  // drawn inside the lifecycle bar (when Accept or Mark complete is offered),
+  // so in other states a failed save shows nothing.
   async function saveProgress() {
     setProgressBusy(true);
     setActionError('');
@@ -450,6 +517,7 @@ export function ActionDetailPage() {
     }
   }
 
+  // A timestamp as '03 Dec 2026'.
   const fmtDate = d => d
     ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
     : null;
@@ -491,7 +559,9 @@ export function ActionDetailPage() {
               </div>
             </div>
 
-            {/* ── Lifecycle actions (concerned parties only) ── */}
+            {/* ── Lifecycle actions (concerned parties only) ──
+                At most one of: Accept, Mark complete, the "not linked to a risk"
+                notice, or the view-only badge. */}
             {canAccept ? (
               <div className={styles.lifecycleBar}>
                 <button className={styles.btnAdopt} disabled={busy} onClick={handleAccept}>
@@ -655,21 +725,21 @@ export function ActionDetailPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {action.risks.map(r => (
+                    {action.risks.map(risk => (
                       <tr
-                        key={r.risk_id}
+                        key={risk.risk_id}
                         className={styles.riskRow}
-                        onClick={() => navigate(`/risks/${r.risk_id}`)}
+                        onClick={() => navigate(`/risks/${risk.risk_id}`)}
                         role="button"
                         tabIndex={0}
-                        onKeyDown={e => e.key === 'Enter' && navigate(`/risks/${r.risk_id}`)}
+                        onKeyDown={e => e.key === 'Enter' && navigate(`/risks/${risk.risk_id}`)}
                       >
-                        <td className={styles.td}>{r.threat_name}</td>
-                        <td className={styles.td}>{r.system_name}</td>
-                        <td className={styles.td}>{r.department || '—'}</td>
+                        <td className={styles.td}>{risk.threat_name}</td>
+                        <td className={styles.td}>{risk.system_name}</td>
+                        <td className={styles.td}>{risk.department || '—'}</td>
                         <td className={styles.td}>
-                          <span className={`${styles.levelPill} ${LEVEL_CLASS[scoreLevel(r.risk_score)] ?? ''}`}>
-                            {scoreLevel(r.risk_score)}
+                          <span className={`${styles.levelPill} ${LEVEL_CLASS[scoreLevel(risk.risk_score)] ?? ''}`}>
+                            {scoreLevel(risk.risk_score)}
                           </span>
                         </td>
                       </tr>
@@ -699,35 +769,36 @@ export function ActionDetailPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map(it => (
-                      <tr key={it.id} className={styles.tr}>
-                        <td className={`${styles.td} ${styles.tdMono}`}>{it.framework_ref || '—'}</td>
-                        <td className={styles.td}>{it.label}</td>
-                        <td className={styles.td}>{CHANGE_KIND_LABEL[it.change_kind] ?? it.change_kind}</td>
-                        <td className={styles.td}>{it.system?.name ?? '—'}</td>
-                        <td className={styles.td}>{it.owner?.name ?? '—'}</td>
+                    {items.map(item => (
+                      <tr key={item.id} className={styles.tr}>
+                        <td className={`${styles.td} ${styles.tdMono}`}>{item.framework_ref || '—'}</td>
+                        <td className={styles.td}>{item.label}</td>
+                        <td className={styles.td}>{CHANGE_KIND_LABEL[item.change_kind] ?? item.change_kind}</td>
+                        <td className={styles.td}>{item.system?.name ?? '—'}</td>
+                        <td className={styles.td}>{item.owner?.name ?? '—'}</td>
                         <td className={`${styles.td} ${styles.tdMono}`}>
-                          {it.target && it.target.c != null
-                            ? `${it.target.c}/${it.target.i}/${it.target.a}`
+                          {item.target && item.target.c != null
+                            ? `${item.target.c}/${item.target.i}/${item.target.a}`
                             : '—'}
                         </td>
                         <td className={styles.td}>
-                          {it.status === 'completed'
-                            ? <span className={styles.itemDone}>✓ {it.completed_by?.name ?? 'done'}</span>
-                            : it.status}
+                          {item.status === 'completed'
+                            ? <span className={styles.itemDone}>✓ {item.completed_by?.name ?? 'done'}</span>
+                            : item.status}
                         </td>
                         <td className={styles.td}>
                           <span className={styles.itemActions}>
-                            {mayComplete(it) && riskIdForItem(it) && (
+                            {/* Both the person and a risk to record it on are needed. */}
+                            {mayComplete(item) && riskIdForItem(item) && (
                               <ItemCompleteCell
-                                item={it}
-                                riskId={riskIdForItem(it)}
-                                threatInherent={inherentFor(it)}
+                                item={item}
+                                riskId={riskIdForItem(item)}
+                                threatInherent={inherentFor(item)}
                                 onDone={() => load(false)}
                               />
                             )}
                             {canLogProgress && (
-                              <ItemNoteCell actionId={id} item={it} onSaved={() => load(false)} />
+                              <ItemNoteCell actionId={id} item={item} onSaved={() => load(false)} />
                             )}
                           </span>
                         </td>

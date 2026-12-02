@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Plotting risks on the heat map at their dominant dimension, and filtering by
+// square.
+// Run this file alone: npx vitest run src/utils/heatmapUtils.test.js
 import { describe, test, expect } from 'vitest';
 import {
   dominantDimension, currentProb, currentImpact,

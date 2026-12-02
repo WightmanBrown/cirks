@@ -4,7 +4,7 @@
 // Copyright (C) 2026 Wightman Brown Limited
 
 // CIRKS spreadsheet import — the read-side counterpart to the admin exporter
-// (routes/admin/export.js). Loads a directory of CSV/TSV files (one per dataset,
+// (db/export.js, datasets in db/exportDatasets.js). Loads a directory of CSV/TSV files (one per dataset,
 // named <slug>.csv) into a fresh, migrated + seeded database, resolving the
 // exporter's business keys (dept name, email, entity name, standard ref) back to
 // FKs. Idempotent: a row whose business key already exists is skipped.
@@ -32,6 +32,28 @@
 // All rows run inside ONE transaction with a per-row SAVEPOINT, so a bad row is
 // tallied as an error and skipped without poisoning the rest. --dry-run rolls
 // the whole transaction back at the end. Connection resolves like src/db/pool.js.
+//
+// Who runs it: an administrator on the server, after `migrate` and `seed`,
+// usually against a new installation (npm script `import`; on Docker
+// `docker compose run --rm -T tools node riskapp/db/import.js <dir>`, with <dir>
+// inside the container). The Misty Isles training install also uses it.
+// Reads: <dir>/<slug>.csv (or .tsv) for every dataset below; a missing file
+// is skipped. Writes: the tables named in each dataset, plus audit rows the
+// triggers write, all in one transaction.
+// Env: DEMO_PASSWORD (same as --password, the starting password for every
+// person without one), and the database connection. It must run as the
+// database owner (it runs ANALYZE and the whole-register settle).
+//
+// Output: one line per dataset, "imported N, skipped N, errors N", with up to
+// three sample errors ("row 7: department "X" not found"; row numbers count
+// the header as row 1). Exit status 1 if ANY row failed, even though the good
+// rows WERE committed (unless --dry-run): read the per-dataset lines to see
+// what is missing. A failure outside a row (connection, an `after` hook, the
+// settle) rolls back everything and prints "[import] ERROR: ...".
+//
+// Not imported, on purpose: capabilities, role-permissions, standard-controls
+// (reference data from db/seed.js), sod-rules and access-settings, which the
+// exporter writes but nothing here reads back.
 
 require('dotenv').config();
 const fs = require('fs');
@@ -45,6 +67,15 @@ const { parse } = require('./csv');
 const BCRYPT_COST = 12; // matches db/create-admin.js + the app's user-create path
 
 // ── value coercions ─────────────────────────────────────────────────────────────
+// Each takes one cell (a string, or undefined when the column is absent) and
+// returns what goes into the database. They throw with a message that ends up
+// in the per-row error sample.
+//   txt     trimmed text, blank → NULL
+//   req     trimmed text, blank → error `missing required "<field>"`
+//   intOpt  whole number (decimals truncated), blank → NULL, junk → error
+//   boolOpt true/false in several spellings, blank → undefined (DB default)
+//   defOpt  trimmed text, blank → undefined, so insertRow leaves the column
+//           out and the column's DEFAULT applies
 const txt = (v) => { const s = (v ?? '').trim(); return s === '' ? null : s; };
 const req = (v, f) => { const s = (v ?? '').trim(); if (s === '') throw new Error(`missing required "${f}"`); return s; };
 const intOpt = (v) => { const s = (v ?? '').trim(); if (s === '') return null; const n = Number(s); if (!Number.isFinite(n)) throw new Error(`"${v}" is not a number`); return Math.trunc(n); };
@@ -54,38 +85,62 @@ const boolOpt = (v) => { const s = (v ?? '').trim().toLowerCase(); if (s === '')
 const defOpt = (v) => { const s = (v ?? '').trim(); return s === '' ? undefined : s; }; // blank → use DB default
 
 // ── generic insert: omits keys whose value is `undefined` (DB default applies) ──
+// map is { column: value }. Table and column names come from this file only,
+// never from the spreadsheet, so building them into the SQL text is safe; the
+// values are always bound parameters ($1, $2 ...). conflictCols names a unique
+// key: a row that already exists is then left alone (ON CONFLICT DO NOTHING)
+// and counted as skipped. Without conflictCols a duplicate raises an error.
 async function insertRow(ctx, table, map, conflictCols) {
   const cols = Object.keys(map).filter((k) => map[k] !== undefined);
   const vals = cols.map((k) => map[k]);
-  const ph = cols.map((_, i) => `$${i + 1}`);
-  let sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${ph.join(', ')})`;
+  const placeholders = cols.map((_, i) => `$${i + 1}`);
+  let sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
   if (conflictCols) sql += ` ON CONFLICT (${conflictCols.join(', ')}) DO NOTHING`;
   const r = await ctx.q(sql, vals);
   return r.rowCount; // 1 = imported, 0 = skipped (conflict)
 }
 
 // ── cached business-key resolvers (read-through; positive results only) ─────────
+// The spreadsheets name things (a department by name, a person by email, a
+// component by name + type); the tables hold UUIDs. The context object below
+// turns each name into its id, caching every id it finds so a file of 5,000
+// rows does not run 5,000 lookups for the same department. Every query goes
+// through `client`, the one connection holding the import's transaction.
+// Caveat: the cache is not cleared when a row is rolled back to its
+// SAVEPOINT, so an id cached for a row created inside a failed row can outlive
+// that row (see the delivery-patterns dataset).
 function makeContext(client, actorEmail, demoPassword) {
   const cache = new Map();
   let actorId; // resolved lazily
 
   const q = (sql, params) => client.query(sql, params);
 
+  // Run a lookup that must find exactly one row and return its id. key names
+  // the kind of lookup (for the cache); label is how the thing is described
+  // in an error. Not found → error "<label> not found", or null when optional.
+  // More than one → error "<label> is ambiguous" (e.g. two departments with
+  // the same system name). Misses are never cached, so a thing created by a
+  // later dataset is found then.
   async function one(key, sql, params, label, optional) {
-    const ck = key + '\0' + params.join('\0');
-    if (cache.has(ck)) return cache.get(ck);
+    const cacheKey = key + '\0' + params.join('\0');   // \0 cannot occur in a cell
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
     const { rows } = await q(sql, params);
     if (rows.length === 0) {
       if (optional) return null;
       throw new Error(`${label} not found`);
     }
     if (rows.length > 1) throw new Error(`${label} is ambiguous (${rows.length} matches)`);
-    cache.set(ck, rows[0].id);
+    cache.set(cacheKey, rows[0].id);
     return rows[0].id;
   }
 
   return {
     q,
+    // Resolver naming: xxxId(name) throws when the name is blank or unknown;
+    // xxxIdOpt / userId return null for a blank cell (userId also for an
+    // unknown email: "owner/manager emails resolve to a user when present").
+    // Names match exactly (case and spaces count) except where the SQL says
+    // lower(btrim(...)): solutions, suppliers and builds.
     // Shared demo password + department-owner back-fill queue (see the users dataset).
     demoPassword,
     lockedAccounts: 0,          // people loaded without a password (sign-in locked, v164)
@@ -114,6 +169,9 @@ function makeContext(client, actorEmail, demoPassword) {
         [sup, req(r.relationship_type, 'relationship_type'), sys, cmp], `relationship ${r.supplier_name}/${r.relationship_type}`);
     },
     standardControlId: (code, ref) => one('sc', 'SELECT sc.id FROM standard_controls sc JOIN standards s ON s.id = sc.standard_id WHERE s.code = $1 AND sc.ref_code = $2', [req(code, 'standard'), req(ref, 'standard_ref')], `standard control ${code}/${ref}`),
+    // The person the import acts as: --actor <email>, else the oldest admin.
+    // Used for created_by / added_by columns and for audit attribution. Looked
+    // up once. Fails with "no actor available" on a database with no admin.
     async actor() {
       if (actorId !== undefined) return actorId;
       if (actorEmail) {
@@ -136,6 +194,12 @@ function makeContext(client, actorEmail, demoPassword) {
 // ── dataset catalogue (LOAD ORDER) ──────────────────────────────────────────────
 // Each: { slug, columns (for templates), handle(rec, ctx) → 'imported'|'skipped',
 //         after?(ctx) — runs once after all rows }
+// In each handle, r is one spreadsheet row ({ column: text }) and c the
+// context from makeContext. A handle throws to report the row as an error.
+// The order matters: a dataset can only name things loaded by one above it
+// (systems before system-assets, controls before control-threats, ...).
+// `slug` is also the file name, and must stay in step with the exporter's
+// slug in db/exportDatasets.js (altSlugs covers the one that differs).
 const DATASETS = [
   { slug: 'departments', columns: ['name', 'description', 'owner_email'],
     handle: async (r, c) => {
@@ -155,6 +219,8 @@ const DATASETS = [
       return added ? 'imported' : 'skipped';
     } },
 
+  // An export carries no password column, so re-importing an export gives
+  // every person a locked account unless --password / DEMO_PASSWORD is given.
   { slug: 'users', columns: ['email', 'full_name', 'role', 'department_name', 'is_active', 'view_mode', 'password'],
     handle: async (r, c) => {
       const email = req(r.email, 'email');
@@ -195,9 +261,18 @@ const DATASETS = [
 
   { slug: 'user_roles', altSlugs: ['user-roles'],   // exporter names the file `user-roles.csv`
     columns: ['email', 'role'],
-    handle: async (r, c) => (await insertRow(c, 'user_roles',
-      { user_id: await c.userIdReq(r.email ?? r.user_email), role: req(r.role, 'role'), granted_by: await c.actor() },
-      ['user_id', 'role']) ? 'imported' : 'skipped') },
+    // Loading a role is not a grant by the importing administrator, and a row
+    // for that administrator's own account would read as a self-grant, which
+    // the role.grant separation-of-duties rule refuses (v186). So the
+    // administrator is recorded as the granter of everyone else's roles, and
+    // nobody as the granter of their own.
+    handle: async (r, c) => {
+      const userId = await c.userIdReq(r.email ?? r.user_email);
+      const actor = await c.actor();
+      return (await insertRow(c, 'user_roles',
+        { user_id: userId, role: req(r.role, 'role'), granted_by: userId === actor ? null : actor },
+        ['user_id', 'role'])) ? 'imported' : 'skipped';
+    } },
 
   { slug: 'impact-tables', columns: ['name', 'description', 'scope', 'department_name', 'mandatory', 'published'],
     handle: async (r, c) => {
@@ -245,6 +320,10 @@ const DATASETS = [
   // exists is UPDATED with what the organisation said about it (delivery, rating,
   // owner, reference) rather than skipped. `status` is derived (v124) and ignored,
   // as is an `is_baseline` column from an export made before v185.
+  // Note: on an existing objective a BLANK cell is written as NULL (txt
+  // returns null, which the update keeps), so a blank reference_code clears
+  // the seeded one, and an owner_email that matches nobody clears the owner.
+  // The row is counted as "skipped" even though it was updated.
   { slug: 'controls', columns: ['title', 'description', 'control_type', 'reference_code', 'delivery', 'effectiveness', 'effectiveness_notes', 'owner_email'],
     handle: async (r, c) => {
       const title = req(r.title, 'title');
@@ -255,6 +334,7 @@ const DATASETS = [
       };
       const { rows } = await c.q('SELECT id FROM controls WHERE title = $1', [title]);
       if (rows.length) {
+        // UPDATE controls SET a = $2, b = $3 ... WHERE id = $1
         const keys = Object.keys(fields).filter((k) => fields[k] !== undefined);
         await c.q(`UPDATE controls SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`,
           [rows[0].id, ...keys.map((k) => fields[k])]);
@@ -332,6 +412,11 @@ const DATASETS = [
     // columns are an optional override taking precedence when set. The earlier
     // MAX(c_level) form ignored the rated_level path, so any asset rated only by
     // rated_level floored to 1/1/1. (cia-levels load before this hook.)
+    // The SQL: for each asset, per dimension, the highest level across its
+    // ratings, where a rating counts for a dimension when (in order) the
+    // dimension is not dropped (x_dropped), an explicit x_level is set, or the
+    // table has a non-empty statement for that dimension at the rated level.
+    // An asset with ratings but no counting dimension gets 1 (COALESCE).
     after: async (c) => {
       await c.q(`UPDATE information_assets ia SET
         confidentiality = COALESCE(d.c_max, 1),
@@ -449,12 +534,18 @@ const DATASETS = [
   // pattern it implements and the slots it does not need (v176).
   { slug: 'delivery-patterns', columns: ['name', 'kind', 'notes', 'cost_one_off', 'cost_annual', 'cost_basis', 'cost_note',
                                          'effort_hours_month', 'effort_basis', 'effort_note', 'solution_pattern', 'slots_not_needed'],
+    // If a pre-v147 row creates the solution and then fails on control_title,
+    // the savepoint removes the new solution but the cached id from
+    // c.patternId(name) below survives, so later rows naming it fail with a
+    // foreign-key error instead of "not found".
     handle: async (r, c) => {
       const name = req(r.name, 'name');
       let id = await c.patternId(name, { optional: true });
       let made = false;
       if (!id) {
         const actor = await c.actor();
+        // Blank → NULL; anything else Number(...), so "abc" becomes NaN and
+        // the database refuses it (the row is an error).
         const num = (v) => (txt(v) == null ? null : Number(v));
         const cost = txt(r.cost_basis) ? { cost_one_off: num(r.cost_one_off), cost_annual: num(r.cost_annual), cost_basis: txt(r.cost_basis),
           cost_note: txt(r.cost_note), cost_set_by: actor, cost_set_at: new Date() } : {};
@@ -496,6 +587,9 @@ const DATASETS = [
     } },
 
   // ── The security architecture (v148) — one row per trigger / member / part ──
+  // A rule is (solution, governing document); each row adds one trigger to
+  // it. The standard_name is a component of type information (a document).
+  // made is a count: rule inserted (0/1) plus trigger inserted (0/1).
   { slug: 'architecture-rules', columns: ['pattern_name', 'standard_name', 'notes', 'trigger_component_name', 'trigger_component_type', 'trigger_system_pattern'],
     handle: async (r, c) => {
       const patternId = await c.patternId(req(r.pattern_name, 'pattern_name'));
@@ -528,6 +622,9 @@ const DATASETS = [
       const slot = txt(r.slot_key) || STARTER[(txt(r.group_name) || '').toLowerCase()];
       if (!slot || txt(r.role) !== 'member' || !txt(r.component_name)) return 'skipped';
       const id = await c.componentId(r.component_name, r.component_type);
+      // Add the slot to the component's roles array: append, de-duplicate and
+      // sort; only where it is not there already (so rowCount says whether
+      // anything changed).
       const res = await c.q(
         `UPDATE control_components SET roles = (SELECT array_agg(DISTINCT x ORDER BY x) FROM unnest(roles || $2::text) x)
           WHERE id = $1 AND NOT ($2 = ANY (roles))`, [id, slot]);
@@ -567,6 +664,9 @@ const DATASETS = [
     handle: async (r, c) => {
       const drivers = (txt(r.drivers) || '').split(';').map((d) => d.trim()).filter(Boolean);
       await c.actor();
+      // Upsert: insert, or replace the existing entry. RETURNING (xmax = 0)
+      // tells the two apart: Postgres's hidden xmax column is 0 on a freshly
+      // inserted row and non-zero on a row ON CONFLICT updated.
       const res = await c.q(
         `INSERT INTO soa_entries (control_id, applicable, drivers, justification, implementation_status,
                                   implementation_description, owner_user_id, updated_by)
@@ -651,9 +751,14 @@ const DATASETS = [
 ];
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────
+// Flags: --format csv|tsv (anything other than tsv means csv), --actor <email>,
+// --password <pw> (visible in the process list and shell history: prefer
+// DEMO_PASSWORD), --template <dir>, --dry-run, --help. The first bare argument
+// is the directory. An unknown flag is NOT rejected: it is taken as the
+// directory (or ignored if a directory was already given).
 function parseArgs(argv) {
   const out = { format: 'csv' };
-  const pos = [];
+  const positional = [];
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--format') out.format = argv[++i];
@@ -662,12 +767,14 @@ function parseArgs(argv) {
     else if (a === '--template') out.template = argv[++i];
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--help' || a === '-h') out.help = true;
-    else pos.push(a);
+    else positional.push(a);
   }
-  out.dir = pos[0];
+  out.dir = positional[0];
   return out;
 }
 
+// --template: one header-only file per dataset, for someone filling in a
+// spreadsheet by hand. Overwrites files of the same name in dir.
 function writeTemplates(dir, ext, sep) {
   fs.mkdirSync(dir, { recursive: true });
   for (const ds of DATASETS) {
@@ -676,6 +783,8 @@ function writeTemplates(dir, ext, sep) {
   console.log(`[import] wrote ${DATASETS.length} header-only templates to ${dir}/`);
 }
 
+// Load every dataset in catalogue order inside one transaction, then settle
+// the security record, then COMMIT (or ROLLBACK for --dry-run).
 async function run(opts) {
   const ext = opts.format === 'tsv' ? 'tsv' : 'csv';
   const sep = ext === 'tsv' ? '\t' : ',';
@@ -697,7 +806,7 @@ async function run(opts) {
     for (const ds of DATASETS) {
       let file = path.join(opts.dir, `${ds.slug}.${ext}`);
       // Accept an alternate filename (e.g. the exporter's `user-roles.csv` for the
-      // `user_roles` dataset) so a straight Data Export re-imports without renaming.
+      // `user_roles` dataset) so a straight db/export.js export re-imports without renaming.
       if (!fs.existsSync(file) && ds.altSlugs) {
         for (const alt of ds.altSlugs) {
           const p = path.join(opts.dir, `${alt}.${ext}`);
@@ -709,6 +818,9 @@ async function run(opts) {
       let imported = 0, skipped = 0, errors = 0;
       const samples = [];
       for (let n = 0; n < records.length; n++) {
+        // A SAVEPOINT per row: an error inside a transaction normally aborts
+        // the whole transaction; rolling back to the savepoint undoes only
+        // this row and lets the next one run.
         await client.query('SAVEPOINT row');
         try {
           const action = await ds.handle(records[n], ctx);
@@ -720,6 +832,7 @@ async function run(opts) {
           if (samples.length < 3) samples.push(`row ${n + 2}: ${err.message}`);
         }
       }
+      // after hooks run outside any savepoint: one failing aborts the import.
       if (ds.after && imported > 0) await ds.after(ctx);
       totalErrors += errors; totalImported += imported;
       const tail = errors ? `  ⚠ ${samples.join(' | ')}` : '';

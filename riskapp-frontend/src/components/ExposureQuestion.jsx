@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ExposureQuestion.jsx — the question part "Where does the risk
+// sit?", hosted by pages/ExposureQuestionPage.jsx at /reporting/exposure
+// (CLAUDE.md "Question parts"). Also exports Score, the score pill that
+// DecisionsQuestion, ChangesQuestion and CoverageQuestion import from here.
+// No API calls: the page fetches GET /reports/exposure and passes it in.
+// A risk in the one-by-one list unfolds its RiskAnswer in place (CLAUDE.md),
+// opened on its "Why this score?" section.
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { SortableTh } from './SortableTh';
@@ -14,15 +22,23 @@ import own from './ExposureQuestion.module.css';
 // threat, or listed one by one with each unfolding its risk answer. Every
 // column sorts. `by`: 'department' | 'system' | 'threat' | 'risks'.
 
+// The words for a risk's treatment_decision.
 const TREATMENT = { mitigate: 'Mitigate', accept: 'Accept', transfer: 'Transfer', avoid: 'Avoid' };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 // THE score pill on the question pages: the risk band's colours, as elsewhere.
+// A missing score shows as a dash.
 export function Score({ value }) {
   if (value == null) return <span className={styles.sub}>—</span>;
   return <span className={`${own.score} ${own[`band_${scoreLevel(value)}`]}`}>{value}</span>;
 }
 
+// The risks grouped: one row per department, system or threat (kind), with
+// how many risks, how many at or above the action threshold (action), the
+// highest score, and how many have committed work that lowers their score
+// (with_target) and how many that work takes below the threshold. Department
+// rows link via deptLink, system rows to the system's report, threat rows to
+// the threat. A group with no id (no department) is shown unlinked.
 function Groups({ rows: given, kind, action, deptLink }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     name: (g) => g.name, risks: (g) => g.risks, at: (g) => g.at_or_above_action, top: (g) => g.top_score, work: (g) => g.with_target,
@@ -63,6 +79,9 @@ function Groups({ rows: given, kind, action, deptLink }) {
   );
 }
 
+// The risks one by one, at most `limit`. "After work" shows the target score
+// only when it is lower than now (a target equal to now is no change), and the
+// sort uses the same rule. State: the unfolded risk and the sort.
 function Risks({ rows: given, limit }) {
   const [openId, toggle] = useRiskUnfold();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
@@ -107,6 +126,9 @@ function Risks({ rows: given, limit }) {
   );
 }
 
+// Props: data — the GET /reports/exposure answer; by (above); deptLink(id) —
+// where a department name links (by default this page, by system, narrowed to
+// that department); limit — the most rows shown.
 export function ExposureQuestion({ data, by, deptLink = (id) => `?by=system&dept=${id}`, limit = 50 }) {
   if (!data.total) return <p className={styles.note}>No active risk matches.</p>;
   const action = data.thresholds.action;

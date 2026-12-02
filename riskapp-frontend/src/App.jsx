@@ -1,6 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // riskapp-frontend/src/App.jsx
+//
+// The whole application: every page and the address (URL) it lives at.
+//
+// Wrapping order matters:
+//   AuthProvider  (context/AuthContext.jsx) — who is signed in, their active
+//                 role and capability list. Everything below can call useAuth().
+//   HelpProvider  (context/HelpContext.jsx) — the ⓘ help text; it needs useAuth()
+//                 to know when to load, so it must sit inside AuthProvider.
+//   BrowserRouter — reads the address bar; each <Route> picks the page to draw.
+//
+// Routing guards. A route nested inside <Route element={<ProtectedRoute …/>}>
+// is only drawn when ProtectedRoute (components/ProtectedRoute.jsx) lets it:
+//   - not signed in            → sent to /login
+//   - `capability="x"` given and the active role lacks x
+//                              → sent to the role's home (/dashboard), silently,
+//                                with no "not allowed" message
+//   - otherwise                → the page renders.
+// The first group below has no capability, so any signed-in user reaches
+// those pages; many of them then check a capability themselves (CapabilityGate,
+// which DOES explain what is missing) or show a read-only view. None of this
+// is security: the API checks every request again and answers 403 if the role
+// may not do it. These guards only keep people off pages that would fail.
+//
+// Old addresses that moved are kept as <Navigate replace> redirects so
+// bookmarks and links in old minutes still work.
+//
+// Note on order: React Router picks the most specific match, not the first, so
+// /meetings/plan wins over /meetings/:id even though it is listed after it.
 
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider }      from './context/AuthContext';
@@ -68,7 +96,6 @@ import { PublishedMinutesPage }        from './pages/PublishedMinutesPage';
 import { PackPage }                    from './pages/PackPage';
 import { AdminRbacPage }               from './pages/AdminRbacPage';
 import { AccountManagementPage }       from './pages/AccountManagementPage';
-import { DataExportPage }              from './pages/DataExportPage';
 import { AuditLogPage }                from './pages/AuditLogPage';
 import { HelpContentPage }             from './pages/HelpContentPage';
 import { StyleSheetPage }              from './pages/StyleSheetPage';
@@ -92,6 +119,8 @@ import { RecordCurrentPage }       from './pages/RecordCurrentPage';
 import { SystemReportPage }        from './pages/SystemReportPage';
 import { RiskAppetitePage }        from './pages/RiskAppetitePage';
 
+// The root component, mounted once by main.jsx. It keeps no state of its own;
+// the providers hold the shared state and the routes decide what is drawn.
 export default function App() {
   return (
     <AuthProvider>
@@ -99,6 +128,8 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login"        element={<LoginPage />} />
+          {/* Nothing in the app currently navigates here; a refused page sends
+              people to /dashboard instead (see ProtectedRoute above). */}
           <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
           {/* Role selection — authenticated, no role restriction */}
@@ -246,15 +277,18 @@ export default function App() {
           <Route element={<ProtectedRoute capability="admin.manage" />}>
             <Route path="/admin/users"  element={<AccountManagementPage />} />
             <Route path="/admin/rbac"   element={<AdminRbacPage />} />
-            <Route path="/admin/export" element={<DataExportPage />} />
             <Route path="/admin/audit"  element={<AuditLogPage />} />
             <Route path="/admin/api-keys" element={<ApiKeysPage />} />
             <Route path="/admin/help"   element={<HelpContentPage />} />
             <Route path="/admin/colours" element={<StyleSheetPage />} />
           </Route>
 
+          {/* The bare address: someone with several roles chooses one first
+              (/select-role); everyone else goes to their role's home. */}
           <Route path="/" element={<RoleHomeRedirect />} />
 
+          {/* Anything else. A mistyped address or a link to a page that was
+              removed lands here; it is not a sign-in or permission problem. */}
           <Route path="*" element={
             <div style={{ padding: 48, textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
               404 — Route not found

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: How completely an information asset is rated against the mandatory impact
+// tables.
+// Run this file alone: npx vitest run src/utils/ratingCompleteness.test.js
 import { describe, it, expect } from 'vitest';
 import { ratingCompleteness, COMPLETE, PARTIAL, UNRATED, NO_MANDATE } from './ratingCompleteness';
 

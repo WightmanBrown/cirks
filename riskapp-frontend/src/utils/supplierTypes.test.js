@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Supplier type and status words.
+// Run this file alone: npx vitest run src/utils/supplierTypes.test.js
 import { SUPPLIER_TYPES, supplierType, supplierTypeLabel, supplierStatusLabel } from './supplierTypes';
 import { supplierOwnerText } from '../components/SupplierRelationshipsTable';
 

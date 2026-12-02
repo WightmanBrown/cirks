@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ThreatSystemsDiagram.jsx — used by pages/ThreatDetailPage.jsx
+// (Systems affected tab, folded). Draws through RelationDiagram, THE
+// box-and-stick diagram (CLAUDE.md). No API calls: the page passes the
+// threat it fetched.
+//
+// Props: threat (below); active, what the page has chosen: 'all' (the threat
+// box) or 'dept:<department id>' ('dept:none' for systems with no
+// department); isExpert (risk as a number in expert view, its band word in
+// business view); onFilter(that same value); onSystem(system), which opens
+// the system's risk or starts its assessment.
 import { RelationDiagram } from './RelationDiagram';
 import { departmentColour } from '../utils/departmentColour';
 import { RatingChip } from './RatingChip';
@@ -23,6 +34,7 @@ import { SOURCE, CATEGORY, STRIPE } from './SystemThreatsDiagram';
 //           systems with department_id/name, assessed, risk_score, stale)
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// A known key's word, an unknown one capitalised, a missing one "Not stated".
 const word = (map, k) => map[k] || (k ? k[0].toUpperCase() + k.slice(1) : 'Not stated');
 
 // The departments owning the threat's systems, most systems first, each with
@@ -44,15 +56,22 @@ export function departmentsOf(systems) {
     }));
 }
 
+/**
+ * Builds the picture: threat, its systems grouped by department, the
+ * departments. Returns { nodes, links, label } for RelationDiagram, plus
+ * `depts` for the page's list. Exported for the tests.
+ */
 export function threatSystemsNodes(threat, { active = null, isExpert = true, onFilter = () => {}, onSystem = () => {} } = {}) {
   const systems = threat.systems || [];
   const depts = departmentsOf(systems);
   const stripe = STRIPE[threat.source] || 'var(--ppitf-people)';
+  // The threat's own likelihood: the worst of C, I and A (0 when none set).
   const own = Math.max(threat.probability_c ?? 0, threat.probability_i ?? 0, threat.probability_a ?? 0);
   const assessed = systems.filter((s) => s.assessed).length;
   const nodes = [];
   const links = [];
   const kind = `${word(SOURCE, threat.source)} · ${word(CATEGORY, threat.threat_category)}`;
+  // The threat sits level with the middle of the systems column.
   const mid = Math.max(systems.length - 1, 0) / 2;
 
   nodes.push({ id: 'threat', col: 0, row: mid, kind: 'threat', stripe, selected: active === 'all',
@@ -64,10 +83,12 @@ export function threatSystemsNodes(threat, { active = null, isExpert = true, onF
 
   let row = 0;
   for (const d of depts) {
+    // Each department sits level with the middle of its own systems.
     const first = row;
     for (const s of d.systems) {
       nodes.push({ id: `s-${s.id}`, col: 1, row, kind: 'asset', stripe: d.stripe,
         tone: s.assessed ? null : s.stale ? 'bad' : 'warn',
+        // An assessed risk the CISO has not yet validated says so.
         tag: s.assessed ? (s.validation_status === 'validated' ? 'System' : 'Not validated')
           : s.stale ? 'Not assessed · overdue' : 'Not assessed',
         title: s.name,
@@ -99,6 +120,7 @@ export function threatSystemsNodes(threat, { active = null, isExpert = true, onF
   return { nodes, links, label, depts };
 }
 
+// The component: computes the picture and draws it.
 export function ThreatSystemsDiagram({ threat, active, isExpert, onFilter, onSystem }) {
   const { nodes, links, label } = threatSystemsNodes(threat, { active, isExpert, onFilter, onSystem });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

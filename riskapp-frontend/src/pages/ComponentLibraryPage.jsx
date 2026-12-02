@@ -1,5 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ComponentLibraryPage.jsx — the shared list page behind each kind of
+// component library (technology, processes, people groups, facilities,
+// policies & documents).
+//
+// Not routed itself: thin wrapper pages render it with their own props —
+// TechnologyComponentsPage (/technology), ProcessesPage (/processes),
+// PeopleGroupsPage (/people-groups), FacilitiesPage (/facilities) and
+// PoliciesDocumentsPage (/policies-documents, with supportsControls on).
+// App.jsx lets any signed-in user reach those addresses; the API decides who
+// may read components (components.read). Creating and editing need
+// components.write (by default admin, CISO, IAM, risk analyst, security
+// architect); the API checks it again and is the real authority.
+// Address parameter: ?selected=<id>, the row unfolded to its summary card
+// (useSelectedRow). The search box is kept in memory only.
+//
+// API calls (../api):
+//   listComponents(type)  GET /components?type=… — the list for this kind
+//   getComponent(id)      GET /components/:id    — detail for an unfolded row
+// Creating and editing go through ComponentModal, which makes its own calls.
+//
+// Built from: Shell, SortableTh + useTableSort, ComponentSummaryCard,
+// VulnerableChip, NamedRiskCell and RiskChip (below), ComponentModal, HelpDot.
+//
+// STATUS_RANK and SORT_ACCESSORS are exported for ComponentLibraryPage.sort.test.jsx.
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, Link }            from 'react-router-dom';
 import React                            from 'react';
@@ -44,6 +69,7 @@ export const SORT_ACCESSORS = {
   risk:       (c) => c.vulnerable_max_score,
 };
 
+// The list's order until a column header is clicked.
 const BY_NAME = (a, b) => a.name.localeCompare(b.name);
 
 // Small inline risk-band chip — no external dep needed.
@@ -66,6 +92,9 @@ function VulnerableChip({ count, maxScore }) {
   );
 }
 
+// A risk score as a coloured "band score" chip (e.g. "high 16"); "no risks"
+// when there is no score. Used in the summary card, for the worst risk on each
+// system and for each risk the component is named on.
 function RiskChip({ score }) {
   if (score == null) return <span className={styles.noRisk}>no risks</span>;
   const level = scoreLevel(score);
@@ -100,11 +129,20 @@ function NamedRiskCell({ score, count }) {
   );
 }
 
+// The card shown under an unfolded row. Props: component (the list row),
+// detail (GET /components/:id for it, or null until that has loaded), openHref
+// (the component's own page), onEdit (open the edit dialog), canEdit (show
+// Edit). Clicks on its buttons stop propagation so they do not also fold the
+// row up.
 function ComponentSummaryCard({ component, detail, openHref, onEdit, canEdit }) {
   const navigate = useNavigate();
-  const col = getComponentColor(component.component_type);
+  const typeColour = getComponentColor(component.component_type);
 
+  // The detail's systems once loaded (they carry each system's worst risk),
+  // the list row's until then.
   const systems = detail?.systems ?? component.systems ?? [];
+  // The worst risk across those systems. Scores of 0 or none are dropped
+  // before taking the maximum; without the detail, the list row's figure.
   const maxRisk = detail
     ? (systems.length ? Math.max(...systems.map(s => s.max_risk_score ?? 0).filter(Boolean)) || null : null)
     : component.max_risk_score ?? null;
@@ -117,7 +155,7 @@ function ComponentSummaryCard({ component, detail, openHref, onEdit, canEdit }) 
       <div className={styles.summaryLeft}>
         <span
           className={styles.typeDot}
-          style={{ background: col.bg, borderColor: col.border }}
+          style={{ background: typeColour.bg, borderColor: typeColour.border }}
           title={component.component_type}
         />
         <div className={styles.summaryMeta}>
@@ -209,6 +247,14 @@ function ComponentSummaryCard({ component, detail, openHref, onEdit, canEdit }) 
 // belongs to the objectives it supports rather than to any system. `intro` is a
 // short explanation under the heading.
 // `helpKey` is the ⓘ on the page title — each wrapper passes its own literal key.
+// Other props: componentType (the API's type: technology, process, people,
+// facility, …), title (page heading and search placeholder), singular (for
+// "+ New …" and the dialog).
+//
+// State: items (the list), loading, error (shown in place of the table),
+// search (the search box), showAdd / editing (the dialog is open, for a new
+// component or for the one in `editing`), detailCache (component id → detail,
+// fetched the first time a row is unfolded and kept).
 export default function ComponentLibraryPage({ componentType, title, singular, supportsControls = false, intro = null, helpKey = null }) {
   // The capability, not a list of role names: the Security Architect holds
   // components.write and was missing from the list this used to be.
@@ -231,6 +277,9 @@ export default function ComponentLibraryPage({ componentType, title, singular, s
   // docs/component-ownership.md.
   const canEditComponent = () => canCreate;
 
+  // Fetch the list for this kind. The API's error text is shown when it sends
+  // one. Note: a later successful load does not clear an earlier error, so the
+  // table stays hidden until the page is reopened.
   function load() {
     setLoading(true);
     listComponents(componentType)
@@ -239,18 +288,25 @@ export default function ComponentLibraryPage({ componentType, title, singular, s
       .finally(() => setLoading(false));
   }
 
+  // Reload when the kind changes; `load` itself is left out of the list because
+  // it is a new function on every render.
   useEffect(() => { load(); }, [componentType]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Lazy-fetch full detail (systems + risks) when a row is expanded.
+  // Lazy-fetch full detail (systems + risks) when a row is expanded. Skipped
+  // when already cached; `cancelled` drops a reply that arrives after the row
+  // changed. A failed fetch is ignored and the card shows the list row's data.
+  // The cache is not cleared after an edit, so the card can show the detail
+  // as it was before the edit until the page is reloaded.
   useEffect(() => {
     if (!selectedId || detailCache[selectedId]) return;
     let cancelled = false;
     getComponent(selectedId)
-      .then(d => { if (!cancelled) setDetailCache(prev => ({ ...prev, [selectedId]: d })); })
+      .then(detail => { if (!cancelled) setDetailCache(prev => ({ ...prev, [selectedId]: detail })); })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [selectedId, detailCache]);
 
+  // Search matches the name or description, ignoring case.
   const filtered = useMemo(() => {
     if (!search.trim()) return items;
     const q = search.trim().toLowerCase();
@@ -264,6 +320,7 @@ export default function ComponentLibraryPage({ componentType, title, singular, s
     useTableSort(filtered, { accessors: SORT_ACCESSORS, defaultCompare: BY_NAME });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // After a create or edit: close the dialog and reload the list.
   function handleSaved() {
     setShowAdd(false);
     setEditing(null);
@@ -394,6 +451,7 @@ export default function ComponentLibraryPage({ componentType, title, singular, s
                         </tr>
                         {isSelected && (
                           <tr className={styles.summaryRow} ref={summaryRowRef}>
+                            {/* Five columns in both layouts (policies swap three of them). */}
                             <td colSpan={5} className={styles.summaryCell}>
                               <ComponentSummaryCard
                                 component={c}

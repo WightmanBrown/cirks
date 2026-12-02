@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/DepartmentReportPage.jsx — "My department", the IAO's report on one
+// department (titled "Department report" for a reader who may choose one).
+// URL: /reporting/department[?department_id=<id>][#obligations]
+// ?department_id= only picks the starting department (links from the board
+// and analyst reports use it); changing the picker does not update the address.
+// #obligations scrolls to the obligations panel (My Tasks links there).
+// Who: the route is open to any signed-in user (App.jsx); the page shows a
+// CapabilityGate unless the reader has reports.department. The API (GET
+// /reports/department) is the real authority: a reader whose capability is
+// own-department (IAO, IAM) always gets their own department, whatever is
+// asked; an all-departments reader (admin, CISO, SIRO by default) gets the
+// one asked for, else their own. Read-only.
+// API: getDepartmentReport (GET /reports/department[?department_id=]);
+// getDepartments (GET /departments) only to fill the picker. Rows that unfold
+// a risk (RiskAnswerRow) fetch that risk themselves.
+// Built from: Shell, BackButton, HelpDot, CapabilityGate, PanelQuestions (links
+// to the question pages), RiskAnswerRow/RiskOpener/useRiskUnfold, CompletenessRing,
+// SortableTh + useTableSort, HeatMap and TrendLine (BoardCharts), and the panel
+// components below. Every panel takes the whole report as its prop `r`.
 import { Fragment, useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getDepartmentReport, getDepartments } from '../api';
@@ -25,17 +45,27 @@ import own from './DepartmentReportPage.module.css';
 // their own department; admin, CISO and SIRO choose one. Risks on systems other
 // departments own are shown read only, with the owning department's IAO named.
 
+// Dates for display: day() gives "4 Nov 2026"; month() takes a "YYYY-MM"
+// period and gives "November 2026" (read as UTC so it never slips a month);
+// plural(3, 'risk') gives "3 risks". FIRST is how many rows Some shows before
+// "Show all".
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const month = (p) => new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const FIRST = 8;
 
+// ANSWER: a risk's answer key from the API → [words, colour class].
+// WHY: a score change's source key → words, when no action title explains it.
 const ANSWER = { treated: ['Security action planned', rep.good], accepted: ['Formally accepted', rep.warn], nothing: ['No security action planned', rep.bad] };
 const WHY = { direct_edit: 'Assessment changed', action_verified: 'Security action completed', corrective_action: 'Corrective action' };
 
+// One titled section of the report. Props: title, helpKey (the help dot),
+// children, and an optional id the address can jump to.
 function Panel({ title, helpKey, children, id }) {
   // `id`: an address to land on (My Tasks links to #obligations, 2026-11-18).
   useEffect(() => {
+    // The report arrives after the page loads, so the browser's own jump to the
+    // #hash found nothing; scroll once this panel exists. Re-runs only if id changes.
     if (!id || window.location.hash !== `#${id}`) return;
     document.getElementById(id)?.scrollIntoView({ block: 'start' });
   }, [id]);
@@ -47,6 +77,7 @@ function Panel({ title, helpKey, children, id }) {
   );
 }
 
+// A headline figure: "value of of", a label sentence, an optional detail line. No state.
 function Tile({ value, of, label, detail }) {
   return (
     <div className={styles.tile}>
@@ -57,17 +88,22 @@ function Tile({ value, of, label, detail }) {
   );
 }
 
+// A risk score coloured by its band; a dash when there is none.
 function Score({ value }) {
   if (value == null) return <span className={styles.note}>—</span>;
   return <span className={`${rep.score} ${rep[`band_${scoreLevel(value)}`]}`}>{value}</span>;
 }
 
+// The answer to a risk (prop a: treated, accepted or nothing) as a coloured word.
+// An unknown key would throw here (ANSWER[a] is undefined).
 function Answer({ a }) {
   const [word, tone] = ANSWER[a];
   return <span className={`${rep.state} ${tone}`}>{word}</span>;
 }
 
 // A list that shows its first few rows and the rest on request.
+// Props: rows, render (row → <li>), empty (text when there are no rows).
+// Keeps only whether the full list is showing.
 function Some({ rows, render, empty }) {
   const [all, setAll] = useState(false);
   if (!rows.length) return <p className={styles.note}>{empty}</p>;
@@ -86,6 +122,8 @@ function Some({ rows, render, empty }) {
 // CISO or the SIRO reading another department.
 const whose = (r) => (r.can_choose ? 'the department\u2019s' : 'your');
 
+// The four headline tiles. r is the whole report; h its headline figures,
+// w "your"/"the department's", t the action threshold score.
 function Headlines({ r }) {
   const h = r.headline;
   const w = whose(r);
@@ -109,6 +147,9 @@ function Headlines({ r }) {
   );
 }
 
+// Heat maps now and after committed work, the ring of risks at or above the
+// action threshold that are answered, and links to the question pages
+// narrowed to this department.
 function Glance({ r }) {
   const h = r.headline;
   const t = r.thresholds.action;
@@ -139,9 +180,14 @@ function Glance({ r }) {
 // Compliance gaps (owner, 2026-11-16): control objectives the Statement of
 // Applicability says apply, with no active implementation on the department's
 // systems or for the organisation as a whole. Systems with most gaps first.
+// IMPL: an organisation-wide objective's implementation status → words.
+// objLabel: an objective's reference (without the "CIRKS1." prefix) and title.
 const IMPL = { not_implemented: 'not implemented', partial: 'partly implemented', planned: 'planned' };
 const objLabel = (o) => `${o.ref ? `${o.ref.replace(/^CIRKS1\./, '')} ` : ''}${o.title}`;
 
+// The systems with applicable objectives not in place (a sortable table whose
+// rows unfold to the objectives), then the organisation-wide objectives not
+// yet implemented. Keeps the id of the one unfolded system (null = none).
 function ComplianceGaps({ r }) {
   const g = r.compliance_gaps;
   const [open, setOpen] = useState(null);
@@ -208,6 +254,9 @@ function ComplianceGaps({ r }) {
   );
 }
 
+// The department's security obligations checklist: each met or open, with the
+// open items listed (each links to where it is fixed). The id lets My Tasks
+// link straight here.
 function Obligations({ r }) {
   return (
     <Panel title="Your security obligations" helpKey="dept.obligations" id="obligations">
@@ -231,8 +280,12 @@ function Obligations({ r }) {
   );
 }
 
+// The action groups in display order; each key matches an action's group field.
 const GROUP = { needs_you: 'Needs you', in_hand: 'In hand', done: 'Done in the last year' };
 
+// The security actions touching the department, by group. An action owned
+// by another department (a.ours false) is listed because it has work for this
+// department's people; its risks are then shown without links.
 function Actions({ r }) {
   const t = r.thresholds.action;
   if (!r.actions.length) {
@@ -286,6 +339,8 @@ function Actions({ r }) {
   );
 }
 
+// Systems other departments own that this department's services use: their
+// risks, who owns them, and how many are already answered.
 function Shared({ r }) {
   const t = r.thresholds.action;
   const rows = r.shared.systems;
@@ -327,6 +382,9 @@ function Shared({ r }) {
   );
 }
 
+// Risks on systems holding information rated on an impact table marked
+// reputational (top 25). Only the department's own risks unfold (useRiskUnfold
+// keeps which one is open); others belong to another department.
 function Reputation({ r }) {
   const [openId, toggle] = useRiskUnfold();
   const rr = r.reputation;
@@ -369,11 +427,15 @@ function Reputation({ r }) {
   );
 }
 
+// The monthly trend of risks at or above the action threshold, and the score
+// changes in the last year (top 25), each unfolding to its risk.
 function Improvement({ r }) {
   const [openId, toggle] = useRiskUnfold();
   const t = r.thresholds.action;
   const imp = r.improvement;
   const points = imp.trend.map((s) => ({ period: s.period, v: s.summary.at_or_above_action }));
+  // The monthly snapshots may not yet include this month: add today's figure so
+  // the line ends at the present.
   const now = r.generated_at.slice(0, 7);
   if (!points.some((p) => p.period === now)) points.push({ period: now, v: r.headline.at_or_above_action });
   const down = imp.changes.filter((c) => c.direction === 'down');
@@ -422,6 +484,8 @@ function Improvement({ r }) {
   );
 }
 
+// Four lists of things not yet looked at: unassessed threats, systems with no
+// threat, assets on no system, and assets not rated.
 function Gaps({ r }) {
   const g = r.gaps;
   return (
@@ -452,6 +516,9 @@ function Gaps({ r }) {
   );
 }
 
+// The page. No props. Keeps the chosen department ('' = let the API decide),
+// the report r (null while loading), the department list for the picker and an
+// error message.
 export function DepartmentReportPage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.department');
@@ -462,6 +529,9 @@ export function DepartmentReportPage() {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    // Fetch the report whenever the chosen department changes. The API's own
+    // error text is shown (e.g. "Choose a department." for an all-departments
+    // reader with no department of their own).
     if (!allowed) return;
     setError(null);
     getDepartmentReport(chosen || undefined)
@@ -470,6 +540,9 @@ export function DepartmentReportPage() {
   }, [allowed, chosen]);
 
   useEffect(() => {
+    // Load the department list once, and only if this reader may choose. A failure
+    // is ignored (the picker is then empty). getDepartments may return a bare
+    // array or { departments }, hence the fallback.
     if (r?.can_choose && !departments.length) getDepartments().then((d) => setDepartments(d.departments || d)).catch(() => {});
   }, [r, departments.length]);
 
@@ -490,6 +563,8 @@ export function DepartmentReportPage() {
           <div className={own.controls} data-print="hide">
             {r?.can_choose && (
               <label className={styles.field}>Department
+                {/* Before a choice, the picker shows the department the API picked.
+                    Clearing the report first shows "Producing the report…" while the next loads. */}
                 <select value={chosen || r.department.id} onChange={(e) => { setR(null); setChosen(e.target.value); }}>
                   {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>

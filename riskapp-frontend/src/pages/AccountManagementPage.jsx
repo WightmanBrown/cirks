@@ -1,10 +1,31 @@
 'use strict';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/AccountManagementPage.jsx — the admin's list of user accounts:
+// create an account, change a person's name, role, department or active
+// flag, set or reset a password, lift a sign-in hold, and clear two-factor.
+//
+// URL: /admin/users. App.jsx requires the capability admin.manage (admin);
+// every API route below checks the same and is the real authority. Your own
+// row is shown but its role, department and active flag are disabled (the
+// API also refuses a PATCH to yourself — the self-edit pattern in CLAUDE.md).
+//
+// API: getAdminUsers (GET /admin/users), getDepartments (GET /departments),
+// createUser (POST /admin/users), patchAdminUser (PATCH /admin/users/:id —
+// one field at a time; returns needs_reassignment after a department move),
+// resetUserPassword (POST /admin/users/:id/reset-password — also unlocks a
+// new account), liftSignInHold (POST /admin/users/:id/lift-sign-in-hold),
+// resetUserTotp (POST /admin/users/:id/reset-totp). Extra roles are shown
+// here but granted elsewhere.
+//
+// Built from Shell, BackButton, HelpDot and SortableTh; sorted by
+// useTableSort with the sort in the address (?sort=, useUrlSortState); the
+// password rule is utils/passwordPolicy (the API checks it again).
 import { useState, useEffect, useMemo } from 'react';
 import {
   getAdminUsers, createUser, patchAdminUser,
-  resetUserPassword, resetUserTotp, getDepartments,
+  resetUserPassword, resetUserTotp, liftSignInHold, getDepartments,
 } from '../api';
 import { Shell }      from '../components/Shell';
 import { BackButton } from '../components/BackButton';
@@ -16,6 +37,7 @@ import { useUrlSortState } from '../hooks/useUrlState';
 import { passwordProblem } from '../utils/passwordPolicy';
 import styles from './AccountManagementPage.module.css';
 
+// Exported for AccountManagementPage.test.jsx — do not rename.
 // Assignable (human) roles. An explicit ALLOW-list, which is why the machine
 // identities (ai_agent, and soc_integration from v111) need no entry here to be
 // excluded — they simply are not on it. Deny-lists elsewhere had to be edited.
@@ -23,8 +45,10 @@ export const ASSIGNABLE_ROLES = [
   'ciso', 'risk_analyst', 'information_asset_manager', 'information_asset_owner',
   'security_consultant', 'security_architect', 'siro', 'meeting_secretary', 'admin',
 ];
+// 'risk_analyst' → 'risk analyst'.
 const prettyRole = (r) => r.replace(/_/g, ' ');
 
+// Exported for AccountManagementPage.sort.test.jsx — do not rename.
 // Column key → value, for sorting the accounts by a header (useTableSort).
 // Each column sorts by the words it shows.
 export const ACCOUNT_ACCESSORS = {
@@ -36,6 +60,17 @@ export const ACCOUNT_ACCESSORS = {
   credentials: (u) => (!u.password_set ? 'Sign-in locked' : u.totp_enabled ? 'Password and 2FA' : 'Password only'),
 };
 
+/**
+ * The account management page. No props.
+ *
+ * State: users and depts (the two lists, loaded together), loading/error for
+ * that load (an error replaces the whole page body); form, createErr and
+ * createBusy for the New account form; pwOpenFor (the one row whose password
+ * box is open) and pwValue; rowMsg / rowErr — a success or error line per row,
+ * keyed by user id, so a message appears beside the account it is about.
+ * After each change the row is updated in place from the API's reply rather
+ * than reloading the whole list.
+ */
 export function AccountManagementPage() {
   const { user } = useAuth();
   const selfId = user?.id;
@@ -57,31 +92,37 @@ export function AccountManagementPage() {
   const [rowMsg, setRowMsg]       = useState({});      // { [id]: string }
   const [rowErr, setRowErr]       = useState({});      // { [id]: string }
 
+  // Load accounts and departments together; either failing shows one error.
   async function load() {
     setLoading(true); setError(null);
     try {
-      const [u, d] = await Promise.all([getAdminUsers(), getDepartments()]);
-      setUsers(u);
-      setDepts(d);
+      const [userList, deptList] = await Promise.all([getAdminUsers(), getDepartments()]);
+      setUsers(userList);
+      setDepts(deptList);
     } catch (err) {
       setError(err.response?.data?.error || 'Could not load accounts.');
     } finally { setLoading(false); }
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, []); // once, on opening the page
 
   // The department's name read from the list, so a department changed in its
   // row sorts under its new name straight away.
   const rows = useMemo(
-    () => users.map((u) => ({ ...u, department_name: depts.find((d) => d.id === u.department_id)?.name ?? null })),
+    () => users.map((u) => ({ ...u, department_name: depts.find((dept) => dept.id === u.department_id)?.name ?? null })),
     [users, depts],
   );
+  // Sort column and direction live in the address (?sort=name:asc).
   const sortState = useUrlSortState();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(rows, { accessors: ACCOUNT_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // Set (or, with null, clear) one row's message or error line.
   const setMsg = (id, msg) => setRowMsg((m) => ({ ...m, [id]: msg }));
   const setErr = (id, msg) => setRowErr((m) => ({ ...m, [id]: msg }));
 
+  // Create the account, put it at the top of the list (unsorted until the
+  // next sort), and open its password box — a new account cannot sign in
+  // until a password is set. An empty department select is sent as null.
   async function handleCreate(e) {
     e.preventDefault();
     setCreateErr(null);
@@ -99,11 +140,15 @@ export function AccountManagementPage() {
     } finally { setCreateBusy(false); }
   }
 
+  // Save one field of one account and merge the API's reply into its row.
+  // On failure the row's error line shows the API's message; the select or
+  // checkbox snaps back because the row was not changed. (The name box is
+  // uncontrolled, so a failed name save leaves the typed text in it.)
   async function patchField(u, field, value) {
     setErr(u.id, null); setMsg(u.id, null);
     try {
       const { needs_reassignment, ...updated } = await patchAdminUser(u.id, { [field]: value });
-      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, ...updated } : x)));
+      setUsers((prev) => prev.map((other) => (other.id === u.id ? { ...other, ...updated } : other)));
       if (field === 'full_name') setMsg(u.id, 'Name saved.');
       // After a department move, flag records left behind in the old department.
       if (needs_reassignment && needs_reassignment.total > 0) {
@@ -116,13 +161,15 @@ export function AccountManagementPage() {
     }
   }
 
+  // Set or reset a password from the open box. The local policy check runs
+  // first so an obviously short password never reaches the API.
   async function doResetPassword(u) {
     setErr(u.id, null); setMsg(u.id, null);
     const pwProblem = passwordProblem(pwValue);
     if (pwProblem) { setErr(u.id, pwProblem); return; }
     try {
       await resetUserPassword(u.id, pwValue);
-      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, password_set: true } : x)));
+      setUsers((prev) => prev.map((other) => (other.id === u.id ? { ...other, password_set: true } : other)));
       setPwOpenFor(null); setPwValue('');
       setMsg(u.id, u.password_set ? 'Password reset.' : 'Password set: they can sign in.');
     } catch (err) {
@@ -130,6 +177,19 @@ export function AccountManagementPage() {
     }
   }
 
+  // A hold after repeated failed sign-ins ends by itself; this ends it now (H-13).
+  async function doLiftHold(u) {
+    setErr(u.id, null); setMsg(u.id, null);
+    try {
+      await liftSignInHold(u.id);
+      setUsers((prev) => prev.map((other) => (other.id === u.id ? { ...other, sign_in_held_until: null } : other)));
+      setMsg(u.id, 'Hold lifted: they can sign in now.');
+    } catch (err) {
+      setErr(u.id, err.response?.data?.error || 'That did not work.');
+    }
+  }
+
+  // Clear a person's authenticator enrolment, after a browser confirm.
   async function doResetTotp(u) {
     setErr(u.id, null); setMsg(u.id, null);
     // Clearing a second factor is what an attacker with an admin session would
@@ -137,7 +197,7 @@ export function AccountManagementPage() {
     if (!window.confirm(`Clear two-factor sign-in for ${u.full_name}? They will sign in with their password alone until they set it up again on My account.`)) return;
     try {
       await resetUserTotp(u.id);
-      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, totp_enabled: false } : x)));
+      setUsers((prev) => prev.map((other) => (other.id === u.id ? { ...other, totp_enabled: false } : other)));
       setMsg(u.id, 'Two-factor reset.');
     } catch (err) {
       setErr(u.id, err.response?.data?.error || 'Reset failed.');
@@ -168,12 +228,12 @@ export function AccountManagementPage() {
                   value={form.full_name} onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))} />
                 <select className={styles.select} value={form.role}
                   onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}>
-                  {ASSIGNABLE_ROLES.map((r) => <option key={r} value={r}>{prettyRole(r)}</option>)}
+                  {ASSIGNABLE_ROLES.map((role) => <option key={role} value={role}>{prettyRole(role)}</option>)}
                 </select>
                 <select className={styles.select} value={form.department_id}
                   onChange={(e) => setForm((f) => ({ ...f, department_id: e.target.value }))}>
                   <option value="">— no department —</option>
-                  {depts.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  {depts.map((dept) => <option key={dept.id} value={dept.id}>{dept.name}</option>)}
                 </select>
                 <button className={styles.primaryBtn} type="submit" disabled={createBusy}>
                   {createBusy ? 'Creating…' : 'Create account'}
@@ -216,9 +276,9 @@ export function AccountManagementPage() {
                               if (e.key === 'Escape') { e.currentTarget.value = u.full_name; e.currentTarget.blur(); }
                             }}
                             onBlur={(e) => {
-                              const v = e.target.value.trim();
-                              if (!v) { e.target.value = u.full_name; return; }
-                              if (v !== u.full_name) patchField(u, 'full_name', v);
+                              const name = e.target.value.trim();
+                              if (!name) { e.target.value = u.full_name; return; }
+                              if (name !== u.full_name) patchField(u, 'full_name', name);
                             }}
                           />
                           {isSelf && <span className={styles.youBadge}>you</span>}
@@ -228,10 +288,12 @@ export function AccountManagementPage() {
                         </td>
                         <td className={styles.email}>{u.email}</td>
                         <td>
+                          {/* A role not in ASSIGNABLE_ROLES has no option, so the
+                              browser shows the first option instead of the real role. */}
                           <select className={styles.select} value={u.role} disabled={isSelf}
                             title={isSelf ? selfTitle : undefined}
                             onChange={(e) => patchField(u, 'role', e.target.value)}>
-                            {ASSIGNABLE_ROLES.map((r) => <option key={r} value={r}>{prettyRole(r)}</option>)}
+                            {ASSIGNABLE_ROLES.map((role) => <option key={role} value={role}>{prettyRole(role)}</option>)}
                           </select>
                         </td>
                         <td>
@@ -239,7 +301,7 @@ export function AccountManagementPage() {
                             title={isSelf ? selfTitle : undefined}
                             onChange={(e) => patchField(u, 'department_id', e.target.value || null)}>
                             <option value="">— none —</option>
-                            {depts.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                            {depts.map((dept) => <option key={dept.id} value={dept.id}>{dept.name}</option>)}
                           </select>
                         </td>
                         <td>
@@ -272,6 +334,17 @@ export function AccountManagementPage() {
                                 <button className={styles.smallBtn} onClick={() => { setPwOpenFor(u.id); setPwValue(''); setMsg(u.id, null); setErr(u.id, null); }}>
                                   {u.password_set ? 'Reset password' : 'Set password'}
                                 </button>
+                              </>
+                            )}
+                            {/* Checked against the browser clock at render; the badge
+                                stays until the next re-render after the hold ends. */}
+                            {u.sign_in_held_until && new Date(u.sign_in_held_until) > new Date() && (
+                              <>
+                                <span className={styles.lockedBadge}
+                                  title="Too many failed sign-in attempts. The hold ends by itself.">
+                                  sign-in held until {new Date(u.sign_in_held_until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                                <button className={styles.smallBtn} onClick={() => doLiftHold(u)}>Lift hold</button>
                               </>
                             )}
                             <button className={styles.smallBtn} disabled={!u.totp_enabled}

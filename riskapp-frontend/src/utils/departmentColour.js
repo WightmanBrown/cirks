@@ -7,9 +7,13 @@
 // Five colours for many departments, so two may share one; the name is always
 // written beside it, so colour is never the only signal.
 
+// Used by the relation diagrams and the department, supplier, service, asset
+// and component pages.
 export const DEPARTMENT_PALETTE = ['var(--ppitf-people)', 'var(--ppitf-process)', 'var(--ppitf-information)',
   'var(--ppitf-technology)', 'var(--ppitf-facility)'];
 
+// Pick a colour from the department's id, so it is the same on every page and
+// every visit without storing anything: a simple hash of the id, modulo five.
 export function departmentColour(id) {
   if (!id) return 'var(--text-muted)';
   let h = 0;

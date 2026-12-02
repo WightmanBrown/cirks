@@ -1,5 +1,49 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/ThreatDetailPage.jsx
+ *
+ * One threat from the threat catalogue, at /threats/:id. Four tabs:
+ *   Systems affected     the systems the threat has been identified against,
+ *                        assessed or not; identify it on another system,
+ *                        remove a mis-identification, or start assessing it
+ *   Mitigating controls  the control objectives known to counter it (the
+ *                        control_threats catalogue), drawn with the security
+ *                        solutions that deliver them; link or unlink one
+ *   Likelihood hint      the threat's typical likelihood, used to pre-fill a
+ *                        new risk (each risk then sets its own)
+ *   Metadata             category, source, reference, usage
+ * "Edit" swaps the tabs for one form (name, category, likelihood …) with
+ * Save and Archive.
+ *
+ * Who can see it: any signed-in user can open the route; the API requires
+ * threats.read (GET /threats/:id), held by every role except the meeting
+ * secretary, so without it the page shows the API's error.
+ *
+ * Who can edit (front end; the API checks again on every call):
+ *   Edit / Archive, and link/unlink objectives   CAN_WRITE role list below
+ *       (ciso, risk_analyst, security_consultant, admin). The API asks
+ *       threats.write for edit/archive but controls.write for the objective
+ *       links, which by default the security consultant does not hold.
+ *   Identify / remove / assess on a system       risks.write capability
+ *
+ * API calls (api/index.js):
+ *   getThreat               GET    /threats/:id   (the threat, its systems, usage)
+ *   updateThreat            PUT    /threats/:id
+ *   archiveThreat           DELETE /threats/:id   (archive, not a hard delete)
+ *   getThreatControls       GET    /threats/:id/controls
+ *   linkThreatControl       POST   /threats/:id/controls
+ *   unlinkThreatControl     DELETE /threats/:id/controls/:controlId
+ *   getControls({ q })      GET    /controls      (search for objectives to link)
+ *   getSystems              GET    /systems       (systems to identify against)
+ *   identifyThreatOnSystem  POST   /threats/:id/systems
+ *   unidentifyThreatOnSystem DELETE /threats/:id/systems/:systemId
+ *
+ * Built from: Shell, BackButton, EntityKind, HelpDot, ViewModeToggle,
+ * ThreatSystemsDiagram and ThreatControlsDiagram (the two pictures),
+ * FilterChip, RatingScaleRow, RatingChip, ChipSelector, FrameworkRef,
+ * TypePill, MaturityChip, and RiskCreateModal (to assess a system).
+ */
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { getThreat, getThreatControls, linkThreatControl, unlinkThreatControl, updateThreat, archiveThreat, getControls,
@@ -23,6 +67,9 @@ import { FilterChip } from '../components/FilterChip';
 import { ThreatSystemsDiagram, departmentsOf } from '../components/ThreatSystemsDiagram';
 import styles from './ThreatDetailPage.module.css';
 
+// Roles that see Edit, Archive and the objective link/unlink controls.
+// A role list rather than a capability check; see the header for where this
+// differs from what the API allows.
 const CAN_WRITE = new Set(['ciso', 'risk_analyst', 'security_consultant', 'admin']);
 
 const CATEGORIES = [
@@ -36,13 +83,20 @@ const SOURCES = [
   { value: 'natural',  label: 'Natural' },
 ];
 
+// The values are the API's (VALID_CATEGORIES / VALID_SOURCES in
+// routes/threats); only the labels are the page's.
 const CATEGORY_LABEL = Object.fromEntries(CATEGORIES.map(c => [c.value, c.label]));
 
+// A date as "05 Nov 2026", or "—" when there is none.
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+// The page. State: the threat and its edit form, the linked objectives and
+// the search for more, which box is chosen in each picture (ctrlPick,
+// sysPick), the open tab, the identify picker, and which system (if any) the
+// assess dialog is open for.
 export function ThreatDetailPage() {
   const { id }   = useParams();
   const navigate = useNavigate();
@@ -87,12 +141,16 @@ export function ThreatDetailPage() {
   // threat × system pair — the same entry point the system page offers.
   const [assessSystem, setAssessSystem] = useState(null);
 
+  // The systems already identified, and every other system for the
+  // "Identify on a system…" picker, by name.
   const systems = threat?.systems || [];
   const identifiedIds = new Set(systems.map(s => s.id));
   const availableSystems = allSystems
     .filter(s => !identifiedIds.has(s.id))
     .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 
+  // Identify the threat on the chosen system, then reload the threat so the
+  // picture and list include it. API errors show under the picker.
   async function handleIdentify() {
     if (!addSystemId) return;
     setIdentifying(true); setIdentifyError('');
@@ -105,6 +163,8 @@ export function ThreatDetailPage() {
     } finally { setIdentifying(false); }
   }
 
+  // Remove an identification made by mistake (only offered while no risk has
+  // ever existed for the pair; see s.can_unlink below).
   async function handleUnidentify(s) {
     setIdentifyError('');
     try {
@@ -117,6 +177,9 @@ export function ThreatDetailPage() {
     }
   }
 
+  // Fetch the threat and refill the edit form from it. Used on first load and
+  // after every change. Note it sets loading, which replaces the whole page
+  // with "Loading…" until the answer comes back.
   function load() {
     setLoading(true); setError('');
     getThreat(id)
@@ -139,8 +202,11 @@ export function ThreatDetailPage() {
       .finally(() => setLoading(false));
   }
 
+  // Load again when the address names another threat. load is redefined on
+  // every render, so it is left out of the dependencies on purpose.
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Fetch the linked objectives. A failure shows as an empty list.
   function loadControls() {
     getThreatControls(id)
       .then(c => setControls(c || []))
@@ -158,7 +224,10 @@ export function ThreatDetailPage() {
       .catch(() => setAllSystems([]));
   }, [canIdentify]);
 
-  // Debounced search for controls to add to this threat's catalogue.
+  // Debounced search for controls to add to this threat's catalogue: waits
+  // 300 ms after the last keystroke, needs at least 2 characters, and leaves
+  // out objectives already linked. `cancelled` drops the answer to a search
+  // that has since been replaced.
   useEffect(() => {
     if (!canWrite || ctrlSearch.trim().length < 2) { setCtrlResults([]); return; }
     const linkedIds = new Set(controls.map(c => c.id));
@@ -174,6 +243,8 @@ export function ThreatDetailPage() {
     return () => { cancelled = true; clearTimeout(t); };
   }, [ctrlSearch, controls, canWrite]);
 
+  // Link an objective to the threat (catalogue only: it puts nothing on any
+  // system), then clear the search and reload the list.
   async function handleAddControl(controlId) {
     setCtrlErr('');
     try {
@@ -185,6 +256,9 @@ export function ThreatDetailPage() {
     }
   }
 
+  // Unlink an objective. This also stops it counting as mitigating on every
+  // risk for this threat (a risk's controls = system controls ∩ this
+  // catalogue), and there is no confirmation.
   async function handleRemoveControl(controlId) {
     setCtrlErr('');
     try {
@@ -205,31 +279,43 @@ export function ThreatDetailPage() {
       navigate(`/systems/${s.id}`);
     }
   }
+  // Choose a box in the systems picture ('all', or 'dept:<id>'); choosing
+  // the chosen box again folds the list away.
   function pickSystems(key) {
     setSysPick(p => (p === key ? null : key));
   }
 
+  // The same for the controls picture: 'all', 'none' (objectives with no
+  // security solution) or 'obj:<control id>'.
   function pickControls(key) {
     setCtrlPick(p => (p === key ? null : key));
   }
+  // Derived from the pick: the departments in the picture, each department's
+  // stripe colour (for the row borders), and the rows to list.
   const sysDepts = departmentsOf(systems);
   const deptStripe = new Map(sysDepts.map(d => [d.id, d.stripe]));
   const sysDept = sysPick?.startsWith('dept:') ? sysDepts.find(d => `dept:${d.id}` === sysPick) : null;
   // Listed in the picture's order: by department, worst risk first.
   const listedSystems = !sysPick ? [] : sysPick === 'all' ? sysDepts.flatMap(d => d.systems) : (sysDept?.systems || []);
 
+  // The objectives to list for the chosen box, and the stripe colour that
+  // ties the list to the box in the picture.
   const pickedControl = ctrlPick?.startsWith('obj:') ? controls.find(c => `obj:${c.id}` === ctrlPick) : null;
   const listedControls = !ctrlPick ? [] : ctrlPick === 'all' ? controls
     : ctrlPick === 'none' ? controls.filter(c => !(c.solutions || []).length)
     : pickedControl ? [pickedControl] : [];
   const pickStripe = ctrlPick === 'none' ? NO_SOLUTION_STRIPE : pickedControl ? OBJECTIVE_STRIPE : undefined;
 
+  // Change one field of the edit form.
   function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
 
+  // Business view has one likelihood control; it sets all three dimensions.
   function setProbAll(v) {
     setForm(f => ({ ...f, probability_c: v, probability_i: v, probability_a: v }));
   }
 
+  // Save the edit form. An empty baseline likelihood is sent as null
+  // (cleared). Errors show above the buttons; the form stays open.
   async function handleSave(e) {
     e.preventDefault();
     if (!form.name.trim()) { setSaveErr('Name is required.'); return; }
@@ -247,6 +333,9 @@ export function ThreatDetailPage() {
     } finally { setSaving(false); }
   }
 
+  // Archive the threat after a browser confirm, then return to the catalogue.
+  // The button is disabled while any risk uses the threat; the API refuses
+  // it too.
   async function handleArchive() {
     if (!window.confirm(`Archive "${threat?.name}"? It will no longer appear in the catalogue.`)) return;
     setArch(true);
@@ -263,6 +352,8 @@ export function ThreatDetailPage() {
   if (error)   return <Shell><div className={styles.page}><BackButton /><p className={styles.error}>{error}</p></div></Shell>;
   if (!threat) return null;
 
+  // usage = active risks on this threat. prob1d is the single likelihood
+  // business view shows: the highest of C, I and A.
   const usage = threat.usage_count ?? 0;
   const prob1d = Math.max(form?.probability_c ?? 0, form?.probability_i ?? 0, form?.probability_a ?? 0);
 
@@ -322,6 +413,8 @@ export function ThreatDetailPage() {
         )}
 
         {/* ── Likelihood panel ──────────────────────────────────────────── */}
+        {/* While editing, this panel holds the whole edit form, not just the
+            likelihood, and the other tabs are hidden. */}
         {(editing || tab === 'probability') && (
         <section className={styles.panel}>
           <span className={styles.panelTitle}>Likelihood hint <HelpDot k="threat_detail.probability" placement="bottom" /></span>

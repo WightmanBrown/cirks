@@ -10,6 +10,17 @@ import { DateField } from './DateField';
 import styles from '../pages/ComponentLibraryPage.module.css';
 import own from './ComponentModal.module.css';
 
+// components/ComponentModal.jsx — see the comment above ComponentModal below.
+// Opened by pages/ComponentLibraryPage.jsx (create and edit), SystemDetailPage
+// (Components tab), RiskDetailPage (coverage panel), SystemCreateWizard,
+// SecuritySolutionWizard and components/SystemPatternSection.jsx.
+// CLAUDE.md: "Do not add another create-component form"; pass componentType /
+// defaultName instead.
+// API: getArchitecture() → GET /architecture (the list of roles to offer);
+// createComponent → POST /components; updateComponent → PATCH
+// /components/:id; addComponentIp / removeComponentIp for a host's addresses.
+// Role changes on an existing component are made by RoleChangeDialog, not here.
+
 // Loose client-side IP/CIDR check — the backend (inet column) is authoritative.
 function looksLikeInet(v) {
   const s = (v || '').trim();
@@ -35,6 +46,10 @@ function looksLikeInet(v) {
 // unanswered question opens it so). Only someone who may say what a component
 // answers (architecture.write) is asked; anyone else leaves it unstated for an
 // architect, never "none of these" by default.
+//
+// Props: componentType (the type a new one starts as), singular (the word used
+// in the title, e.g. "policy or document"), existing (the component to edit;
+// omit to create), defaultName, defaultRoles, onClose, onSaved(component).
 export function ComponentModal({ componentType = 'technology', singular, existing, defaultName = '', defaultRoles, onClose, onSaved }) {
   const isEdit = !!existing;
   const { hasCapability } = useAuth();
@@ -62,8 +77,9 @@ export function ComponentModal({ componentType = 'technology', singular, existin
   const [scope, setScope]   = useState(undefined);   // 'organisational' | 'per_system' | '' (not sure yet)
   const [roles, setRoles]   = useState(isEdit ? (existing.roles || []) : (canArchitect && defaultRoles?.length ? defaultRoles : undefined));   // [] = none of these
   const [savedRoles, setSavedRoles] = useState(existing?.roles || []);
-  const [roleList, setRoleList] = useState(null);    // null = could not be read: the question is not asked
+  const [roleList, setRoleList] = useState(null);    // null = not loaded yet, or could not be read: the question is not asked
 
+  // The roles a component can answer come from the architecture library.
   useEffect(() => {
     getArchitecture().then(a => setRoleList(a.roles || [])).catch(() => setRoleList(null));
   }, []);
@@ -71,14 +87,21 @@ export function ComponentModal({ componentType = 'technology', singular, existin
   const label = singular || 'component';
   // Documents answer no system pattern slot; and without the list there is nothing to ask.
   const askRoles = type !== 'information' && Array.isArray(roleList) && roleList.length > 0;
+  // A role key's first label, e.g. operating_system → "Operating system".
   const roleLabel = (k) => roleList?.find(r => r.key === k)?.labels[0] || k;
   const toggleRole = (k) => setRoles(r => ((r || []).includes(k) ? r.filter(x => x !== k) : [...(r || []), k]));
+  // Editing: have the ticked roles moved away from the saved ones? (Order does
+  // not matter.) If so the preview dialog opens.
   const rolesChanged = isEdit && [...(roles || [])].sort().join() !== [...savedRoles].sort().join();
+  // Creating: the submit button stays off until the scope question is answered
+  // ("Not sure yet" counts) and, for an architect, the roles question too.
   const answered = isEdit || (scope !== undefined && (!askRoles || !canArchitect || roles !== undefined));
 
   const originalIps = existing?.ip_addresses || [];
   const canBeHost   = type === 'technology';
 
+  // IP addresses are collected in `ips` and sent only on Save. New ones have no
+  // id yet; that is how Save tells new from existing.
   function addIpToList() {
     const v = ipDraft.trim();
     if (!looksLikeInet(v)) { setError('Enter a valid IPv4/IPv6 address or CIDR range.'); return; }
@@ -92,6 +115,9 @@ export function ComponentModal({ componentType = 'technology', singular, existin
     setIps(ips.filter(i => i !== target));
   }
 
+  // Save: create or update the component, then (new only) state its scope with
+  // a second call, then add and remove IP addresses. These are separate
+  // requests, so a failure part-way leaves the earlier ones saved.
   async function handleSubmit(e) {
     e.preventDefault();
     if (!name.trim()) { setError('Name is required'); return; }
@@ -101,6 +127,7 @@ export function ComponentModal({ componentType = 'technology', singular, existin
         ? { is_host: isHost, hostname: isHost ? (hostname.trim() || null) : null }
         : { is_host: false, hostname: null };
 
+      // Document fields only on create; undefined leaves a field out of the body.
       const isNewDoc = !isEdit && type === 'information';
       const docFields = isNewDoc ? {
         document_kind: docKind || undefined, document_version: docVersion.trim() || undefined,
@@ -137,6 +164,7 @@ export function ComponentModal({ componentType = 'technology', singular, existin
   }
 
   return (
+    // A click on the dark overlay closes the panel; a click inside it does not.
     <div className={styles.overlay} onClick={onClose}>
       <div className={styles.modal} onClick={e => e.stopPropagation()}>
         <h2 className={styles.modalTitle}>{isEdit ? `Edit ${label}` : `New ${label}`} <HelpDot k="component_modal.title" placement="bottom" /></h2>
@@ -252,6 +280,7 @@ export function ComponentModal({ componentType = 'technology', singular, existin
             </div>
           )}
 
+          {/* Creating: the two questions (scope, then roles). */}
           {!isEdit && (
             <div className={own.placement}>
               <div className={own.question}>
@@ -297,6 +326,9 @@ export function ComponentModal({ componentType = 'technology', singular, existin
             </div>
           )}
 
+          {/* Editing: the roles only. Changing one opens RoleChangeDialog, which
+              previews the effect on every system and saves it; closing it
+              without saving puts the ticks back. */}
           {isEdit && askRoles && (
             <div className={own.question}>
               <span>What it can answer on a system</span>
@@ -329,5 +361,3 @@ export function ComponentModal({ componentType = 'technology', singular, existin
     </div>
   );
 }
-
-// Inline summary card shown when a row is expanded.

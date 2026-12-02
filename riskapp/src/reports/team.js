@@ -14,14 +14,25 @@
 //   delivered   risk points removed by work completed, per quarter and per
 //               head of the security team
 // Derived on read; nothing is stored.
+//
+// Exports computeTeam(), plus quarters() and median() (pure helpers, exported
+// for tests). Used by GET /reports/team (src/routes/reports/index.js). Reads
+// org_config, risks, systems, threats, departments, security_actions,
+// security_action_risks, exceptions, api_request_log, users, v_user_roles.
+// Writes nothing.
+//
+// "The security team" is anyone holding one of SECURITY_ROLES, as a primary or
+// extra role. "Their work" is successful POST/PUT/PATCH/DELETE requests made
+// while the user was signed in under one of those roles; machine (API key)
+// calls never reach api_request_log (see requestLogger.js) and are not counted.
 
 const { query } = require('../db/pool');
 
 const SECURITY_ROLES = ['ciso', 'risk_analyst', 'security_consultant', 'security_architect'];
-const WORK_DAYS = 90;
-const EXPIRY_DAYS = 30;
-const QUARTERS = 4;
-const WAIT_ROWS = 25;
+const WORK_DAYS = 90;    // the "where the work goes" window
+const EXPIRY_DAYS = 30;  // an exception expiring within this many days is waiting
+const QUARTERS = 4;      // quarters shown in the turnaround table
+const WAIT_ROWS = 25;    // rows returned per waiting group
 
 // The area of CIRKS a request changed, from its path (/api/v1/<area>/…).
 // Sign-in and a person's own settings are not the team's work.
@@ -35,15 +46,20 @@ const AREA = {
 };
 const NOT_WORK = ['auth', 'users'];
 
+// Median of a list of numbers (the mean of the middle two for an even
+// count, unrounded); null for an empty list. Does not change the input.
 const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
+// Rounds to one decimal place, passing null through.
 const round1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
 
-// The last QUARTERS calendar quarters, newest first: { label, from, to }.
+// The last QUARTERS calendar quarters, newest first: { label, from, to,
+// current }. `from` is inclusive and `to` exclusive, both midnight UTC; the
+// quarter containing `now` is first, with current: true.
 function quarters(now = new Date()) {
   const out = [];
   let y = now.getUTCFullYear();
@@ -58,8 +74,11 @@ function quarters(now = new Date()) {
   return out;
 }
 
+// Builds the C6 report. No inputs. Returns { generated_at, thresholds,
+// headline, waiting[], quarters[], work }. Throws on a database error.
 async function computeTeam() {
   const qs = quarters();
+  // Start of the oldest quarter shown: the turnaround queries read from here.
   const since = qs[qs.length - 1].from;
   const [{ rows: [cfg] }, { rows: pending }, { rows: proposed }, { rows: expiring }, { rows: validations },
          { rows: acceptances }, { rows: completions }, { rows: requests }, { rows: team }] = await Promise.all([
@@ -72,7 +91,10 @@ async function computeTeam() {
     query(`SELECT a.id AS action_id, a.title, a.created_at AS since, COALESCE(a.subject_type::text, 'risk') AS subject_type,
                   (SELECT sar.risk_id FROM security_action_risks sar WHERE sar.action_id = a.id ORDER BY sar.created_at LIMIT 1) AS risk_id
              FROM security_actions a WHERE a.status::text = 'proposed' ORDER BY a.created_at`),
-    // Expiring soon, or expired with nothing renewed in its place.
+    // Expiring soon, or expired with nothing renewed in its place. Covers
+    // findings' acceptances too (risk_id NULL); for those `label` falls back to
+    // the subject type. "Renewed" = an active exception on the same subject.
+    // EXPIRY_DAYS is a constant, so writing it into the SQL text is safe.
     query(`SELECT x.id AS exception_id, x.risk_id, x.status::text AS status, x.expires_at, x.subject_type::text AS subject_type,
                   COALESCE(s.name || ' — ' || t.name, x.subject_type::text) AS label
              FROM exceptions x
@@ -83,6 +105,11 @@ async function computeTeam() {
                      SELECT 1 FROM exceptions y WHERE y.status = 'active' AND y.subject_type = x.subject_type
                         AND y.subject_id IS NOT DISTINCT FROM x.subject_id AND y.risk_id IS NOT DISTINCT FROM x.risk_id)))
             ORDER BY x.expires_at`),
+    // Turnaround inputs: each event's time and its duration in days (a
+    // fraction; EXTRACT(EPOCH ...) is seconds). Durations that would be
+    // negative (bad data) are left out. return_risk() also stamps
+    // validated_at, so "recorded -> validated" includes risks the CISO
+    // returned, and measures the latest review, not the first.
     query(`SELECT validated_at AS at, EXTRACT(EPOCH FROM validated_at - created_at) / 86400 AS days
              FROM risks WHERE validated_at >= $1 AND validated_at >= created_at`, [since]),
     query(`SELECT accepted_at AS at, EXTRACT(EPOCH FROM accepted_at - created_at) / 86400 AS days
@@ -96,6 +123,8 @@ async function computeTeam() {
                               FROM security_action_risks sar JOIN risks r ON r.id = sar.risk_id
                              WHERE sar.action_id = a.id AND sar.baseline_risk_score IS NOT NULL), 0)::int AS points
              FROM security_actions a WHERE a.status::text = 'completed' AND a.completed_at >= $1`, [since]),
+    // Changes per person per area. split_part(..., 4) of '/api/v1/<area>/...'
+    // is <area>.
     query(`SELECT l.user_id, split_part(l.endpoint, '/', 4) AS area, COUNT(*)::int AS n
              FROM api_request_log l
             WHERE l.requested_at >= now() - interval '${WORK_DAYS} days'
@@ -109,9 +138,13 @@ async function computeTeam() {
   ]);
 
   const now = Date.now();
+  // Whole days since a timestamp (negative for a future one).
   const age = (t) => Math.floor((now - new Date(t).getTime()) / 86400000);
 
   // ── Waiting on security ────────────────────────────────────────────────────
+  // One waiting group: its count, its oldest wait in days and up to WAIT_ROWS
+  // rows. For 'expiring', `days` is how long ago it expired, or minus the days
+  // left before it does.
   const waitGroup = (key, label, who, rows) => ({ key, label, who, count: rows.length, oldest_days: rows.length ? Math.max(...rows.map((r) => r.days)) : null, rows: rows.slice(0, WAIT_ROWS) });
   const waiting = [
     waitGroup('validation', 'Risks waiting for validation', 'The CISO: validate or return each one',
@@ -122,10 +155,14 @@ async function computeTeam() {
       expiring.map((x) => ({ ...x, days: x.status === 'expired' ? age(x.expires_at) : -Math.ceil((new Date(x.expires_at).getTime() - now) / 86400000) }))),
   ];
   // Waiting on validation or acceptance; an acceptance yet to expire is not a wait.
+  // Built from g.rows, which waitGroup has already cut to WAIT_ROWS, so
+  // headline.waiting is at most 25 per group even when more are waiting
+  // (each group's own `count` is the full number).
   const waits = waiting.flatMap((g) => g.rows.map((r) => ({ ...r, group: g.key }))).filter((r) => r.days >= 0);
   const oldest = waits.sort((a, b) => b.days - a.days)[0] || null;
 
   // ── Turnaround and delivery, quarter by quarter ────────────────────────────
+  // The rows whose `at` timestamp falls in quarter q.
   const inQ = (q, rows) => rows.filter((r) => r.at >= q.from && r.at < q.to);
   const heads = team.length;
   const byQuarter = qs.map((q) => {

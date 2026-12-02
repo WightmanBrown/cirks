@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/CisoReportPage.jsx — the CISO report: what the business has agreed,
+// where security investment removes the most risk, and which departments share
+// risk.
+//
+// URL: /reporting/ciso (from the Insights hub, /reporting). App.jsx lets any
+// signed-in user reach the address; the page shows a CapabilityGate unless the
+// user has reports.read (by default CISO, SIRO, risk analyst, admin). The API
+// (GET /reports/ciso) checks reports.read again and is the real authority.
+// Read-only: nothing on this page changes data.
+//
+// API calls (../api): getCisoReport() — GET /reports/ciso, the whole report in
+// one object (`r` / `report` below: thresholds, headline, agreement,
+// investment, shared). Opening a risk row fetches that risk's detail inside
+// RiskAnswerRow, not here.
+//
+// Built from: Shell, CompletenessRing, Scatter (components/BoardCharts),
+// RiskOpener / RiskAnswerRow / useRiskUnfold (components/RiskAnswer: a risk
+// row that unfolds to explain itself), PanelQuestions, SortableTh +
+// useTableSort, HelpDot, CapabilityGate. It borrows the board summary's CSS
+// module (`styles`) for the shared layout, plus its own (`own`).
 import { Fragment, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getCisoReport } from '../api';
@@ -23,13 +44,18 @@ import own from './CisoReportPage.module.css';
 // which departments share risk, for joint cases (C5). Pictures first, then the
 // lists behind them; every row opens the thing it counts.
 
+// Formatting helpers: a date as "3 Nov 2026"; a number with thousands
+// separators; "1 risk" / "2 risks".
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const n = (v) => Number(v).toLocaleString('en-GB');
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 
+// A risk's agreement state (from the API) → its wording and its colour class.
 const STATE_WORD = { agreed: 'Agreed', decided_not_agreed: 'Decided, not agreed', not_decided: 'Not decided' };
 const STATE_TONE = { agreed: own.good, decided_not_agreed: own.warn, not_decided: own.bad };
 
+// One titled box in the page's grid (same as the board summary's): `helpKey`
+// for the title's HelpDot, `wide` to span the full width.
 function Panel({ title, helpKey, wide, children }) {
   return (
     <section className={`${styles.panel} ${wide ? styles.wide : ''}`}>
@@ -51,13 +77,16 @@ function Tile({ value, of, label, detail }) {
   );
 }
 
+// The four headline tiles. Props: r (the whole report), action (the risk score
+// at or above which a risk must be treated). `top` is the first fix in the
+// investment list, which the API sends best first.
 function Headlines({ r, action }) {
-  const h = r.headline;
+  const headline = r.headline;
   const top = r.investment.fixes[0];
-  const notAgreed = h.at_or_above_action - h.agreed;
+  const notAgreed = headline.at_or_above_action - headline.agreed;
   return (
     <div className={styles.tiles}>
-      <Tile value={h.agreed} of={h.at_or_above_action}
+      <Tile value={headline.agreed} of={headline.at_or_above_action}
         label={`risks scoring ${action} or higher have a treatment the business has agreed`}
         detail={`Agreed means the Security Working Group minuted a decision, or the risk owner accepted the risk or the action to treat it. ${notAgreed === 0 ? 'None is' : `${n(notAgreed)} ${notAgreed === 1 ? 'is' : 'are'}`} still to agree.`} />
       {top ? (
@@ -68,29 +97,32 @@ function Headlines({ r, action }) {
         <Tile value={0} label="points the best single fix would take off risk scores"
           detail="No fix yet has a judged effect on a risk." />
       )}
-      <Tile value={h.joint_fixes}
+      <Tile value={headline.joint_fixes}
         label="fixes that would lower risks in more than one department"
         detail={`Control objectives not yet in place that counter risks scoring ${action} or higher in two or more departments: the basis for a case the departments can make together.`} />
-      <Tile value={h.shared_systems_at_risk} of={r.shared.systems_total}
+      <Tile value={headline.shared_systems_at_risk} of={r.shared.systems_total}
         label={`systems shared between departments carry a risk scoring ${action} or higher`}
         detail="A system used by several departments: one incident there would affect them all." />
     </div>
   );
 }
 
+// A risk score as a coloured badge in its band; a dash when there is none.
 function Score({ value }) {
   if (value == null) return <span className={styles.note}>—</span>;
   return <span className={`${own.score} ${own[`band_${scoreLevel(value)}`]}`}>{value}</span>;
 }
 
-// How the business agreed a risk, in words.
+// How the business agreed a risk, in words. Prop r: one row of
+// agreement.risks. A minuted Security Working Group decision wins over an
+// owner's acceptance when both exist.
 function AgreedBy({ r }) {
   if (r.minuted) {
-    const m = r.minuted;
+    const minute = r.minuted;
     return (
       <span>
-        Minuted {day(m.meeting_date)}{m.about === 'security_action' ? ' (its action)' : ''}: “{m.decision_text}”
-        {!m.department_present && <span className={styles.note}> — the department&apos;s IAO and IAM were not recorded present</span>}
+        Minuted {day(minute.meeting_date)}{minute.about === 'security_action' ? ' (its action)' : ''}: “{minute.decision_text}”
+        {!minute.department_present && <span className={styles.note}> — the department&apos;s IAO and IAM were not recorded present</span>}
       </span>
     );
   }
@@ -99,18 +131,28 @@ function AgreedBy({ r }) {
 }
 
 // ── C2 ────────────────────────────────────────────────────────────────────────
+// How many rows the agreement table shows before "Show all".
 const FIRST = 15;
 
+// C2: what the business has agreed. Props: a (report.agreement: counts plus
+// one row per risk scoring `action` or higher), action.
+// State: show (which filter button is on: 'not_agreed', 'agreed' or 'all';
+// kept in memory, not the address), all (true once "Show all" is pressed;
+// reset whenever the filter changes), openId (via useRiskUnfold: the one risk
+// whose explanation row is unfolded).
 function Agreement({ a, action }) {
   const [show, setShow] = useState('not_agreed');
   const [all, setAll] = useState(false);
   const [openId, toggle] = useRiskUnfold();
+  // 'not_agreed' covers both "decided, not agreed" and "not decided".
   const matching = a.risks.filter((r) => show === 'all' || (show === 'agreed' ? r.state === 'agreed' : r.state !== 'agreed'));
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(matching, { accessors: {
     risk: (r) => `${r.system_name} ${r.threat_name}`, dept: (r) => r.department_name, score: (r) => r.score,
     state: (r) => r.state, by: (r) => (r.minuted ? 'minuted' : r.owner_act ? 'owner' : null), hand: (r) => (r.in_hand ? r.in_hand.kind : null),
   } });
   const sort = { sortKey, sortDir, onSort: toggleSort };
+  // The first FIRST rows of the sorted list, so a sorted column sorts all the
+  // matching risks, not just the ones on show.
   const rows = all ? sorted : sorted.slice(0, FIRST);
   return (
     <Panel title={`What the business has agreed — risks scoring ${action} or higher`} helpKey="ciso.agreement" wide>
@@ -179,18 +221,24 @@ function Agreement({ a, action }) {
 }
 
 // ── C1 ────────────────────────────────────────────────────────────────────────
+// A fix's estimated cost in words. With no estimate, the API says why. `from`
+// set means the objective has several priced security solutions and this is
+// the one with the lowest one-off cost, named after the figure.
 function costWords(f) {
   if (!f.cost) return <span className={styles.note}>Not known: {f.cost_unknown_because}</span>;
-  const c = f.cost;
-  const parts = [c.one_off != null && `${n(c.one_off)} one-off`, c.annual != null && `${n(c.annual)} a year`].filter(Boolean);
-  return <>{c.from ? 'From ' : ''}{parts.join(', ')}{c.from ? ` (${c.solution})` : ''}</>;
+  const cost = f.cost;
+  const parts = [cost.one_off != null && `${n(cost.one_off)} one-off`, cost.annual != null && `${n(cost.annual)} a year`].filter(Boolean);
+  return <>{cost.from ? 'From ' : ''}{parts.join(', ')}{cost.from ? ` (${cost.solution})` : ''}</>;
 }
 
 // The library prefix (CIRKS1.) is the same on every shipped objective; the chart names a dot by the rest.
 const shortRef = (ref) => (ref ? ref.replace(/^CIRKS\d*\./, '') : null);
 
+// C1: where the money goes furthest. Props: inv (report.investment: fixes,
+// best first, plus the counts costed / objectives / unjudged), action.
+// The chart names only the first five dots so the labels do not overlap.
 function Investment({ inv, action }) {
-  const top = inv.fixes;
+  const fixes = inv.fixes;
   return (
     <Panel title="Where the money goes furthest" helpKey="ciso.investment" wide>
       <p className={styles.note}>
@@ -205,9 +253,9 @@ function Investment({ inv, action }) {
           nobody has judged what putting {inv.unjudged === 1 ? 'it' : 'them'} in place would do; {inv.unjudged === 1 ? 'it is' : 'they are'} not ranked.
         </p>
       )}
-      {top.length > 0 && (<>
+      {fixes.length > 0 && (<>
         <Scatter corner="most for least: do these first" xLabel="systems to change" yLabel="risk points removed"
-          points={top.map((f, i) => ({
+          points={fixes.map((f, i) => ({
             key: f.control_id, x: f.systems, y: f.points_removed, named: i < 5,
             label: shortRef(f.reference) || f.title, title: `${f.reference ? `${f.reference} ` : ''}${f.title}`,
           }))} />
@@ -217,7 +265,7 @@ function Investment({ inv, action }) {
           least work. Point at a dot for the objective&apos;s name.
         </p>
       </>)}
-      {top.length === 0 ? <p className={styles.note}>Nothing: every objective that counters a risk scoring {action} or higher is in place.</p> : (
+      {fixes.length === 0 ? <p className={styles.note}>Nothing: every objective that counters a risk scoring {action} or higher is in place.</p> : (
         <table className={styles.table}>
           <thead>
             <tr>
@@ -231,7 +279,7 @@ function Investment({ inv, action }) {
             </tr>
           </thead>
           <tbody>
-            {top.map((f) => (
+            {fixes.map((f) => (
               <tr key={f.control_id}>
                 <td><Link to={`/controls/${f.control_id}`}>{f.reference && <span className={own.ref}>{f.reference}</span>}{f.title}</Link>
                   {f.solutions.length > 0 && (
@@ -267,9 +315,13 @@ function Investment({ inv, action }) {
 // Departments down the side, shared systems along the top: a cell is filled
 // where the department's services use the system, coloured by the system's
 // highest risk, so a row of red across departments reads at a glance.
+// Only the first ten shared systems carrying such a risk are drawn (the API
+// sends the most such risks first), to keep the grid readable.
 function SharedMatrix({ systems, action }) {
   const withRisk = systems.filter((s) => s.risks_at_or_above_action > 0).slice(0, 10);
   if (!withRisk.length) return <p className={styles.note}>No shared system carries a risk scoring {action} or higher.</p>;
+  // Every department using any of those systems, once each (the Map drops
+  // repeats by id), in name order: the rows of the grid.
   const depts = [...new Map(withRisk.flatMap((s) => s.departments).map((d) => [d.id, d])).values()]
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
@@ -300,6 +352,8 @@ function SharedMatrix({ systems, action }) {
   );
 }
 
+// C5: risk shared between departments. Props: sh (report.shared: systems,
+// threats and joint_fixes), action.
 function Shared({ sh, action }) {
   return (<>
     <Panel title="Shared systems — one incident, several departments" helpKey="ciso.shared" wide>
@@ -334,18 +388,26 @@ function Shared({ sh, action }) {
   </>);
 }
 
+/**
+ * The page. State: report (the API's report; null while loading), error (a
+ * fixed message shown as a banner if the report cannot be fetched; the API's
+ * own error text is not shown).
+ */
 export function CisoReportPage() {
   const { hasCapability } = useAuth();
-  const [r, setR] = useState(null);
+  const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const allowed = hasCapability('reports.read');
 
+  // Fetch once; re-runs only if the user's permission changes (e.g. after
+  // switching role), so a user without reports.read never calls the API.
   useEffect(() => {
-    if (allowed) getCisoReport().then(setR).catch(() => setError('The report could not be produced.'));
+    if (allowed) getCisoReport().then(setReport).catch(() => setError('The report could not be produced.'));
   }, [allowed]);
 
   if (!allowed) return <CapabilityGate capability="reports.read" feature="read the CISO report" />;
-  const action = r?.thresholds.action;
+  // The organisation's "must be treated" risk score; quoted in most headings.
+  const action = report?.thresholds.action;
 
   return (
     <Shell>
@@ -361,22 +423,22 @@ export function CisoReportPage() {
               {' '}<Link to="/reporting/team" data-print="hide">The security team’s service →</Link>
               {' '}<Link to="/reporting/audit" data-print="hide">Audit readiness →</Link>
               {' '}<Link to="/reporting/record" data-print="hide">Is the record current? →</Link>
-              {r && <> As at {new Date(r.generated_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, from the live register.</>}
+              {report && <> As at {new Date(report.generated_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, from the live register.</>}
             </p>
           </div>
           <div data-print="hide">
-            <button type="button" className={styles.secondary} onClick={() => window.print()} disabled={!r}>Print</button>
+            <button type="button" className={styles.secondary} onClick={() => window.print()} disabled={!report}>Print</button>
           </div>
         </div>
 
         {error && <div className={styles.error} role="alert">{error}</div>}
-        {!r && !error && <p className={styles.note}>Producing the report…</p>}
-        {r && <>
-          <Headlines r={r} action={action} />
+        {!report && !error && <p className={styles.note}>Producing the report…</p>}
+        {report && <>
+          <Headlines r={report} action={action} />
           <div className={own.stack}>
-            <Agreement a={r.agreement} action={action} />
-            <Investment inv={r.investment} action={action} />
-            <Shared sh={r.shared} action={action} />
+            <Agreement a={report.agreement} action={action} />
+            <Investment inv={report.investment} action={action} />
+            <Shared sh={report.shared} action={action} />
           </div>
         </>}
       </div>

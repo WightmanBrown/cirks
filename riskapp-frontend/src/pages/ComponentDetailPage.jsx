@@ -1,5 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ComponentDetailPage.jsx — one component (a piece of technology, a
+// process, a people group, a facility, or a policy/document): the risks on
+// the systems it is part of, those systems, and its own details.
+//
+// URL: /components/:id (opened from the component libraries and from
+// systems). App.jsx lets any signed-in user reach it; the API decides who may
+// read it (components.read). Editing, deleting and setting its scope need
+// components.write (by default admin, CISO, IAM, risk analyst, security
+// architect); there is no department check because the catalogue is shared by
+// the whole organisation. The API checks again and is the real authority.
+// The tab and the chosen system are kept in memory, not in the address.
+//
+// API calls (../api):
+//   getComponent(id)            GET    /components/:id — the component with its systems, risks, vulnerable_on
+//   updateComponent(id, body)   PATCH  /components/:id — the Edit dialog and the Scope select
+//   deleteComponent(id)         DELETE /components/:id — refused by the API while anything uses it
+// SuppliersPanel, DocumentLifecycle and DocumentReviewFindingBanner make their
+// own calls.
+//
+// Built from: Shell, ComponentRisksDiagram (the component → systems → risks
+// picture), SystemCard, InstantiationRow and EditModal (below),
+// DocumentLifecycle (policies/documents), SuppliersPanel, FilterChip,
+// RatingChip, ViewModeToggle (expert view shows numbers instead of words).
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -28,6 +52,7 @@ import { departmentColour }      from '../utils/departmentColour';
 const TYPE_OPTIONS = COMPONENT_TYPE_OPTIONS;
 const TYPE_LABELS = COMPONENT_TYPE_LABEL;
 
+// Threat category (from the API) → the word shown before a threat's name.
 const CATEGORY_LABELS = {
   technical:    'Technical',
   human:        'Human',
@@ -37,12 +62,18 @@ const CATEGORY_LABELS = {
   organisational:'Organisational',
 };
 
+// A risk score as "band score" (e.g. "high 16"); "no active risks" when null.
 function RiskBand({ score }) {
   if (score == null) return <span className={styles.noRisk}>no active risks</span>;
   const level = scoreLevel(score);
   return <span className={`${styles.riskBand} ${styles[`risk_${level}`]}`}>{level} {score}</span>;
 }
 
+// The Edit dialog: name, description, type and status. Props: component (the
+// one being edited; the fields start from it), onClose, onSaved (the page
+// closes the dialog and reloads). API errors are shown in the dialog, which
+// stays open. An emptied description is sent as undefined, which the API reads
+// as "leave unchanged", so a description cannot be cleared from here.
 function EditModal({ component, onClose, onSaved }) {
   const [name, setName]     = useState(component.name || '');
   const [desc, setDesc]     = useState(component.description || '');
@@ -108,13 +139,17 @@ function EditModal({ component, onClose, onSaved }) {
   );
 }
 
-// One system card — shows the system's max risk and its active risks with threats.
 // Where each kind of component is listed, to return to after deleting one.
 const LIBRARY_OF = {
   technology: '/technology', people: '/people-groups', process: '/processes',
   facility: '/facilities', information: '/policies-documents',
 };
 
+// One system card — shows the system's max risk and its active risks with threats.
+// Props: system (one of component.systems, with its risks), navigate (the
+// page's navigate function). State: expanded (its risk list is open; the
+// header only toggles when there are risks). The system name opens the
+// system; a risk opens the current-risk register with that risk unfolded.
 function SystemCard({ system, navigate }) {
   const [expanded, setExpanded] = useState(false);
   const hasRisks = system.risks && system.risks.length > 0;
@@ -178,6 +213,12 @@ const INSTANTIATION = [
   { value: 'per_system',     label: 'once per system' },
 ];
 
+// The "Scope" line under the title: whether the component exists once for the
+// organisation or once per system. Props: component, systems (its systems,
+// for the count in the hint), onSaved (the page's background refresh).
+// Users without components.write see the answer as text. A change saves
+// straight away; busy disables the select meanwhile, err holds the API's
+// message. '' (not stated) is sent as null.
 function InstantiationRow({ component, systems = [], onSaved }) {
   const { hasCapability } = useAuth();
   const [busy, setBusy] = useState(false);
@@ -223,6 +264,12 @@ function InstantiationRow({ component, systems = [], onSaved }) {
   );
 }
 
+/**
+ * The page. State: component (from GET /components/:id), loading, error (a
+ * load failure replaces the whole page), editing (Edit dialog open),
+ * deleteError (shown under the title), tab ('risks', 'systems', 'details' or
+ * 'suppliers'), riskLayer and riskList (see below).
+ */
 export function ComponentDetailPage() {
   const { id }     = useParams();
   const navigate   = useNavigate();
@@ -242,6 +289,9 @@ export function ComponentDetailPage() {
   const viewMode = useViewMode();
   const isExpert = viewMode.isExpert;
 
+  // Full load, with the page's loading state. A 404 gets its own message;
+  // otherwise the API's error text. `error` is not cleared here, so after a
+  // failed load, moving to another component keeps showing the error.
   function load() {
     setLoading(true);
     getComponent(id)
@@ -257,6 +307,9 @@ export function ComponentDetailPage() {
   // its loading state and snap the scroll to the top.
   const refresh = () => getComponent(id).then(setComponent).catch(() => {});
 
+  // Reload whenever the address's :id changes (React Router keeps this page
+  // mounted when going from one component to another). `load` is left out
+  // because it is a new function on every render.
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) {
@@ -280,7 +333,7 @@ export function ComponentDetailPage() {
     );
   }
 
-  const col        = getComponentColor(component.component_type);
+  const typeColour = getComponentColor(component.component_type);
   const systems    = component.systems || [];
   const vulnerableOn = component.vulnerable_on || [];
   // Its criticality is the highest impact of the systems it is on; a risk score
@@ -311,21 +364,34 @@ export function ComponentDetailPage() {
   });
 
   // The Risks tab (owner, 2026-11-19): component → systems → risks.
+  // compSystems: the component's systems, named-on first, then worst risk.
+  // layer: the system the picture draws — the one picked, else the first.
   const compSystems = componentSystemsOf(component);
   const layer = compSystems.find(s => s.id === riskLayer) || compSystems[0] || null;
+  // Every risk once, tagged with its system; allRisks puts risks that name the
+  // component first, then the worst, then by threat name.
   const riskById = new Map();
   for (const sys of compSystems) {
     for (const r of sys.risks) riskById.set(r.id, { ...r, system_id: sys.id, system_name: sys.name });
   }
   const allRisks = [...riskById.values()].sort((x, y) => Number(y.named) - Number(x.named)
     || (y.risk_score ?? 0) - (x.risk_score ?? 0) || x.threat_name.localeCompare(y.threat_name));
+  // riskList is 'all', 'layer' (follow the drawn system) or a system id.
+  // listSystem is the system whose risks are listed, or null for all of them.
   const listSystem = riskList === 'all' ? null : riskList === 'layer' ? layer : compSystems.find(s => s.id === riskList) || layer;
   const listedRisks = listSystem ? listSystem.risks.map(r => riskById.get(r.id)) : allRisks;
+  // risk id → who named this component on it, for the "named here by …" tag.
   const markedBy = new Map(vulnerableOn.map(v => [v.risk_id, v.marked_by]));
+  // Called by the diagram when a system is picked: draw that system and list
+  // its risks. Picking the system already listed switches the list to All
+  // risks instead (a second click undoes the first), unless keepOpen.
   function pickRiskLayer(sid, keepOpen = false) {
     setRiskLayer(sid);
     setRiskList(cur => ((cur === sid || (cur === 'layer' && layer?.id === sid)) && !keepOpen ? 'all' : sid));
   }
+  // The tabs this component has: [key, words, count or null]. Details only for
+  // a host (network identity) or a document; Suppliers only for the kinds a
+  // supplier can provide.
   const hasDetails = component.is_host || component.component_type === 'information';
   const hasSuppliers = ['people', 'process', 'technology'].includes(component.component_type);
   const TABS = [
@@ -334,6 +400,8 @@ export function ComponentDetailPage() {
     ...(hasDetails ? [['details', component.component_type === 'information' ? 'Document' : 'Network identity', null]] : []),
     ...(hasSuppliers ? [['suppliers', 'Suppliers', null]] : []),
   ];
+  // Falls back to Risks if the chosen tab does not exist for this component
+  // (e.g. after an edit changes its type).
   const shownTab = TABS.some(([k]) => k === tab) ? tab : 'risks';
 
   return (
@@ -349,7 +417,7 @@ export function ComponentDetailPage() {
           <div className={styles.headerMeta}>
             <span
               className={styles.typeBadge}
-              style={{ background: col.bg, borderColor: col.border, color: col.text }}
+              style={{ background: typeColour.bg, borderColor: typeColour.border, color: typeColour.text }}
             >
               {TYPE_LABELS[component.component_type] || component.component_type}
             </span>

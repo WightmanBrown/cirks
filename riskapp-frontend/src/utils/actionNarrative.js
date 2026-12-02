@@ -14,6 +14,10 @@
 // narrative, in time order, naming people and their roles. This module turns the
 // payload into that, as structured sections a page can render and a future audit
 // pack can freeze verbatim.
+//
+// Input: the GET /actions/:id answer (getSecurityActionDetail). Used by
+// pages/ActionDetailPage.jsx. No API calls; pure functions, tested in
+// actionNarrative.test.js.
 
 const ROLE_LABELS = {
   ciso: 'CISO',
@@ -28,6 +32,8 @@ const ROLE_LABELS = {
   security_architect: 'Security Architect',
 };
 
+// A role key in words ('information_asset_owner' → 'Information Asset Owner');
+// an unknown role is shown with its underscores turned into spaces.
 export function roleLabel(role) {
   if (!role) return null;
   return ROLE_LABELS[role] || role.replace(/_/g, ' ');
@@ -40,6 +46,7 @@ export function personLabel(person) {
   return r ? `${person.name} (${r})` : person.name;
 }
 
+// '2027-03-31…' → '31 March 2027'; null for a missing or unreadable date.
 export function formatDate(iso) {
   if (!iso) return null;
   const d = new Date(iso);
@@ -47,6 +54,8 @@ export function formatDate(iso) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+// What each kind of action item asks for, as the start of a sentence.
+// Keys are the API's change_kind values.
 const CHANGE_VERB = {
   control_add: 'Add the control',
   control_improve: 'Improve the control',
@@ -110,10 +119,13 @@ export function buildNarrative(action) {
   const items = action.items ?? [];
   const risks = action.risks ?? [];
   const done = items.filter(i => i.status === 'completed');
-  const live = items.filter(i => i.status !== 'withdrawn');
+  const live = items.filter(i => i.status !== 'withdrawn'); // everything still part of the plan, done or not
 
   const accepted = action.accepted_at
     ? {
+        // The API gives only the acceptor's name, so the role is assumed to be
+        // CISO. An admin may also accept an action (actions.adopt); their
+        // acceptance would be labelled "(CISO)" here too.
         by: personLabel({ name: action.accepted_by_name, role: 'ciso' }) || 'an unrecorded user',
         on: formatDate(action.accepted_at),
       }

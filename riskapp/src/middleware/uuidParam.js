@@ -21,9 +21,17 @@
  * really a client mistake. These now answer 400.
  */
 
+// Exports uuidParam (the function), plus .isUuid(value) and .UUID_RE. Used by
+// the architecture, controls, findings, meetings, scopes and suppliers routers.
+// The caller sees 400 {"error":"Invalid id: expected a UUID."}, naming the
+// parameter.
+//
+// The pattern accepts any 8-4-4-4-12 hex string, upper or lower case; it does
+// not check the UUID version digit, which PostgreSQL does not either.
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** true when value is a string shaped like a UUID; false for anything else. */
 function isUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value);
 }

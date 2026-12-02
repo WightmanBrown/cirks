@@ -5,6 +5,17 @@
  *
  * Modal for creating, renewing, or revoking a risk exception.
  *
+  * An exception here is the acceptance of a risk for a time (the `exceptions`
+  * table, risk rows). Used by pages/RiskDetailPage.jsx (the treatment panel)
+  * and pages/SecurityExceptionsPage.jsx (renew and revoke from the register).
+  *
+  * Props: mode (below); riskId; exception (the current active exception, for
+  * renew and revoke; prefills the form); onClose; onSuccess (called after the
+  * save; the caller closes the modal and reloads).
+  * API: createRiskException, renewRiskException, revokeRiskException.
+  * The server decides who may accept and up to what score (risk appetite,
+  * separation of duties); its refusal message is shown as the error.
+  *
  * Modes:
  *   mode="create"  fields blank; submits POST /risks/:id/exceptions
  *   mode="renew"   prefilled from current; submits PATCH .../renew
@@ -25,6 +36,8 @@ const CADENCES = [
   { value: 'annual',    label: 'Annual' },
 ];
 
+// The suggested expiry for a cadence: today plus one review period, as
+// YYYY-MM-DD. Choosing a cadence resets the date to this.
 function defaultExpiry(cadence = 'quarterly') {
   const d = new Date();
   if (cadence === 'monthly')   d.setMonth(d.getMonth() + 1);
@@ -33,6 +46,8 @@ function defaultExpiry(cadence = 'quarterly') {
   return d.toISOString().slice(0, 10);
 }
 
+// State: the form's fields, the message shown above the buttons, and `busy`
+// while the request runs (Modal is told, so it will not close mid-save).
 export function ExceptionFormModal({ mode, riskId, exception, onClose, onSuccess }) {
   const [cadence,       setCadence]       = useState(exception?.review_cadence || 'quarterly');
   const [expiresAt,     setExpiresAt]     = useState(exception?.expires_at?.slice(0, 10) || defaultExpiry('quarterly'));
@@ -50,6 +65,8 @@ export function ExceptionFormModal({ mode, riskId, exception, onClose, onSuccess
     e.preventDefault();
     setError('');
 
+    // Checked here so the person gets the message at once; the server checks
+    // again. Revoking needs no fields.
     if (mode !== 'revoke') {
       if (!justification.trim()) { setError('Justification is required.'); return; }
       if (!expiresAt)            { setError('Expiry date is required.'); return; }
@@ -144,6 +161,7 @@ export function ExceptionFormModal({ mode, riskId, exception, onClose, onSuccess
                   <DateField
                     className={styles.input}
                     value={expiresAt}
+                    // The date picker refuses past dates; the check on submit also refuses today.
                     min={new Date().toISOString().slice(0, 10)}
                     onChange={e => setExpiresAt(e.target.value)}
                     disabled={busy}

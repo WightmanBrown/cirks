@@ -2,6 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// routes/actions/index.js — security actions across risks (mounted at /api/v1/actions).
+//
+// A security action is a piece of remediation work. It is about a subject
+// (security_actions.subject_type: a risk, or — since 0133 — a system, asset,
+// service, control, component or supplier relationship raised from an
+// assurance finding). A risk action holds items (security_action_items), one
+// per component × system to fix, and finishes when its last item completes.
+// Lifecycle: proposed → planned (accepted) → in_progress → completed; also
+// deferred and cancelled. 'verified' and 'rejected' are retired values that
+// some queries still list among the finished statuses.
+//
+// Routes:
+//   GET   /acceptance-queue   proposed actions waiting for acceptance       (actions.adopt_queue)
+//   GET   /stats              headline counts for the dashboard            (actions.read)
+//   GET   /my-inprogress      the caller's own in-flight actions           (role list)
+//   GET   /org-inprogress     every in-flight action                       (actions.org_view)
+//   PATCH /:id/progress       append a progress note                       (actions.progress + owner/role)
+//   POST  /:id/accept         accept a non-risk action                     (actions.adopt)
+//   POST  /:id/complete       complete a non-risk action                   (no capability; owner/role check)
+//   GET   /                   the actions list, with ?status= and ?mine=   (actions.read)
+//   GET   /roll-up            open items grouped by control / component    (actions.read)
+//   GET   /:id                one action with its risks, items and notes   (actions.read)
+//
+// Shipped defaults: actions.read — admin, ciso, risk_analyst, siro,
+// soc_analyst, security_architect, IAM and IAO (own department);
+// actions.adopt — admin, ciso; actions.adopt_queue — admin, ciso, siro;
+// actions.org_view — admin, ciso, meeting_secretary; actions.progress —
+// admin, ciso, risk_analyst, security_consultant, meeting_secretary, IAM, IAO.
+//
+// Tables read: security_actions, security_action_items, security_action_risks,
+//   security_action_notes, risks, systems, threats, departments, users,
+//   controls, control_components, information_assets, business_services,
+//   supplier_relationships, suppliers, working_group_meetings,
+//   risk_control_probability, and the views v_security_action_departments,
+//   v_control_reference.
+// Tables written: security_action_notes (PATCH progress), security_actions
+//   (accept / complete). None of these writes uses withActor and none writes
+//   an audit_log row here; the database refuses completing an action whose
+//   finding still holds (trigger, v134). Accepted actions are frozen decision
+//   records for the app role (0191): only the columns grant-app-role.sql
+//   allows can change after acceptance.
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const requireRole  = require('../../middleware/requireRole');
@@ -12,9 +53,10 @@ const { query }    = require('../../db/pool');
 const router = Router();
 router.use(authenticate);
 
-// Cross-risk queries on security_actions. Risk-scoped lifecycle endpoints
-// (adopt/start/complete/verify) live in routes/risks/index.js since they
-// need the risk context for permission checks.
+// Cross-risk queries on security_actions. The risk-scoped lifecycle (build an
+// action from the gap, accept a risk action, complete an item) lives in
+// routes/risks/, since it needs the risk context for permission checks. The
+// accept and complete routes in this file are for actions NOT about a risk.
 
 const canRead  = requireCapability('actions.read');
 const canAdopt = requireCapability('actions.adopt_queue');
@@ -26,6 +68,8 @@ const canAdopt = requireCapability('actions.adopt_queue');
 // when it is planned/in_progress AND its progress hasn't been touched since then
 // (no notes, or `updated_at` predates the scheduling). Logging progress bumps
 // `updated_at` (trg_sa_upd), clearing the flag. No open meeting → nothing flags.
+// Returns { since, meetingDate }: when the open meeting was scheduled, and its
+// date as 'YYYY-MM-DD'. Both null when no meeting is open.
 async function getUpdateCycle() {
   const { rows } = await query(`
     SELECT planned_at AS since,
@@ -46,6 +90,7 @@ async function getUpdateCycle() {
 // accepting an action or editing its title silently cleared the flag without
 // anyone logging progress (0116). The note's own timestamp cannot be gamed that
 // way: it exists only because somebody wrote a note.
+// sinceParam is a placeholder such as '$2'; sa is the security_actions alias.
 const needsUpdateSql = (sinceParam, sa = 'sa') => `(
   ${sa}.status IN ('planned', 'in_progress')
   AND ${sinceParam}::timestamptz IS NOT NULL
@@ -65,6 +110,8 @@ const latestNoteSql = (sa = 'sa') => `(
 // What an action is about (0133). A risk action's subject is its risk(s), read
 // through security_action_risks as before; every other subject is named here so
 // a non-risk action has something to show where the risk columns are empty.
+// SQL fragment (a list of columns): subject_type, subject_id, origin,
+// subject_name and subject_parent_id. sa is the security_actions alias.
 const subjectSql = (sa = 'sa') => `
   ${sa}.subject_type, ${sa}.subject_id, ${sa}.origin,
   CASE ${sa}.subject_type
@@ -88,6 +135,8 @@ const subjectSql = (sa = 'sa') => `
 // subject (v_security_action_departments). Every read here used to reach the
 // department only through action → risk → system, which an action about an
 // asset or a control cannot satisfy — so it was dropped, or 403'd.
+// SQL boolean. deptParam is the placeholder holding the reader's department;
+// an action marked org_wide in the view is visible to every department.
 const inDepartmentSql = (deptParam, sa = 'sa') => `EXISTS (
   SELECT 1 FROM v_security_action_departments vd
    WHERE vd.action_id = ${sa}.id
@@ -101,11 +150,16 @@ const inDepartmentSql = (deptParam, sa = 'sa') => `EXISTS (
 // the queue summarises the ITEMS the CISO is being asked to commit to rather
 // than a per-action target_residual_* block.
 //
+// (Since v154 no new control items are made, so for a new action the
+// target_p_* columns are NULL and control_count is 0.)
+//
+// Returns: 200 { count, actions: [...] }.
 // One row per (action × risk) so the caller can group by risk_id. The action's
 // forecast target is derived as the MIN over its control items' targets — the
 // same MIN-over-deployed shape the risk itself uses once the items complete.
 // Ordered by risk severity (critical first) then action created_at ASC.
 
+// Not department-scoped: the queue is for the CISO, SIRO and admin.
 router.get('/acceptance-queue', canAdopt, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -136,6 +190,8 @@ router.get('/acceptance-queue', canAdopt, async (req, res, next) => {
       -- LEFT, not inner: an action about something other than a risk has no
       -- row here and must still reach the queue. A risk action whose risks
       -- have all been retired stays out, as before.
+      -- The parenthesised join is one unit: a risk row only comes through if the
+      -- risk is active and its system and threat exist.
       LEFT JOIN (security_action_risks sar
                  JOIN risks   r ON r.id  = sar.risk_id AND r.is_active = TRUE
                  JOIN systems s ON s.id  = r.system_id
@@ -155,6 +211,7 @@ router.get('/acceptance-queue', canAdopt, async (req, res, next) => {
          WHERE sai.action_id = sa.id
       ) it ON TRUE
       WHERE sa.status = 'proposed'
+        -- Keep non-risk actions, and risk actions with at least one active risk.
         AND (sa.subject_type <> 'risk' OR r.id IS NOT NULL)
       ORDER BY r.risk_score DESC NULLS LAST, sa.created_at ASC
     `);
@@ -172,13 +229,17 @@ router.get('/acceptance-queue', canAdopt, async (req, res, next) => {
 //
 // Dept-scoped for IAM/IAO (matching every other cross-risk read here).
 
+// Returns: 200 { awaiting_acceptance, in_progress, overdue, open_items,
+//   items_completed_recent } (counts; pg returns them as strings).
+// Note: an IAM/IAO with no department gets no filter, i.e. the whole
+//   organisation's counts, where other routes give them nothing.
 router.get('/stats', canRead, async (req, res, next) => {
   try {
     const { id: userId, role } = req.user;
     let deptFilter = null;
     if (isDepartmentIsolationEnabled() && ['information_asset_manager', 'information_asset_owner'].includes(role)) {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
-      deptFilter = u[0]?.department_id || null;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
+      deptFilter = userRows[0]?.department_id || null;
     }
 
     const params = [];
@@ -210,10 +271,12 @@ router.get('/stats', canRead, async (req, res, next) => {
         (SELECT COUNT(*) FROM security_action_items sai
            JOIN scoped sc ON sc.id = sai.action_id
           WHERE sc.status IN ('planned','in_progress')
+            -- 'withdrawn' items were taken out of the action and are not work to do.
             AND sai.status NOT IN ('completed', 'withdrawn'))              AS open_items,
         (SELECT COUNT(*) FROM security_action_items sai
            JOIN scoped sc ON sc.id = sai.action_id
           WHERE sai.status = 'completed'
+            -- Completed in the last 30 days.
             AND sai.completed_at > now() - interval '30 days')             AS items_completed_recent
     `, params);
 
@@ -223,8 +286,12 @@ router.get('/stats', canRead, async (req, res, next) => {
 
 // ── GET /actions/my-inprogress ────────────────────────────────────────────────
 // In-flight actions (planned/in_progress) owned by the calling user.
-// Includes a `needs_update` flag: true when progress_notes is null OR when
-// the action's updated_at is before the most recent meeting date.
+// Includes a `needs_update` flag: true when a meeting is open and no progress
+// note has been written on the action since that meeting was scheduled (see
+// needsUpdateSql). Guarded by a fixed role list, not a capability.
+// Returns: 200 { count, needs_update_count, last_meeting_date, actions }.
+// Note: an action linked to several risks comes back once per risk, so the
+// counts are rows, not actions. The same holds for /org-inprogress.
 router.get('/my-inprogress', requireRole(
   'ciso', 'risk_analyst', 'admin', 'siro',
   'information_asset_manager', 'information_asset_owner', 'security_consultant', 'meeting_secretary',
@@ -269,6 +336,7 @@ router.get('/my-inprogress', requireRole(
 // ── GET /actions/org-inprogress ───────────────────────────────────────────────
 // All in-flight (planned/in_progress) actions org-wide.
 // Used by meeting_secretary to track progress and chase owners before a meeting.
+// Returns: 200 { count, needs_update_count, last_meeting_date, actions }.
 router.get('/org-inprogress', requireCapability('actions.org_view'), async (req, res, next) => {
   try {
     const cycle = await getUpdateCycle();
@@ -318,6 +386,11 @@ router.get('/org-inprogress', requireCapability('actions.org_view'), async (req,
 //
 // The endpoint keeps its name and its `progress_notes` body field so existing
 // callers are unaffected; it returns the action with its LATEST note, as before.
+// Returns: 200 { action, note }.
+// Errors: 400 blank note or item not on this action; 404 action not found;
+//   403 not the owner and not ciso/risk_analyst/admin (holding
+//   actions.progress is not enough on its own); 409 the action is cancelled
+//   or verified. No department check for the privileged roles.
 router.patch('/:id/progress', requireCapability('actions.progress'), async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -378,6 +451,10 @@ router.patch('/:id/progress', requireCapability('actions.progress'), async (req,
 // POST /risks/:id/actions/:aid/accept — that route stays the way to accept a risk
 // action, because it also snapshots each risk's baseline, which has no meaning
 // for an action about an asset. Such an action has no items to freeze.
+// Returns: 200 { ok: true }.
+// Errors: 404 not found; 409 a risk action (accept it on its risk) or not proposed.
+// The status test is repeated in the UPDATE's WHERE so two accepts at once
+// cannot both succeed.
 router.post('/:id/accept', requireCapability('actions.adopt'), async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -405,22 +482,28 @@ router.post('/:id/accept', requireCapability('actions.adopt'), async (req, res, 
 // Done means fixed: the database refuses to complete an action whose finding
 // still holds (trg_sa_finding_resolved_before_complete, v134), and this turns
 // that refusal into a 409 naming what is still missing.
+// Returns: 200 { ok: true }.
+// Errors: 404 not found; 403 not the owner / ciso / risk_analyst / admin;
+//   409 a risk action, not accepted or already finished, or the finding the
+//   action was raised for still holds (trigger hint 'finding_unresolved').
+// Note: no requireCapability guard, so the actions.complete capability (and
+// any RBAC change to it) is not consulted.
 router.post('/:id/complete', async (req, res, next) => {
   try {
     const { rows } = await query(
       `SELECT status, subject_type, primary_owner_user_id FROM security_actions WHERE id = $1`,
       [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Action not found.' });
-    const a = rows[0];
+    const action = rows[0];
     const allowed = ['ciso', 'risk_analyst', 'admin'].includes(req.user.role)
-      || req.user.id === a.primary_owner_user_id;
+      || req.user.id === action.primary_owner_user_id;
     if (!allowed) {
       return res.status(403).json({ error: 'Only the action owner, the CISO, a risk analyst or an admin can complete this action.' });
     }
-    if (a.subject_type === 'risk') {
+    if (action.subject_type === 'risk') {
       return res.status(409).json({ error: 'A risk action completes as its items complete, on its risk.' });
     }
-    if (!['planned', 'in_progress'].includes(a.status)) {
+    if (!['planned', 'in_progress'].includes(action.status)) {
       return res.status(409).json({ error: 'The action must be accepted, and not yet finished, to be completed.' });
     }
     try {
@@ -450,9 +533,13 @@ router.post('/:id/complete', async (req, res, next) => {
 // Gap-driven lifecycle: proposed → planned (CISO-accepted) → in_progress (first
 // item done) → completed (every item done). 'verified'/'rejected' retired with
 // the verify step — the last item's completion is what finishes an action.
+// The real statuses ?status= accepts; 'overdue', 'archived' and 'all' are
+// filters made up from them (VIRTUAL below).
 const LIST_STATUSES = new Set([
   'proposed', 'planned', 'in_progress', 'completed', 'deferred', 'cancelled',
 ]);
+// SQL list of the statuses that can never be overdue. Also used by /stats
+// above (it is read when a request runs, after this line has been executed).
 const NOT_OVERDUE = `('completed','cancelled')`;
 // "Archived" = terminal states that no longer need acting on. Hidden from the
 // default ("active") list to cut clutter; surfaced via ?status=archived (and still
@@ -460,6 +547,12 @@ const NOT_OVERDUE = `('completed','cancelled')`;
 // gone it is the end of the line, not a staging post.
 const ARCHIVED_STATUSES = `('completed','cancelled')`;
 
+// Query: status (one of LIST_STATUSES or overdue / archived / all; default
+//   hides archived), mine=1 (only the caller's own actions).
+// Returns: 200 { actions, update_required_meeting_date }.
+// Errors: 400 unknown status.
+// Each row carries its highest-scoring active risk (fr) for the list columns,
+// and risk_count for how many it is linked to.
 router.get('/', canRead, async (req, res, next) => {
   const { status } = req.query;
   const VIRTUAL = new Set(['overdue', 'archived', 'all']);
@@ -522,6 +615,7 @@ router.get('/', canRead, async (req, res, next) => {
            WHERE sarc.action_id = sa.id) AS risk_count
       FROM security_actions sa
       JOIN users u ON u.id = sa.primary_owner_user_id
+      -- The action's worst active risk, for the list's risk columns.
       LEFT JOIN LATERAL (
         SELECT r.id AS risk_id, t.name AS threat_name, s.name AS system_name,
                d.name AS department_name,
@@ -551,7 +645,6 @@ router.get('/', canRead, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// ── GET /actions/:id ──────────────────────────────────────────────────────────
 // ── GET /actions/roll-up ─────────────────────────────────────────────────────
 // Org-wide roll-up of OPEN action items grouped by the element and its library
 // owner (docs/security-actions.md, decision #2 — the derived cross-system view
@@ -565,6 +658,8 @@ router.get('/', canRead, async (req, res, next) => {
 // owner instead — the person actually doing the work, which is what the list is
 // for. Only items on ACCEPTED (planned/in_progress) actions that are not yet
 // completed. Defined before GET /:id so it isn't shadowed.
+// Returns: 200 { controls: [...], components: [...], summary }.
+// Note: not department-scoped; IAM and IAO see every department's items.
 router.get('/roll-up', canRead, async (req, res, next) => {
   try {
     const params = [];
@@ -596,36 +691,38 @@ router.get('/roll-up', canRead, async (req, res, next) => {
        ORDER BY sys.name
     `, params);
 
+    // Group the item rows by the element they fix. Control items still appear
+    // for history (no new ones are created since v154).
     const controls = new Map();
     const components = new Map();
-    for (const r of rows) {
+    for (const itemRow of rows) {
       const work = {
-        item_id: r.item_id, action_id: r.action_id, change_kind: r.change_kind,
+        item_id: itemRow.item_id, action_id: itemRow.action_id, change_kind: itemRow.change_kind,
         // The action the item belongs to, so the roll-up can open it: each line
         // used to be a dead end, though every item has an action detail page.
-        action_title: r.action_title, target_date: r.target_date, is_overdue: r.is_overdue,
-        status: r.status, system_id: r.system_id, system_name: r.system_name,
-        item_owner: r.item_owner_id ? { user_id: r.item_owner_id, name: r.item_owner_name } : null,
+        action_title: itemRow.action_title, target_date: itemRow.target_date, is_overdue: itemRow.is_overdue,
+        status: itemRow.status, system_id: itemRow.system_id, system_name: itemRow.system_name,
+        item_owner: itemRow.item_owner_id ? { user_id: itemRow.item_owner_id, name: itemRow.item_owner_name } : null,
       };
-      if (r.element_type === 'control') {
-        if (!controls.has(r.control_id)) controls.set(r.control_id, {
-          control_id: r.control_id, title: r.control_title, framework_ref: r.framework_ref,
-          library_owner: r.control_owner_id ? { user_id: r.control_owner_id, name: r.control_owner_name } : null,
+      if (itemRow.element_type === 'control') {
+        if (!controls.has(itemRow.control_id)) controls.set(itemRow.control_id, {
+          control_id: itemRow.control_id, title: itemRow.control_title, framework_ref: itemRow.framework_ref,
+          library_owner: itemRow.control_owner_id ? { user_id: itemRow.control_owner_id, name: itemRow.control_owner_name } : null,
           systems: [],
         });
-        controls.get(r.control_id).systems.push(work);
+        controls.get(itemRow.control_id).systems.push(work);
       } else {
-        if (!components.has(r.component_id)) components.set(r.component_id, {
-          component_id: r.component_id, name: r.component_name, component_type: r.component_type,
+        if (!components.has(itemRow.component_id)) components.set(itemRow.component_id, {
+          component_id: itemRow.component_id, name: itemRow.component_name, component_type: itemRow.component_type,
           library_owner: null,   // the catalogue has no owner — see the note above
 
           systems: [],
         });
-        components.get(r.component_id).systems.push(work);
+        components.get(itemRow.component_id).systems.push(work);
       }
     }
-    const ctlOut = [...controls.values()].map(x => ({ ...x, systems_count: x.systems.length }));
-    const cmpOut = [...components.values()].map(x => ({ ...x, systems_count: x.systems.length }));
+    const ctlOut = [...controls.values()].map(entry => ({ ...entry, systems_count: entry.systems.length }));
+    const cmpOut = [...components.values()].map(entry => ({ ...entry, systems_count: entry.systems.length }));
     res.json({
       controls: ctlOut,
       components: cmpOut,
@@ -637,12 +734,16 @@ router.get('/roll-up', canRead, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ── GET /actions/:id ──────────────────────────────────────────────────────────
 // Full detail for one security action — base + lifecycle fields, linked risks
-// (with click-through ids), controls and components. Replaces the CISO-only
-// GET /governance/sap/actions/:id. LEFT JOINs the plan so proposed actions load.
+// (with click-through ids), remediation items and the notes. Replaces the
+// CISO-only GET /governance/sap/actions/:id.
 //
 // RACI read-gate: dept-scoped roles may only open an action that sits on a risk
 // in their department or on a shared system (same shape as GET /risks/:id).
+// Returns: 200 the action with risks, items, items_done, notes and
+//   update_required_meeting_date. Errors: 404 not found; 403 outside the
+//   reader's department (IAM/IAO with isolation on).
 // Defined LAST so it does not shadow the static routes above.
 
 router.get('/:id', canRead, async (req, res, next) => {
@@ -707,10 +808,11 @@ router.get('/:id', canRead, async (req, res, next) => {
     // every action that is not about a risk, since .some() over none is false.
     if (isDepartmentIsolationEnabled() && isDeptScoped(role)) {
       const myDept = await getUserDepartment(userId);
-      const { rows: vis } = await query(
+      const { rows: visibility } = await query(
+        // A one-row query that only asks the department question of this action.
         `SELECT ${inDepartmentSql('$2', 'x')} AS visible FROM (SELECT $1::uuid AS id) x`,
         [id, myDept]);
-      if (!vis[0].visible) return res.status(403).json({ error: 'Forbidden.' });
+      if (!visibility[0].visible) return res.status(403).json({ error: 'Forbidden.' });
     }
 
     // The action's remediation items — the same shape GET /risks/:id/actions
@@ -772,28 +874,28 @@ router.get('/:id', canRead, async (req, res, next) => {
         ? { user_id: n.author_user_id, name: n.author_name, role: n.author_role } : null,
     }));
 
-    const items = itemRows.map(it => ({
-      id: it.id,
-      element_type: it.element_type,
-      change_kind: it.change_kind,
-      status: it.status,
-      control_id: it.control_id,
-      component_id: it.component_id,
-      system: { id: it.system_id, name: it.system_name, owner_user_id: it.system_owner_user_id },
-      label: it.element_type === 'control' ? it.control_title : it.component_name,
-      framework_ref: it.framework_ref,
-      component_type: it.component_type,
-      owner: it.owner_user_id
-        ? { user_id: it.owner_user_id, name: it.owner_name, role: it.owner_role } : null,
-      target: it.element_type === 'control'
-        ? { c: it.target_p_c, i: it.target_p_i, a: it.target_p_a } : null,
-      confirmed: it.confirmed_p_c != null
-        ? { c: it.confirmed_p_c, i: it.confirmed_p_i, a: it.confirmed_p_a } : null,
-      comment: it.comment,
-      completed_by: it.completed_by
-        ? { user_id: it.completed_by, name: it.completed_by_name, role: it.completed_by_role } : null,
-      completed_at: it.completed_at,
-      notes: notes.filter(n => n.item_id === it.id),
+    const items = itemRows.map(itemRow => ({
+      id: itemRow.id,
+      element_type: itemRow.element_type,
+      change_kind: itemRow.change_kind,
+      status: itemRow.status,
+      control_id: itemRow.control_id,
+      component_id: itemRow.component_id,
+      system: { id: itemRow.system_id, name: itemRow.system_name, owner_user_id: itemRow.system_owner_user_id },
+      label: itemRow.element_type === 'control' ? itemRow.control_title : itemRow.component_name,
+      framework_ref: itemRow.framework_ref,
+      component_type: itemRow.component_type,
+      owner: itemRow.owner_user_id
+        ? { user_id: itemRow.owner_user_id, name: itemRow.owner_name, role: itemRow.owner_role } : null,
+      target: itemRow.element_type === 'control'
+        ? { c: itemRow.target_p_c, i: itemRow.target_p_i, a: itemRow.target_p_a } : null,
+      confirmed: itemRow.confirmed_p_c != null
+        ? { c: itemRow.confirmed_p_c, i: itemRow.confirmed_p_i, a: itemRow.confirmed_p_a } : null,
+      comment: itemRow.comment,
+      completed_by: itemRow.completed_by
+        ? { user_id: itemRow.completed_by, name: itemRow.completed_by_name, role: itemRow.completed_by_role } : null,
+      completed_at: itemRow.completed_at,
+      notes: notes.filter(n => n.item_id === itemRow.id),
     }));
 
     res.json({

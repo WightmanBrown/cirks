@@ -10,9 +10,14 @@
 // apiKeyAuth (don't also accept a JWT, to keep one identity per request). Otherwise
 // fall through to the JWT path.
 
+// Exports the middleware function. Used by routes/knowledge/index.js only.
+// Touches no table itself. Note the header test is "present at all": an empty
+// X-API-Key header is falsy and falls through to the JWT check.
+
 const authenticate = require('./authenticate');
 const apiKeyAuth   = require('./apiKeyAuth');
 
+/** Standard Express middleware: hands the request to apiKeyAuth or authenticate. */
 function authenticateAny(req, res, next) {
   if (req.headers['x-api-key']) {
     return apiKeyAuth(req, res, next);

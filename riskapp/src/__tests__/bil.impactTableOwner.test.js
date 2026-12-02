@@ -22,7 +22,8 @@ const request = require('supertest');
 
 jest.mock('../db/pool', () => {
   const mockQuery = jest.fn();
-  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery };
+  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery,
+           withActor: (_actor, fn) => fn({ query: mockQuery }) };
 });
 jest.mock('../middleware/requestLogger', () => {
   return (req, res, next) => { res.on('finish', () => {}); next(); };

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/patternFixtures.js — test data only, imported by
+// PatternDiagram.test.jsx, pages/SecuritySolutionsPage.test.jsx and
+// pages/SecuritySolutionPatternsPage.test.jsx. Not used by the app.
 
 // Test fixtures: P5 as GET /controls/solution-patterns returns it, and CrowdStrike
 // EDR's fit against it in Misty Isles (no policy, the agent degraded on one system).
@@ -16,6 +20,8 @@ export const P5 = {
   ],
 };
 
+// The derived `pattern_fit` of a solution against P5, as
+// GET /controls/solutions returns it on each solution.
 export const EDR_FIT = {
   pattern: 'P5', state: 'incomplete', missing: ['Policy'], also: [{ id: 'p4', name: 'Detective Monitoring' }],
   slots: [

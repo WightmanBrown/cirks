@@ -24,6 +24,16 @@ import { DateField } from './DateField';
 // Reviewing coverage belongs on the risk, where every edit has somewhere to
 // land and the panel shows its effect on the score. The wizard now ends by
 // taking the analyst straight there.
+//
+// RiskCreateModal — the "Register risk" wizard: system, then threat with its
+// likelihood and rationale, then (optionally) the same risk on more systems.
+// Opened from the risk register (RiskSummaryPage), a system's page (its
+// "Assess" button on an identified threat) and a threat's page.
+// API: getSystems, getThreats, getUsers (to name the derived owner),
+// getSystem (GET /systems/:id, for its impact and department), getRiskGap
+// (GET /risks/gap, for the duplicate check and the gap signature) and
+// createRisk (POST /risks, once per system).
+// gapSignature is exported for RiskCreateModal.test.jsx.
 const STEP_SYSTEM = 1, STEP_THREAT = 2, STEP_REPLICATE = 3;
 const STEP_TITLES = [
   { label: 'System', helpKey: 'risk_create.step_system' },
@@ -63,6 +73,7 @@ export function gapSignature(g) {
   return parts.sort().join('|');
 }
 
+// StepIndicator — the numbered steps across the top, ticked once passed.
 function StepIndicator({ step }) {
   return (
     <div className={styles.stepper}>
@@ -86,9 +97,11 @@ function StepIndicator({ step }) {
 
 // `initialSystemId` / `initialThreatId` let the modal be opened already pointed
 // at a system × threat pair — used by the "Assess" action on a system's
-// identified-but-unassessed threats, which knows both up front. With both
-// supplied the wizard opens at the gap step, since the first two steps would
-// only ask the caller to re-pick what it already chose.
+// identified-but-unassessed threats, which knows both up front. With a system
+// supplied the wizard opens at the threat step (there is no gap step any more):
+// step 1 would only ask the caller to re-pick what it already chose.
+// Props: onClose; onCreated(riskId) — called with the new risk, or with the
+// existing one when the analyst chooses to open it instead.
 export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', initialThreatId = '' }) {
   const [systems, setSystems] = useState([]);
   const [threats, setThreats] = useState([]);
@@ -118,19 +131,23 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
   const [gap, setGap] = useState(null);
 
   // Replicate step: same threat + probability applied to more systems.
-  // `sig`, not `matches`: the primary gap is now editable on step 3, so a verdict
-  // frozen at add-time goes stale the moment the analyst corrects the record and
-  // comes back. Store each replica's own signature and compare on render.
+  // Each replica keeps its own signature (`sig`) and is compared with the
+  // primary's on render, rather than storing a verdict when it is added. (This
+  // was written when the primary gap could be edited on step 3; that step has
+  // gone, but the comparison on render is still the safer shape.)
   const [replicas, setReplicas] = useState([]); // [{ system_id, name, department_name, owner_id, sig, rationale, loading }]
   const [addSysId, setAddSysId] = useState('');
 
-  const set = (k, v) => {
+  // Change one form field. Clears any error; changing the system or threat
+  // also clears the duplicate warning until the new pair is checked.
+  const setField = (k, v) => {
     setError('');
     // Only a different pair can clear a duplicate; typing a rationale cannot.
     if (k === 'system_id' || k === 'threat_id') setExistingRiskId(null);
     setForm((f) => ({ ...f, [k]: v }));
   };
 
+  // The pick lists, once. A failed list is left empty.
   useEffect(() => {
     getSystems().then((d) => setSystems(d.systems || d)).catch(() => {});
     getThreats().then(setThreats).catch(() => {});
@@ -149,17 +166,19 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
   // Prefill probability from the threat's baseline hint.
   useEffect(() => {
     if (!form.threat_id) return;
-    const t = threats.find((x) => x.id === form.threat_id);
-    if (!t) return;
+    const threat = threats.find((x) => x.id === form.threat_id);
+    if (!threat) return;
     setForm((f) => ({
       ...f,
-      probability_c: t.probability_c ?? f.probability_c,
-      probability_i: t.probability_i ?? f.probability_i,
-      probability_a: t.probability_a ?? f.probability_a,
+      probability_c: threat.probability_c ?? f.probability_c,
+      probability_i: threat.probability_i ?? f.probability_i,
+      probability_a: threat.probability_a ?? f.probability_a,
     }));
   }, [form.threat_id, threats]);
 
-  // Derive the control/component gap once both system + threat are chosen.
+  // Derive the control/component gap once both system + threat are chosen. The
+  // same call says whether a risk already exists for the pair. `cancelled`
+  // drops the answer for a pair the analyst has already moved off.
   useEffect(() => {
     if (!form.system_id || !form.threat_id) { setGap(null); return; }
     let cancelled = false;
@@ -173,6 +192,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
     return () => { cancelled = true; };
   }, [form.system_id, form.threat_id]);
 
+  // Systems by department, then name, for both pickers.
   const sortedSystems = useMemo(() => [...systems].sort((a, b) =>
     (a.department_name || '').localeCompare(b.department_name || '') || (a.name || '').localeCompare(b.name || '')), [systems]);
 
@@ -197,13 +217,18 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
     return { name: '—', why: `${dept} has no Information Asset Owner and no SIRO is configured.` };
   }, [systemDetail, users]);
 
+  // The score each dimension would have: likelihood × the system's impact (null
+  // where the system has no impact on it yet). maxScore is the worst of the three.
   const scoreOf = (dim) => (systemDetail?.[`impact_${dim}`] ? form[`probability_${dim}`] * systemDetail[`impact_${dim}`] : null);
   const maxScore = systemDetail ? Math.max(scoreOf('c') || 0, scoreOf('i') || 0, scoreOf('a') || 0) : null;
 
   // The primary risk's gap signature — replicas compare against it.
   const primarySig = useMemo(() => gapSignature(gap), [gap]);
+  // Kept on each replica as owner_id, but never sent: the API derives the owner.
   const iaoForDept = (deptId) => users.find((u) => u.department_id === deptId && u.role === 'information_asset_owner')?.id || '';
 
+  // Add a system to replicate to: shown at once as "comparing gap…", then
+  // given its signature and duplicate flag. A matching gap copies the rationale.
   async function addReplica(systemId) {
     if (!systemId || systemId === form.system_id || replicas.some((r) => r.system_id === systemId)) return;
     const sys = systems.find((s) => s.id === systemId);
@@ -212,13 +237,13 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
       owner_id: iaoForDept(sys?.department_id), sig: null, rationale: '', loading: true,
     }]);
     try {
-      const g = await getRiskGap(systemId, form.threat_id);
-      const sig = gapSignature(g);
+      const replicaGap = await getRiskGap(systemId, form.threat_id);
+      const sig = gapSignature(replicaGap);
       // The same answer the primary pair gets, for free: a system that already
       // carries this risk cannot take another, and saying so here beats a
       // "likely already exist" at the end of a batch.
       setReplicas((prev) => prev.map((r) => r.system_id === systemId
-        ? { ...r, sig, existingRiskId: g.existing_risk_id || null,
+        ? { ...r, sig, existingRiskId: replicaGap.existing_risk_id || null,
             rationale: sig === primarySig ? form.rationale : '', loading: false } : r));
     } catch {
       // Unknown signature — never equal to the primary's, so it reads as
@@ -230,6 +255,8 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
   const removeReplica = (id) => setReplicas((prev) => prev.filter((r) => r.system_id !== id));
   const setReplicaRationale = (id, val) => setReplicas((prev) => prev.map((r) => (r.system_id === id ? { ...r, rationale: val } : r)));
 
+  // Whether each step's Next is allowed, and whether Register is: every risk
+  // that will be created needs a rationale, and nothing may still be loading.
   const canNext = {
     [STEP_SYSTEM]: !!form.system_id,
     [STEP_THREAT]: !!form.threat_id && !!form.rationale.trim() && !existingRiskId,
@@ -251,19 +278,21 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
       ...replicas.filter((r) => !r.existingRiskId)
                  .map((r) => ({ system_id: r.system_id, rationale: r.rationale, name: r.name })),
     ];
-    if (jobs.some((j) => !j.rationale.trim())) { setError('Every risk needs a rationale.'); return; }
+    if (jobs.some((job) => !job.rationale.trim())) { setError('Every risk needs a rationale.'); return; }
     setSaving(true);
     const results = [];
-    for (const j of jobs) {
+    // One at a time, in order, so results[0] is always the primary risk. A
+    // failure does not stop the rest: each system's risk stands on its own.
+    for (const job of jobs) {
       try {
         const { id } = await createRisk({
-          system_id: j.system_id, threat_id: form.threat_id,
+          system_id: job.system_id, threat_id: form.threat_id,
           probability_c: form.probability_c, probability_i: form.probability_i, probability_a: form.probability_a,
-          rationale: j.rationale, review_date: form.review_date || null,
+          rationale: job.rationale, review_date: form.review_date || null,
         });
         results.push({ ok: true, id });
       } catch (err) {
-        results.push({ ok: false, name: j.name,
+        results.push({ ok: false, name: job.name,
           error: err.response?.data?.error || 'failed',
           existingId: err.response?.data?.existing_risk_id || null });
       }
@@ -300,7 +329,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
           {step === STEP_SYSTEM && (
             <div className={styles.fieldGroup}>
               <label className={styles.fieldLabel}>System at risk <span className={styles.req}>*</span></label>
-              <select className={styles.select} value={form.system_id} onChange={(e) => set('system_id', e.target.value)} autoFocus>
+              <select className={styles.select} value={form.system_id} onChange={(e) => setField('system_id', e.target.value)} autoFocus>
                 <option value="">— select the system this risk affects —</option>
                 {sortedSystems.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -321,7 +350,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
             <>
               <div className={styles.fieldGroup}>
                 <label className={styles.fieldLabel}>Threat <span className={styles.req}>*</span></label>
-                <select className={styles.select} value={form.threat_id} onChange={(e) => set('threat_id', e.target.value)} autoFocus>
+                <select className={styles.select} value={form.threat_id} onChange={(e) => setField('threat_id', e.target.value)} autoFocus>
                   <option value="">— select the threat —</option>
                   {threats.map((t) => (
                     <option key={t.id} value={t.id}>{t.name}{t.threat_category ? ` (${t.threat_category})` : ''}</option>
@@ -334,7 +363,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
                 {['c', 'i', 'a'].map((dim) => (
                   <div key={dim} className={styles.probRow}>
                     <span className={styles.probDim}>{dim === 'c' ? 'Confidentiality' : dim === 'i' ? 'Integrity' : 'Availability'}</span>
-                    <ChipSelector value={form[`probability_${dim}`]} onChange={(v) => set(`probability_${dim}`, v)} wordScale="probability" />
+                    <ChipSelector value={form[`probability_${dim}`]} onChange={(v) => setField(`probability_${dim}`, v)} wordScale="probability" />
                     {scoreOf(dim) != null && <RatingChip value={scoreOf(dim)} scale="risk" variant="number" />}
                   </div>
                 ))}
@@ -351,7 +380,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
                 </div>
                 <div className={styles.fieldGroup}>
                   <label className={styles.fieldLabel}>Review date</label>
-                  <DateField className={styles.inputDate} value={form.review_date} onChange={(e) => set('review_date', e.target.value)} />
+                  <DateField className={styles.inputDate} value={form.review_date} onChange={(e) => setField('review_date', e.target.value)} />
                 </div>
               </div>
             </>
@@ -404,8 +433,9 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
             </div>
           )}
 
-          {/* Rationale carries across steps 1–3 — it's where the analyst's
-              thinking lives, editable from the moment they start. */}
+          {/* Rationale carries across steps 1–2 — it's where the analyst's
+              thinking lives, editable from the moment they start. It is hidden
+              on the Replicate step, where each replica has its own. */}
           {step < STEP_REPLICATE && (
             <div className={`${styles.fieldGroup} ${styles.rationaleGroup}`}>
               <label className={styles.fieldLabel}>
@@ -419,7 +449,7 @@ export function RiskCreateModal({ onClose, onCreated, initialSystemId = '', init
                 className={styles.textarea}
                 rows={4}
                 value={form.rationale}
-                onChange={(e) => set('rationale', e.target.value)}
+                onChange={(e) => setField('rationale', e.target.value)}
                 placeholder="e.g. None of the phishing controls (awareness training, MFA, monitoring) are present on this system, so a phished credential would go undetected…"
               />
             </div>

@@ -25,14 +25,24 @@ const { isDepartmentIsolationEnabled } = require('../../auth/permissions');
  *   in_progress (1) > planned (2) > deferred (3)
  *   completed and cancelled actions are excluded from this pick.
  *
- * Role scoping:
- *   Global roles  (ciso, risk_analyst, meeting_secretary) — all risks
- *   IAM + IAO     (dept-scoped roles)                      — own department only
+ * Role scoping (after the route's risk_heatmap.read guard):
+ *   Global roles  (GLOBAL_ROLES below: admin, ciso, risk_analyst,
+ *                  meeting_secretary, soc_analyst, security_architect) — all risks
+ *   IAM + IAO     (dept-scoped roles) — own department's systems, plus every
+ *                  shared system (systems.is_shared) whatever its department
  *   Other roles                                            — 403
+ *   With department isolation switched off, every role that passed the guard
+ *   sees all risks.
  *
  * IAO was previously identity-scoped (own assigned risks); it now reads its
- * whole department like IAM — the dept-head accountability model. See memory
- * project_access_scoping.
+ * whole department like IAM — the dept-head accountability model.
+ *
+ * Tables/views read: risks, systems, departments, threats, information_assets,
+ * v_department_risk_owner (who owns each department's risks),
+ * security_action_risks + security_actions (the "best" open action),
+ * v_risk_target_probability (the probability the planned work should reach),
+ * v_control_presence + control_threats + controls (counts of controls in place
+ * against the risk's threat, by type). Read only.
  */
 
 // Mitigation priority expression — lower number = higher priority
@@ -47,9 +57,21 @@ const MITIGATION_PRIORITY = `
 
 /**
  * Build the core SELECT for a given validation_status filter.
+ * Both fragments are fixed strings written in this file, never user input
+ * (the department id itself goes in as $1).
  *
  * @param {string}      statusClause  SQL fragment for the WHERE status condition
- * @param {string|null} deptClause    e.g. 'AND ia.department_id = $1', or ''
+ * @param {string|null} deptClause    e.g. 'AND sys.department_id = $1', or ''
+ *
+ * Fields worth knowing:
+ *   department / department_name — the same value twice (older and newer name)
+ *   inherent_prob_*   — probability before any controls; falls back to the
+ *                       current probability when never recorded
+ *   residual_impact_* — kept for the frontend; always the system's impact now
+ *   pdcd_*            — how many controls of each type (preventive, detective,
+ *                       corrective, deterrent) are present on the system and
+ *                       linked to this risk's threat, ignoring 'not_applicable'
+ *   tgt_p_*           — target probability (see the comments in the SQL)
  */
 function buildSQL(statusClause, deptClause = '') {
   return `
@@ -155,6 +177,8 @@ const DEPT_SCOPED_ROLES = new Set(['information_asset_manager', 'information_ass
  * @param {'current'|'future'} view
  */
 function makeHandler(view) {
+  // 'current' = risks the CISO has validated; 'future' = those still in the
+  // validation queue (pending, or returned to the analyst).
   const statusClause = view === 'current'
     ? `r.validation_status = 'validated'`
     : `r.validation_status IN ('pending', 'returned')`;

@@ -621,11 +621,13 @@ INSERT INTO public.role_permissions VALUES ('risk_analyst', 'reports.read', 'all
 INSERT INTO public.role_permissions VALUES ('risk_analyst', 'reports.department', 'all_depts');
 
 -- ── SoD rules (v65; all disabled by default) ──
-INSERT INTO public.sod_rules VALUES ('risk.validate', 'A risk may not be validated by the person who identified it', false);
-INSERT INTO public.sod_rules VALUES ('action.complete', 'An action may not be marked complete by the person who created it', false);
-INSERT INTO public.sod_rules VALUES ('exception.accept', 'A risk exception may not be accepted by the risk owner (the owning department''s IAO)', false);
-INSERT INTO public.sod_rules VALUES ('impact_table.publish', 'An impact table may not be published by its creator (maker-checker)', false);
-INSERT INTO public.sod_rules VALUES ('role.grant', 'A user may not grant a role to themselves', false);
+-- All five ship ON (v186), so the suites run against what installs run.
+INSERT INTO public.sod_rules (key, description, enabled) VALUES
+  ('risk.validate',        'A risk may not be validated by the person who identified it', true),
+  ('action.complete',      'An action may not be marked complete by the person who created it', true),
+  ('exception.accept',     'An exception may not be accepted by the owner of what it is about (the department''s risk owner, or a document''s owner)', true),
+  ('impact_table.publish', 'An impact table may not be published by the person who created it (maker-checker)', true),
+  ('role.grant',           'A user may not grant a role to themselves', true);
 
 -- v164: every fixture account has a known password, so none reads "sign-in
 -- locked" (password_set_at NULL is what a new or imported account starts with).

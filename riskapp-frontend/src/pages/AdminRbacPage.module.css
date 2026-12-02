@@ -131,3 +131,16 @@
   background: var(--bg-inset); color: var(--text-secondary);
   border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 2px 6px;
 }
+
+/* Separation of duties: the last change, and the reason asked before a change (H-22). */
+.sodChanged { margin: 4px 0 0 23px; color: var(--text-muted); font-size: var(--text-hint); }
+.sodReason { margin: 8px 0 4px 23px; display: flex; flex-direction: column; gap: 6px; }
+.sodReason label { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-hint); }
+.sodReason textarea { font: inherit; font-size: var(--text-body); padding: 6px 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); }
+.sodReasonButtons { display: flex; gap: 8px; }
+.cancelBtn {
+  font: inherit; font-size: var(--text-body);
+  padding: 6px 16px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: transparent; color: var(--text-secondary); cursor: pointer;
+}

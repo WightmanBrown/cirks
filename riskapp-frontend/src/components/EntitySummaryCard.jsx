@@ -11,6 +11,14 @@ import styles from './EntitySummaryCard.module.css';
  * slot (CIA chips, risk pill…), and the "Open details →" footer. Everything
  * specific to an entity — banners, the CIA contribution table, body rows — is
  * passed as children between the header and the footer.
+ *
+ * Used by AssetSummaryCard, SystemSummaryCard, ServiceSummaryCard and
+ * SecuritySolutionSummaryCard. No API calls.
+ * The title ends with <EntityKind> ("Payroll - system"): CLAUDE.md, title
+ * convention.
+ * Props: name, kind (lowercase singular noun), meta (a block under the title),
+ * rightSlot, openHref (shows "Open details →" — given in a list unfold, left
+ * out on the detail page itself), children, helpKey, helpPlacement.
  */
 // `helpKey` adds an ⓘ after the title; each card passes its own literal key.
 export function EntitySummaryCard({ name, kind, meta, rightSlot, openHref, children, helpKey = null, helpPlacement = 'bottom' }) {

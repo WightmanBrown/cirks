@@ -17,7 +17,19 @@ import styles from './ObjectiveDecision.module.css';
 // A failed save KEEPS what was typed and says so. The SoA page used to roll a
 // failure back to the server's last values and lost someone's afternoon of edits;
 // that lesson moved here with the editing.
+//
+// Used by pages/ControlDetailPage.jsx (the control objective page), which also
+// shows ImplementationView. The forms report what was saved through
+// onSaved(...) so the page can update without a reload.
+// API: updateSoaEntry (PATCH /soa/:id), getScopes (GET /scopes),
+// updateControl (PATCH /controls/:id, for `delivery`), rateControl
+// (PATCH /controls/:id/rate).
 
+// DecisionForm — does the objective apply, where, why, and its drivers.
+// Props: controlId; soa (the objective's SoA entry: decided, applicable,
+// justification, drivers, scopes); treatsLine (a ready-made reason naming the
+// threats it treats, offered as a one-click "Use:"); onSaved(entry, controlStatus);
+// onCancel. An undecided objective starts at "it applies".
 export function DecisionForm({ controlId, soa, treatsLine, onSaved, onCancel }) {
   const [applies, setApplies] = useState(soa?.decided ? !!soa.applicable : true);
   const [why, setWhy]         = useState(soa?.justification ?? '');
@@ -29,21 +41,26 @@ export function DecisionForm({ controlId, soa, treatsLine, onSaved, onCancel }) 
   const [busy, setBusy]       = useState(false);
   const [err, setErr]         = useState('');
 
+  // The scopes that can be chosen; with none drawn, "Only in these scopes" is disabled.
   useEffect(() => {
     getScopes().then(d => setAllScopes(d.scopes || [])).catch(() => setAllScopes([]));
   }, []);
-  const toggleScope = (id) => setScopeIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const toggleScope = (id) => setScopeIds(prev => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
 
-  const toggle = (d) => setDrivers(prev => { const n = new Set(prev); n.has(d) ? n.delete(d) : n.add(d); return n; });
+  // Add or remove a driver (a new Set each time, so React sees the change).
+  const toggle = (d) => setDrivers(prev => { const next = new Set(prev); next.has(d) ? next.delete(d) : next.add(d); return next; });
 
+  // Check what the API would refuse, then save. An exclusion needs a reason; an
+  // empty scope list means the whole organisation, so narrowing needs one scope.
   async function save() {
     if (!applies && !why.trim()) { setErr('Say why it does not apply — an exclusion needs a reason.'); return; }
     if (applies && narrowed && scopeIds.size === 0) { setErr('Choose at least one scope, or apply it to the whole organisation.'); return; }
     setBusy(true); setErr('');
     try {
       const body = { applicable: applies, justification: why, drivers: [...drivers] };
-      if (applies) body.scope_ids = narrowed ? [...scopeIds] : [];
+      if (applies) body.scope_ids = narrowed ? [...scopeIds] : [];  // [] = whole organisation
       const res = await updateSoaEntry(controlId, body);
+      // The entry as the page will now show it, with the scope names it needs.
       const scopes = applies && narrowed ? allScopes.filter(s => scopeIds.has(s.id)).map(({ id, name }) => ({ id, name })) : [];
       onSaved({ ...body, decided: true, scopes }, res.control_status);
     } catch (e) {
@@ -85,6 +102,7 @@ export function DecisionForm({ controlId, soa, treatsLine, onSaved, onCancel }) 
         <textarea className={styles.input} rows={2} value={why} onChange={e => setWhy(e.target.value)}
                   placeholder={applies ? 'e.g. Required by our information risk management policy' : 'e.g. We hold no cardholder data'} />
       </label>
+      {/* Offer the threat-based reason, which also adds the 'risk' driver. */}
       {applies && treatsLine && why.trim() !== treatsLine && (
         <button type="button" className={styles.linkBtn} onClick={() => { setWhy(treatsLine); setDrivers(p => new Set(p).add('risk')); }}>
           Use: “{treatsLine}”
@@ -110,6 +128,11 @@ export function DecisionForm({ controlId, soa, treatsLine, onSaved, onCancel }) 
   );
 }
 
+// ImplementationForm — how our control meets the objective: how it is
+// delivered, its implementation status (typed, unless it is delivered on each
+// system), a one-line description, and its effectiveness rating with evidence.
+// Props: controlId, soa (the SoA entry), control (the control record),
+// onSaved(patch) where patch is { soa?, control? } — only what changed.
 export function ImplementationForm({ controlId, soa, control, onSaved }) {
   const [delivery, setDelivery] = useState(control?.delivery ?? null);
   // The STATED value — what a person typed. For a control delivered on each
@@ -117,26 +140,31 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
   const statedStatus = soa?.stated_status ?? soa?.implementation_status ?? 'not_implemented';
   const [status, setStatus] = useState(statedStatus);
   const [how, setHow]       = useState(soa?.implementation_description ?? '');
-  const [level, setLevel]   = useState(control?.effectiveness ?? 0);
+  const [level, setLevel]   = useState(control?.effectiveness ?? 0);  // 0 = no rating chosen
   const [evidence, setEvidence] = useState(control?.effectiveness_notes ?? '');
   const [busy, setBusy]     = useState(false);
   const [err, setErr]       = useState('');
   const [done, setDone]     = useState('');
 
+  // What has changed since the form opened decides what is sent: each part has
+  // its own endpoint. `derived`: delivered on each system, so the status follows
+  // the systems and is not typed.
   const derived = delivery === 'system';
   const statusChanged = !derived && status !== statedStatus;
   const implChanged = statusChanged || how !== (soa?.implementation_description ?? '');
   const ratingChanged = level !== (control?.effectiveness ?? 0) || evidence !== (control?.effectiveness_notes ?? '');
   const deliveryChanged = delivery !== (control?.delivery ?? null);
 
+  // Save each changed part in turn. A rating needs evidence. The three calls are
+  // separate: if a later one fails, the earlier ones have already been saved.
   async function save() {
     if (ratingChanged && level && !evidence.trim()) { setErr('Evidence is required for an effectiveness rating.'); return; }
     setBusy(true); setErr(''); setDone('');
     try {
       const patch = {};
       if (deliveryChanged) {
-        const r = await updateControl(controlId, { delivery });
-        Object.assign(patch, { control: { ...(patch.control || {}), delivery: r.control.delivery } });
+        const updated = await updateControl(controlId, { delivery });
+        Object.assign(patch, { control: { ...(patch.control || {}), delivery: updated.control.delivery } });
       }
       if (implChanged) {
         await updateSoaEntry(controlId, {
@@ -146,8 +174,8 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
           : { implementation_description: how || null } });
       }
       if (ratingChanged && level) {
-        const r = await rateControl(controlId, { effectiveness: level, effectiveness_notes: evidence.trim() });
-        Object.assign(patch, { control: { ...(patch.control || {}), ...r.control } });
+        const rated = await rateControl(controlId, { effectiveness: level, effectiveness_notes: evidence.trim() });
+        Object.assign(patch, { control: { ...(patch.control || {}), ...rated.control } });
       }
       onSaved(patch);
       setDone('Saved.');
@@ -176,6 +204,7 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
       {derived ? (
         <div className={styles.field}>
           <span className={styles.label}>Implementation status</span>
+          {/* The saved delivery, not the one just chosen: until it is saved there is no derived status to show. */}
           {control?.delivery === 'system' ? (
             <DerivedStatus soa={soa} />
           ) : (

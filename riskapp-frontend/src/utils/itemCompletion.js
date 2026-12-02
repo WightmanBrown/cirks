@@ -15,6 +15,12 @@
 // system owner, who is typically the person named Responsible on every item,
 // had no affordance anywhere in the product. A rule this easy to restate
 // slightly wrong is worth stating once.
+//
+// (The quoted rule leaves out admin; the server and PRIVILEGED_ITEM_ROLES below
+// both include it.)
+//
+// This only decides whether the button is shown. The API checks again, and
+// its refusal is shown under the item on the page that called it.
 
 /** Roles that may complete any item, regardless of who owns the system. */
 export const PRIVILEGED_ITEM_ROLES = ['ciso', 'risk_analyst', 'admin'];
@@ -36,6 +42,8 @@ export function mayCompleteItem({
 }) {
   if (!ACCEPTED_ACTION_STATUSES.includes(actionStatus)) return false;
   if (itemStatus === 'completed') return false;
+  // A 'withdrawn' item is not excluded here, so it passes the checks below;
+  // the API refuses to complete it.
   if (PRIVILEGED_ITEM_ROLES.includes(role)) return true;
   // Both ids must be present: two undefineds are not the same person.
   return Boolean(userId && systemOwnerUserId && userId === systemOwnerUserId);

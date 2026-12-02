@@ -2,6 +2,52 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// routes/services/index.js — business services (mounted at /api/v1/services).
+//
+// A business service is something a department delivers (payroll, a public
+// web portal) using one or more systems. Its C/I/A is never typed in: the
+// recompute_service_impact() trigger keeps business_services.confidentiality /
+// integrity / availability at the MAX of the information assets the service's
+// OWN department holds in the service's systems (plus shared assets). Linking
+// or unlinking a system here fires that trigger.
+//
+// A service can be marked shared; another department may then "adopt" it
+// (department_service_adoptions), and it appears in that department's list too.
+//
+// Routes:
+//   GET    /                        list (own department + adopted, or everything for org-wide roles)
+//   GET    /shared                  shared services owned by other departments (for adopting)
+//   POST   /                        create
+//   GET    /:id                     one service with impact tables, assets, systems, risks, actions
+//   GET    /:id/available-systems   picker: systems not yet linked, with this department's stake in each
+//   POST   /:id/systems             link a system
+//   DELETE /:id/systems/:sysId      unlink a system
+//   PUT    /:id                     edit
+//   POST   /:id/transfer            move the service to another department
+//   DELETE /:id                     delete (a real DELETE, not a soft delete)
+//   POST   /:id/adopt               adopt a shared service for a department
+//   DELETE /:id/adopt               stop adopting it (the caller's own department)
+//
+// Tables read: business_services, business_service_systems,
+//   department_service_adoptions, departments, users, systems, system_assets,
+//   information_assets, asset_impact_ratings, impact_tables,
+//   impact_table_bil_levels, impact_table_cia_levels, risks, threats,
+//   security_actions, security_action_items, security_action_risks.
+// Tables written: business_services, business_service_systems,
+//   department_service_adoptions.
+//
+// Who can use it (shipped defaults): services.read — admin, ciso,
+// risk_analyst, security_consultant, soc_analyst, security_architect, IAM, IAO;
+// services.write — admin, ciso, risk_analyst, security_consultant, IAM;
+// services.delete — admin, ciso, risk_analyst, security_consultant;
+// services.transfer — admin, ciso; services.adopt — admin, ciso,
+// risk_analyst, IAM. Several handlers ALSO check hard-coded role names
+// (see each one), which can disagree with an admin's RBAC changes.
+//
+// Audit: only POST /:id/transfer runs under withActor, so only it gives the
+// v106 accountability trigger an actor. PUT /:id can also change the manager
+// and department, and those audit rows are recorded without an actor.
+// This router does not use settleAfterWrite.
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const requireRole  = require('../../middleware/requireRole');
@@ -12,6 +58,8 @@ const { query, withActor }    = require('../../db/pool');
 const router = Router();
 router.use(authenticate);
 
+// Route guards: each answers 403 unless the caller's role holds the capability.
+// canEdit and canCreate are the same capability under two names.
 const canView   = requireCapability('services.read');
 const canEdit   = requireCapability('services.write');
 const canDelete = requireCapability('services.delete');
@@ -23,6 +71,8 @@ const canAdopt  = requireCapability('services.adopt');
 // whole-system figure across every department, so MIGNet at 5/5/5 would flatten
 // every service to 5/5/5. Mirrors recompute_service_impact exactly — see
 // docs/business-service-model.md.
+// SQL fragment, joined onto a query whose service alias is "bs". Produces
+// asset_cia.c_max / i_max / a_max.
 const ASSET_CIA_LATERAL = `
   LEFT JOIN LATERAL (
     SELECT MAX(ia.confidentiality) AS c_max,
@@ -39,6 +89,7 @@ const ASSET_CIA_LATERAL = `
 // The old path went service → assets → EVERY system holding those assets →
 // risks, so a service inherited risks from systems it had nothing to do with;
 // 30 of 31 assets sit in more than one system, so that was not a corner case.
+// SQL fragment as above; produces risk_rollup.max_risk_score.
 const RISK_LEVEL_LATERAL = `
   LEFT JOIN LATERAL (
     SELECT MAX(r.risk_score) AS max_risk_score
@@ -104,6 +155,15 @@ const LIST_COLS = `
   risk_rollup.max_risk_score`;
 
 // GET /services[?for_dept=:deptId]
+// Lists active services. Org-wide roles (or anyone when isolation is off) get
+// every service. Everyone else gets one department's: their own, or — for the
+// roles in canViewAny — the department named in ?for_dept. That list is the
+// department's own services plus the shared ones it has adopted
+// (adopted = TRUE on those rows).
+// Returns: 200 array of rows (LIST_COLS + adopted). An empty array when the
+//   caller has no department.
+// Note: risk_analyst is in canViewAny but not in isCrossDept, so with
+//   isolation on an analyst without ?for_dept sees only their own department.
 router.get('/', canView, async (req, res, next) => {
   try {
     // When department isolation is off (spreadsheet mode) there are no dept
@@ -127,12 +187,13 @@ router.get('/', canView, async (req, res, next) => {
       return res.json(rows);
     }
 
+    // The department whose list is wanted.
     let deptId;
     if (canViewAny && req.query.for_dept) {
       deptId = req.query.for_dept;
     } else {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
-      deptId = u[0]?.department_id;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+      deptId = userRows[0]?.department_id;
     }
     if (!deptId) return res.json([]);
 
@@ -146,6 +207,7 @@ router.get('/', canView, async (req, res, next) => {
        ${RISK_LEVEL_LATERAL}
        WHERE bs.department_id = $1 AND bs.is_active = TRUE
 
+       -- Shared services owned elsewhere that this department has adopted.
        UNION ALL
 
        SELECT ${LIST_COLS},
@@ -168,6 +230,9 @@ router.get('/', canView, async (req, res, next) => {
 });
 
 // GET /services/shared[?for_dept=:deptId]
+// Shared services owned by OTHER departments, with already_adopted saying
+// whether the department has adopted each. Used by the "adopt a service" picker.
+// Returns: 200 array.
 router.get('/shared', canView, async (req, res, next) => {
   try {
     const canViewAny = ['admin', 'security_consultant', 'ciso', 'risk_analyst', 'soc_analyst', 'security_architect'].includes(req.user.role);
@@ -175,9 +240,11 @@ router.get('/shared', canView, async (req, res, next) => {
     if (canViewAny && req.query.for_dept) {
       deptId = req.query.for_dept;
     } else {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
-      deptId = u[0]?.department_id;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+      deptId = userRows[0]?.department_id;
     }
+    // A caller with no department compares against the all-zero UUID, which
+    // matches nothing, so every shared service is returned and none is adopted.
     const effectiveDept = deptId || '00000000-0000-0000-0000-000000000000';
 
     const { rows } = await query(
@@ -218,7 +285,14 @@ router.get('/shared', canView, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /services
+// POST /services — create a service.
+// Body: name (required), description, is_shared, managed_by_user_id,
+//   department_id (honoured only for admin, ciso and security_consultant;
+//   everyone else creates in their own department).
+// The owning department (owner_department_id) starts as the same department.
+// Returns: 201 with the new row.
+// Errors: 400 no name, or no department could be found; 409 the name already
+//   exists in that department (unique-violation 23505).
 router.post('/', canCreate, async (req, res, next) => {
   try {
     const { name, description, is_shared, managed_by_user_id, department_id: bodyDeptId } = req.body;
@@ -228,8 +302,8 @@ router.post('/', canCreate, async (req, res, next) => {
     let deptId = canTargetAnyDept && bodyDeptId ? bodyDeptId : null;
 
     if (!deptId) {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
-      deptId = u[0]?.department_id;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+      deptId = userRows[0]?.department_id;
     }
     if (!deptId) return res.status(400).json({ error: 'department could not be determined' });
 
@@ -254,7 +328,13 @@ router.post('/', canCreate, async (req, res, next) => {
   }
 });
 
-// GET /services/:id — returns service with full impact_tables array (bil_levels, cia_levels, rating)
+// GET /services/:id — the service page's data in one row: the service's own
+// columns plus JSON arrays impact_tables (each with its BIL and C/I/A level
+// statements and the assets rated against it — rated_by_assets),
+// linked_information_assets, linked_systems, risk_paths, security_actions and
+// untreated_risks, and the asset-derived C/I/A.
+// Returns: 200 one object. Errors: 404 'Not found'.
+// Note: no department read scope, and a retired service is returned too.
 router.get('/:id', canView, async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -305,6 +385,7 @@ router.get('/:id', canView, async (req, res, next) => {
                       WHERE bss2.service_id = bs.id
                         AND (ia2.department_id = bs.department_id OR ia2.is_shared)
                     ) AS rated_by_assets
+                  -- Only tables at least one of the service's assets is rated against.
                   FROM impact_tables it
                   WHERE EXISTS (
                     SELECT 1
@@ -393,6 +474,7 @@ router.get('/:id', canView, async (req, res, next) => {
               (
                 SELECT COALESCE(json_agg(rp ORDER BY rp.risk_score DESC NULLS LAST), '[]'::json)
                 FROM (
+                  -- One row per (asset, system, threat): the highest-scoring risk for each.
                   SELECT DISTINCT ON (ia3.id, sys.id, r.threat_id)
                          r.id            AS risk_id,
                          r.risk_score    AS risk_score,
@@ -522,6 +604,8 @@ router.get('/:id', canView, async (req, res, next) => {
 // That grouping is the linking discipline made visible at the moment of
 // choosing, rather than left to the training material. See
 // docs/business-service-model.md.
+// Guarded by services.write: only someone who can link needs the picker.
+// Returns: 200 array of systems not yet linked to the service, most-relevant first.
 router.get('/:id/available-systems', canEdit, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -542,6 +626,8 @@ router.get('/:id/available-systems', canEdit, async (req, res, next) => {
              ) AS own_max_bil,
              (SELECT MAX(r.risk_score) FROM risks r
                WHERE r.system_id = s.id AND r.is_active) AS max_risk_score
+        -- CROSS JOIN with the one service row (bs.id = $1) so the subqueries can
+        -- use the service's department.
         FROM systems s
         CROSS JOIN business_services bs
         LEFT JOIN departments d ON d.id = s.department_id
@@ -554,7 +640,12 @@ router.get('/:id/available-systems', canEdit, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /services/:id/systems
+// POST /services/:id/systems — link a system to the service.
+// Body: system_id (required).
+// Returns: 204 (also when already linked).
+// Errors: 400 no system_id; 403/404 from the seat check (IAM: the service
+//   must be their department's). A system_id that does not exist is a
+//   foreign-key error and surfaces as a 500.
 router.post('/:id/systems', canEdit, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'business_services', id: req.params.id });
@@ -571,7 +662,9 @@ router.post('/:id/systems', canEdit, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// DELETE /services/:id/systems/:sysId
+// DELETE /services/:id/systems/:sysId — unlink a system; the trigger
+// re-derives the service's impact. Returns 204 whether or not it was linked.
+// Errors: 403/404 from the seat check.
 router.delete('/:id/systems/:sysId', canEdit, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'business_services', id: req.params.id });
@@ -583,16 +676,25 @@ router.delete('/:id/systems/:sysId', canEdit, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PUT /services/:id — edit a service.
+// Body (all optional): name, description, is_shared, rating_rationale,
+//   managed_by_user_id (null clears it; absent leaves it), department_id
+//   (admin and ciso only; moves both department_id and owner_department_id).
+// Only the owning department may edit, unless the caller is admin or ciso.
+// Returns: 200 the updated row.
+// Errors: 404 no such service; 403 not the owning department.
+// Fields use COALESCE, so an empty string or null leaves the old value: a
+// description cannot be cleared through this route.
 router.put('/:id', canEdit, async (req, res, next) => {
   try {
-    const { rows: svc } = await query(
+    const { rows: serviceRows } = await query(
       'SELECT owner_department_id FROM business_services WHERE id=$1', [req.params.id]
     );
-    if (!svc.length) return res.status(404).json({ error: 'Not found' });
+    if (!serviceRows.length) return res.status(404).json({ error: 'Not found' });
 
-    const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+    const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
     const canManageAnyDept = ['admin', 'ciso'].includes(req.user.role);
-    if (!canManageAnyDept && u[0]?.department_id !== svc[0].owner_department_id)
+    if (!canManageAnyDept && userRows[0]?.department_id !== serviceRows[0].owner_department_id)
       return res.status(403).json({ error: 'only the owning department can edit this service' });
 
     const { name, description, is_shared, rating_rationale, managed_by_user_id, department_id: newDeptId } = req.body;
@@ -622,7 +724,13 @@ router.put('/:id', canEdit, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// POST /services/:id/transfer — move service to a new department
+// POST /services/:id/transfer — move a service to another department.
+// Body: department_id (required). Guard: services.transfer (admin, ciso).
+// Adoptions by other departments are kept; the response lists them so the
+// page can say who is affected.
+// Returns: 200 { service, from_department, to_department, adoptions_affected }.
+// Errors: 400 no department_id or already there; 404 service or department
+//   not found.
 router.post('/:id/transfer', requireCapability('services.transfer'), async (req, res, next) => {
   try {
     const { department_id: newDeptId } = req.body;
@@ -638,9 +746,9 @@ router.post('/:id/transfer', requireCapability('services.transfer'), async (req,
       [req.params.id]
     );
     if (!svcRows.length) return res.status(404).json({ error: 'Not found.' });
-    const svc = svcRows[0];
+    const service = svcRows[0];
 
-    if (svc.department_id === newDeptId)
+    if (service.department_id === newDeptId)
       return res.status(400).json({ error: 'Service is already in that department.' });
 
     // Validate target department exists
@@ -681,23 +789,27 @@ router.post('/:id/transfer', requireCapability('services.transfer'), async (req,
 
     res.json({
       service:            updated[0],
-      from_department:    { id: svc.department_id,  name: svc.department_name },
+      from_department:    { id: service.department_id,  name: service.department_name },
       to_department:      { id: deptRows[0].id,     name: deptRows[0].name },
       adoptions_affected: adoptions,
     });
   } catch (err) { next(err); }
 });
 
-// DELETE /services/:id
+// DELETE /services/:id — delete a service outright (not a soft delete).
+// Allowed for a caller in the owning department, or admin or
+// security_consultant from anywhere. Note ciso is not in that exception, so a
+// ciso outside the owning department gets 403.
+// Returns: 204. Errors: 404 not found; 403 not the owning department.
 router.delete('/:id', canDelete, async (req, res, next) => {
   try {
-    const { rows: svc } = await query(
+    const { rows: serviceRows } = await query(
       'SELECT owner_department_id FROM business_services WHERE id=$1', [req.params.id]
     );
-    if (!svc.length) return res.status(404).json({ error: 'Not found' });
+    if (!serviceRows.length) return res.status(404).json({ error: 'Not found' });
 
-    const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
-    const isOwner = u[0]?.department_id === svc[0].owner_department_id;
+    const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+    const isOwner = userRows[0]?.department_id === serviceRows[0].owner_department_id;
     if (!isOwner && req.user.role !== 'admin' && req.user.role !== 'security_consultant')
       return res.status(403).json({ error: 'Only the owning department can delete this service' });
 
@@ -711,26 +823,33 @@ router.delete('/:id', canDelete, async (req, res, next) => {
 // tables its information assets are rated against, and returned read-only by
 // GET /services/:id. Rate the assets to change what appears here.
 
-// POST /services/:id/adopt
+// POST /services/:id/adopt — a department adopts a shared service.
+// Body: department_id (honoured for admin, ciso, security_consultant; others
+//   adopt for their own department).
+// Guarded by a hard-coded role list, not the services.adopt capability that
+//   DELETE /:id/adopt uses.
+// Returns: 201 { adopted: true } (also when already adopted).
+// Errors: 404 not found or retired; 400 not shared, no department, or the
+//   department already owns it.
 router.post('/:id/adopt', requireRole('risk_analyst', 'ciso', 'information_asset_manager', 'admin', 'security_consultant'), async (req, res, next) => {
   try {
-    const { rows: svc } = await query(
+    const { rows: serviceRows } = await query(
       'SELECT id, is_shared, owner_department_id FROM business_services WHERE id=$1 AND is_active=TRUE', [req.params.id]
     );
-    if (!svc.length) return res.status(404).json({ error: 'Not found' });
-    if (!svc[0].is_shared) return res.status(400).json({ error: 'Service is not marked as shared' });
+    if (!serviceRows.length) return res.status(404).json({ error: 'Not found' });
+    if (!serviceRows[0].is_shared) return res.status(400).json({ error: 'Service is not marked as shared' });
 
     const canTargetAnyDept = ['admin', 'ciso', 'security_consultant'].includes(req.user.role);
     let deptId;
     if (canTargetAnyDept && req.body.department_id) {
       deptId = req.body.department_id;
     } else {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
-      deptId = u[0]?.department_id;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+      deptId = userRows[0]?.department_id;
     }
     if (!deptId) return res.status(400).json({ error: 'department could not be determined' });
 
-    if (svc[0].owner_department_id === deptId)
+    if (serviceRows[0].owner_department_id === deptId)
       return res.status(400).json({ error: 'Cannot adopt a service owned by your own department' });
 
     await query(
@@ -742,13 +861,15 @@ router.post('/:id/adopt', requireRole('risk_analyst', 'ciso', 'information_asset
   } catch (err) { next(err); }
 });
 
-// DELETE /services/:id/adopt
+// DELETE /services/:id/adopt — the CALLER's department stops adopting it.
+// There is no department_id in the body, so an admin cannot undo an adoption
+// made for another department. Returns 204 whether or not it was adopted.
 router.delete('/:id/adopt', canAdopt, async (req, res, next) => {
   try {
-    const { rows: u } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
+    const { rows: userRows } = await query('SELECT department_id FROM users WHERE id=$1', [req.user.id]);
     await query(
       'DELETE FROM department_service_adoptions WHERE department_id=$1 AND service_id=$2',
-      [u[0]?.department_id, req.params.id]
+      [userRows[0]?.department_id, req.params.id]
     );
     res.status(204).end();
   } catch (err) { next(err); }

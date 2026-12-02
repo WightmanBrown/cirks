@@ -7,6 +7,10 @@
 //
 // `tone` picks the existing colour class in each component's own stylesheet:
 // good (green) · attention (amber) · neutral · muted.
+//
+// `value` is what the API sends (GET /controls `status`). Used by the control
+// library and detail pages, ControlBadges, ControlStatusPill and the supplier
+// control sets page.
 export const OBJECTIVE_STATUSES = [
   { value: 'adopted',        label: 'Adopted',        tone: 'good',      hint: 'Adopted in the SoA, and its control effectiveness has been rated.' },
   { value: 'not_assessed',   label: 'Not assessed',   tone: 'attention', hint: 'Adopted in the SoA; its control effectiveness has not been rated yet.' },
@@ -14,4 +18,5 @@ export const OBJECTIVE_STATUSES = [
   { value: 'not_applicable', label: 'Not applicable', tone: 'muted',     hint: 'Judged not applicable in the SoA.' },
 ];
 
+// The same list keyed by value, for lookups: OBJECTIVE_STATUS.adopted.label.
 export const OBJECTIVE_STATUS = Object.fromEntries(OBJECTIVE_STATUSES.map(s => [s.value, s]));

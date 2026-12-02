@@ -9,9 +9,20 @@ const { query } = require('../../db/pool');
  *
  * Returns the data needed to render a 5×5 probability/impact heat map.
  *
- * For CISO and risk_analyst: all active risks.
+ * For ciso, risk_analyst, meeting_secretary, soc_analyst, security_architect
+ * (GLOBAL_ROLES below): all active risks.
  * For information_asset_manager and information_asset_owner: risks scoped to their
- * department only (looked up from users.department_id).
+ * department only (looked up from users.department_id). An IAM/IAO with no
+ * department gets an empty list.
+ *
+ * Differences from riskHeatmapDetailController.js, which serves the lists
+ * behind this map: admin is NOT in GLOBAL_ROLES here (so admin gets 403),
+ * the department scope applies even when department isolation is switched off,
+ * and shared systems of other departments are not included. The route has no
+ * capability guard; these role lists are the whole access check.
+ *
+ * Impact is the SYSTEM's C/I/A (derived from its information assets, v90);
+ * risks have no impact of their own.
  *
  * Each risk is reduced to its worst-case position:
  *   - max_probability: MAX(probability_c, probability_i, probability_a)
@@ -23,6 +34,7 @@ const { query } = require('../../db/pool');
  *   500 on unexpected error
  */
 
+// Roles that see every active risk, and roles limited to their own department.
 const GLOBAL_ROLES     = new Set(['ciso', 'risk_analyst', 'meeting_secretary', 'soc_analyst', 'security_architect']);
 const DEPARTMENT_ROLES = new Set(['information_asset_manager', 'information_asset_owner']);
 

@@ -1,5 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/ImpactTablesPage.jsx — the list of impact tables, and the shared
+// detail view of one table.
+//
+// An impact table is a five-level scale (BIL 1–5, "business impact level") of
+// how bad a loss would be in one area of harm, with optional wording per level
+// for confidentiality, integrity and availability. Information assets are
+// rated against the tables; every risk's impact comes from those ratings.
+//
+// URLs: /impact-tables (this list). /impact-tables/:id shows TableDetail on
+// its own page (ImpactTableDetailPage). /siro/impact-tables redirects here
+// with ?scope=organisation. Address parameters: ?scope= (the scope filter tab:
+// dept = My Dept, organisation, department; left out for All — see setScope
+// below) and ?sort= (the column sort, useUrlSortState).
+//
+// Who can see it: App.jsx only requires a signed-in user, and every role can
+// read the tables (bil.read). Who can change them is decided in the page from
+// the active ROLE (CAN_EDIT, CAN_ORG below), except "Make mandatory" and "Mark
+// as reputational", which ask hasCapability. The API is the real authority:
+// bil.write to create and edit, a publish role per table scope to publish or
+// unpublish, bil.mandatory and bil.reputational for the two flags.
+//
+// API calls: getImpactTables (GET /bil/impact-tables), createImpactTable
+// (POST /bil/impact-tables), createStarterImpactTables (POST
+// /bil/impact-tables/starter), getDepartments (GET /departments); and in
+// TableDetail: getImpactTable (GET /bil/impact-tables/:id), publishImpactTable,
+// unpublishImpactTable, deleteImpactTable, setImpactTableMandatory,
+// setImpactTableReputational.
+//
+// Built from: DepartmentScopeFilter (the All / My Dept / Organisation /
+// Department tabs), SortableTh + useTableSort (the sortable list),
+// ImpactTableSummaryCard (the row that unfolds under a clicked table),
+// ImpactTableEditor (editing a table's level wording), ViewModeToggle +
+// useViewMode (business view hides the per-dimension CIA grid).
 import { useState, useEffect, useCallback, Fragment, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -37,9 +70,14 @@ import { SortableTh }     from '../components/SortableTh';
 import { useTableSort }   from '../hooks/useTableSort';
 import { useUrlSortState } from '../hooks/useUrlState';
 
+// Role sets deciding the create/edit/publish/delete buttons (ImpactTableDetailPage
+// keeps a copy). CAN_EDIT: may create and change tables (the default bil.write
+// holders); CAN_ORG: may also create and change organisation-wide tables. Fixed
+// role lists, so an RBAC change on the admin page does not reach them.
 const CAN_EDIT = new Set(['ciso', 'admin', 'risk_analyst', 'information_asset_manager']);
 const CAN_ORG  = new Set(['ciso', 'siro', 'admin']);
 
+// The CIA dimension letters as stored in cia_levels.dimension, with their names.
 const DIM_LABELS = { c: 'Confidentiality', i: 'Integrity', a: 'Availability' };
 
 // Column key → value, for sorting the list by a header (useTableSort): each
@@ -52,6 +90,7 @@ export const IMPACT_TABLE_ACCESSORS = {
   attributes: (t) => [t.mandatory && 'Mandatory', t.is_reputational && 'Reputational'].filter(Boolean).join(', ') || null,
 };
 
+// A date as "05 Nov 2026", or null when there is none.
 function fmtDate(d) {
   if (!d) return null;
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -59,6 +98,19 @@ function fmtDate(d) {
 
 // ── Table detail ──────────────────────────────────────────────────────────────
 // Exported so ImpactTableDetailPage can embed it in a standalone Shell page.
+//
+// Shows one table: its name, scope, status and flags, the BIL wording per
+// level, and (expert view only) the per-dimension CIA wording; plus the
+// buttons the user may use on it.
+// Props:
+//   tableId   — the table to load
+//   canEdit   — the role may change tables at all (CAN_EDIT)
+//   canOrg    — the role may also change organisation-wide tables (CAN_ORG)
+//   onChanged — called after any change, so a list beside it can refresh
+//   onDeleted — called after a delete, with the number of ratings removed
+// State: detail (the loaded table), loading/error for the load, editMode (the
+// level editor is open), actionError (the last button's failure, shown in a
+// dismissable strip), confirmDel/deleting (the two-step delete).
 export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) {
   // Ask the capability resolver, not a hardcoded role list. The RBAC matrix is
   // admin-editable (PUT /admin/rbac/role-permissions/:role), so a role set baked
@@ -75,6 +127,8 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
   const [confirmDel,  setConfirmDel]  = useState(false);
   const [deleting,    setDeleting]    = useState(false);
 
+  // Fetch the table. Re-created when tableId changes, which re-runs the effect
+  // below. A load failure replaces the whole view with the message and Retry.
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -88,8 +142,13 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
   }, [tableId]);
 
   useEffect(() => { load(); }, [load]);
+  // Moving to another table closes the editor and clears the last error, so
+  // neither carries over from the table before.
   useEffect(() => { setEditMode(false); setActionError(''); }, [tableId]);
 
+  // The button handlers below share one shape: clear the error, call the API,
+  // reload this table, tell the parent; a failure shows the API's own message
+  // (or a fallback) in the actionError strip.
   async function handlePublish() {
     setActionError('');
     try {
@@ -115,6 +174,8 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
     }
   }
 
+  // Deleting also removes every rating made against the table; the confirm
+  // step says how many (rating_count) before it goes.
   async function handleDelete() {
     setDeleting(true);
     setActionError('');
@@ -162,6 +223,8 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
   const published         = !!detail.published_at;
   const isOrgTable        = detail.scope === 'organisation';
   const showExpert        = isExpert;
+  // An organisation-wide table needs the organisation-scope roles as well; the
+  // API refuses an IAM on one (denyIAMOnOrgScope).
   const effectiveCanEdit  = canEdit && (!isOrgTable || canOrg);
   // A published table's levels are frozen server-side — offering Edit on one
   // would open the editor and then fail on save with a 409. Unpublish is the
@@ -172,7 +235,8 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
   const canMandatory      = hasCapability('bil.mandatory') && published && isOrgTable;
   const canReputational   = hasCapability('bil.reputational');
 
-  // Build lookup maps
+  // Lookup maps for the two grids. bilMap[level] = the BIL statement for that
+  // level ('' when the row exists without wording).
   const bilMap = {};
   (detail.bil_levels || []).forEach(l => { bilMap[l.level] = l.statement || ''; });
 
@@ -183,6 +247,8 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
     ciaMap[l.level][l.dimension] = l.statement || '';
   });
 
+  // Whether any wording exists at all; with none, the grid gives way to a
+  // "nothing yet" line (with a hint to use Edit for those who can).
   const hasBil = [1, 2, 3, 4, 5].some(lvl => bilMap[lvl]?.trim());
   const hasCia = detail.cia_levels?.some(l => l.statement?.trim());
 
@@ -364,6 +430,9 @@ export function TableDetail({ tableId, canEdit, canOrg, onChanged, onDeleted }) 
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────
+// The list of tables with the scope filter, the "+ New Table" form and the
+// "Starter tables…" panel. Clicking a row unfolds its summary card beneath it
+// (selectedId); the card's button opens /impact-tables/:id.
 export function ImpactTablesPage() {
   const { user } = useAuth();
   const canEdit  = CAN_EDIT.has(user?.role);
@@ -377,8 +446,11 @@ export function ImpactTablesPage() {
   const [depts,       setDepts]       = useState([]);
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState('');
+  // The unfolded row; not in the address, so Back does not reopen it.
   const [selectedId,  setSelectedId]  = useState(null);
+  // Attached to the unfolded row but never read (nothing scrolls to it).
   const summaryRowRef = useRef(null);
+  // The "+ New Table" form: open or not, its fields, busy flag and error.
   const [creating,    setCreating]    = useState(false);
   const [newName,     setNewName]     = useState('');
   const [newScope,    setNewScope]    = useState('organisation');
@@ -393,6 +465,9 @@ export function ImpactTablesPage() {
   const [starterMsg,   setStarterMsg]   = useState('');
   const [starterError, setStarterError] = useState('');
 
+  // Fetch the tables. The API returns every table to an admin or CISO, and to
+  // anyone else the organisation-wide tables plus their own department's. A
+  // failure is shown in place of the list.
   const loadTables = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -407,14 +482,22 @@ export function ImpactTablesPage() {
 
   useEffect(() => { loadTables(); }, [loadTables]);
 
+  // The department pickers (new table, starter tables) are only offered to
+  // editors, so only they fetch the departments. A failure is ignored: the
+  // picker is simply empty.
   useEffect(() => {
     if (canEdit) getDepartments().then(setDepts).catch(() => {});
   }, [canEdit]);
 
+  // A role that cannot make organisation-wide tables gets no scope picker, so
+  // the new-table form starts on Department for it. Re-runs if the role changes.
   useEffect(() => {
     setNewScope(canOrg ? 'organisation' : 'department');
   }, [canOrg]);
 
+  // Create one empty, unpublished table, then reload the list and unfold the
+  // new row. A department table must name its department (checked here first
+  // so the user is not sent to the API for a known 400).
   async function handleCreate(e) {
     e.preventDefault();
     if (!newName.trim()) return;
@@ -440,6 +523,9 @@ export function ImpactTablesPage() {
     }
   }
 
+  // Create the six starter tables (unpublished) owned by the chosen department.
+  // The API skips any whose name is already used and returns { created,
+  // skipped } (arrays of names); the message says which happened.
   async function handleStarter() {
     if (!starterDept) { setStarterError('Choose the department that owns the tables'); return; }
     setStarterBusy(true); setStarterError(''); setStarterMsg('');
@@ -458,6 +544,7 @@ export function ImpactTablesPage() {
     }
   }
 
+  // Close the new-table form and forget what was typed.
   function cancelCreate() {
     setCreating(false);
     setNewName('');
@@ -466,7 +553,8 @@ export function ImpactTablesPage() {
   }
 
   // Seeded from the URL so ?scope=organisation deep links land correctly, and
-  // written back on change so the view stays linkable.
+  // written back on change so the view stays linkable. With no ?scope=, a role
+  // that works across departments starts on All, any other on My Dept.
   const scopeCtl = useDepartmentScope({
     rows: tables,
     userDeptId: user?.department_id,
@@ -479,6 +567,9 @@ export function ImpactTablesPage() {
     alwaysInScope: t => t.scope === 'organisation',
   });
 
+  // Change the scope filter and mirror it into ?scope= ('all' is the default and
+  // is left out of the address). replace: true so each click does not add a
+  // Back step.
   function setScope(s) {
     scopeCtl.setScope(s);
     if (s === 'all') searchParams.delete('scope');
@@ -486,6 +577,8 @@ export function ImpactTablesPage() {
     setSearchParams(searchParams, { replace: true });
   }
 
+  // The tables the filter lets through, then sorted by the clicked column
+  // (?sort=, using IMPACT_TABLE_ACCESSORS above).
   const visible = scopeCtl.filtered;
   const sortState = useUrlSortState();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(visible, { accessors: IMPACT_TABLE_ACCESSORS, state: sortState });

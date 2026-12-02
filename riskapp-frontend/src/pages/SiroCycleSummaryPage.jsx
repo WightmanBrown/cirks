@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SiroCycleSummaryPage.jsx
+//
+// One review cycle awaiting the SIRO's sign-off, at /siro/cycles/:id (:id is
+// the cycle's id; reached from SiroCyclesPage). Shows the cycle's dates, the
+// risks reviewed in it with their decisions and finalised notes, the
+// security actions linked to it, and an Approve button.
+// Access: App.jsx guards the route with siro.review; the API checks the same.
+// API: GET /governance/siro/cycles/:id (getSiroCycleDetail) → { cycle,
+//   risks, actions, can_approve, unfinalised_count }. It answers 403 "Cycle
+//   is not awaiting SIRO approval." for a cycle not under review, which is
+//   shown as the page's error; so the "awaiting approval" badge is always
+//   true when the page draws.
+//   POST /governance/siro/cycles/:id/approve (approveSiroCycle); a refusal
+//   (422 from the database function) is shown under the button.
+// Approval is possible only when every risk has finalised notes
+//   (can_approve); the button is disabled otherwise.
+// Built from: Shell, BackButton, Spinner, Th, StatusPill, HelpDot, and the
+//   small components below.
+
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate }           from 'react-router-dom';
 import { getSiroCycleDetail, approveSiroCycle } from '../api';
@@ -12,6 +31,10 @@ import { scoreLevel }                            from '../utils/riskColors';
 import styles                                   from './SiroCycleSummary.module.css';
 import { HelpDot } from '../components/HelpDot';
 
+// The page. State: `data` (the API reply), `loading`, `error` (load failure,
+// shown in place of everything), `approving` (approve in flight), `approved`
+// (switches the footer to a success banner; the data is not reloaded),
+// `approveError` (approve failure, shown in the footer).
 export function SiroCycleSummaryPage() {
   const { id }    = useParams();
   const navigate  = useNavigate();
@@ -38,6 +61,7 @@ export function SiroCycleSummaryPage() {
 
   useEffect(() => { fetchDetail(); }, [fetchDetail]);
 
+  // Ask for confirmation (approval is final), then approve.
   async function handleApprove() {
     if (!window.confirm('Approve this cycle? This action cannot be undone.')) return;
     setApproving(true);
@@ -97,6 +121,7 @@ export function SiroCycleSummaryPage() {
   );
 }
 
+// The card at the top: the cycle's name and its dates.
 function CycleHeader({ cycle }) {
   return (
     <div className={styles.headerCard}>
@@ -114,6 +139,7 @@ function CycleHeader({ cycle }) {
   );
 }
 
+// One label/value pair in the header card; a dash for an empty value.
 function MetaItem({ label, value }) {
   return (
     <div className={styles.metaItem}>
@@ -123,6 +149,8 @@ function MetaItem({ label, value }) {
   );
 }
 
+// The risks reviewed in the cycle. A risk with no finalised notes shows
+// "pending" in amber; those are what block approval.
 function RisksTable({ risks }) {
   if (!risks.length) {
     return (
@@ -160,6 +188,7 @@ function RisksTable({ risks }) {
               </td>
               <td className={styles.td}>
                 {r.review_decision
+                  /* replace() without /g changes only the first underscore. */
                   ? <span className={styles.decisionTag}>{r.review_decision.replace('_', ' ')}</span>
                   : <span style={{ color: 'var(--text-muted)' }}>—</span>}
               </td>
@@ -174,6 +203,8 @@ function RisksTable({ risks }) {
   );
 }
 
+// The security actions linked to the cycle. The SIRO column says whether an
+// action needs the SIRO's own sign-off and whether it has had it.
 function ActionsTable({ actions }) {
   if (!actions.length) {
     return (
@@ -225,6 +256,9 @@ function ActionsTable({ actions }) {
   );
 }
 
+// The approval bar. Props: canApprove and unfinalisedCount (from the API),
+// approved / approving / approveError (the page's state), onApprove,
+// onDone (back to the cycle list, offered after approval).
 function ApproveFooter({ canApprove, unfinalisedCount, approved, approving, approveError, onApprove, onDone }) {
   if (approved) {
     return (
@@ -263,6 +297,8 @@ function ApproveFooter({ canApprove, unfinalisedCount, approved, approving, appr
   );
 }
 
+// A risk level badge (critical/high/medium/low). An unknown or missing level
+// is drawn with the "low" colour.
 function LevelBadge({ level }) {
   const cls = {
     critical: styles.levelCritical,
@@ -274,6 +310,7 @@ function LevelBadge({ level }) {
   return <span className={`${styles.levelBadge} ${cls}`}>{level}</span>;
 }
 
+// A date as "05 Nov 2026"; a dash when there is none.
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', {
@@ -281,6 +318,7 @@ function fmtDate(d) {
   });
 }
 
+// "start – end", or whichever is set, or a dash.
 function periodStr(start, end) {
   return [start, end].filter(Boolean).map(fmtDate).join(' – ') || '—';
 }

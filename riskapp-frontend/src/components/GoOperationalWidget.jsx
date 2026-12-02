@@ -9,24 +9,34 @@
  * any risk exception. Going operational is a deliberate, irreversible milestone:
  * afterwards the consultant's exception-acceptance authority drops to the same
  * level as a risk_analyst. Hence the confirm step.
+ *
+ * Registered in ROLE_WIDGETS (pages/DashboardPage.jsx) for security_consultant
+ * (the "Onboarding Handover" tile). No props.
+ * API: getOrgPhase() (GET /org/phase) on load; goOperational()
+ * (POST /org/go-operational, security_consultant only, 409 once done).
+ * The server's error message is shown when it refuses.
  */
 import { useEffect, useState } from 'react';
 import { getOrgPhase, goOperational } from '../api';
 import styles from './GoOperationalWidget.module.css';
 import { HelpDot } from './HelpDot';
 
+// A date as "05 Mar 2026", or a dash.
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
 export function GoOperationalWidget() {
+  // phase: the GET /org/phase answer. confirming: the "are you sure" step is
+  // showing. busy: the move is in flight (buttons disabled).
   const [phase,     setPhase]     = useState(null);
   const [loading,   setLoading]   = useState(true);
   const [error,     setError]     = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [busy,      setBusy]      = useState(false);
 
+  // Read the phase once when the widget appears.
   async function load() {
     try {
       const p = await getOrgPhase();
@@ -39,6 +49,7 @@ export function GoOperationalWidget() {
   }
   useEffect(() => { load(); }, []);
 
+  // Make the move; the API returns the new phase, which redraws the tile.
   async function handleGo() {
     setBusy(true);
     setError(null);
@@ -53,6 +64,7 @@ export function GoOperationalWidget() {
     }
   }
 
+  // Strictly true: while loading, or after a failed load, the tile reads operational.
   const isSetup = phase?.setup_phase_active === true;
 
   return (

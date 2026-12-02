@@ -20,6 +20,7 @@ const GOOD   = '55555555-0000-0000-0000-000000000001'; // MFA Enforcement
 const WEAK   = '55555555-0000-0000-0000-000000000002'; // Patch Management
 
 let systemId, riskId;
+let seedLinked = [];   // links to THREAT that existed before this suite ran
 
 const probOf = async () => (await query(
   `SELECT probability_c, probability_i, probability_a FROM risks WHERE id = $1`,
@@ -42,6 +43,11 @@ beforeAll(async () => {
     [systemId, THREAT]);
   riskId = r.rows[0].id;
 
+  // The seed may already link these controls to THREAT, and other suites rely
+  // on those links (auditJudgements judges a risk on THREAT with MFA in place).
+  // Note which ones were there, so the clean-up removes only what this suite added.
+  seedLinked = (await query(`SELECT control_id FROM control_threats WHERE threat_id = $1 AND control_id = ANY($2)`,
+    [THREAT, [GOOD, WEAK]])).rows.map((r) => r.control_id);
   for (const c of [GOOD, WEAK]) {
     await query(`INSERT INTO control_threats (control_id, threat_id, created_by)
                  VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [c, THREAT, USERS.analyst.id]);
@@ -57,7 +63,7 @@ afterAll(async () => {
   await query(`DELETE FROM risks WHERE id = $1`, [riskId]);
   await query(`DELETE FROM systems WHERE id = $1`, [systemId]);
   await query(`DELETE FROM control_threats WHERE threat_id = $1 AND control_id = ANY($2)`,
-    [THREAT, [GOOD, WEAK]]);
+    [THREAT, [GOOD, WEAK].filter((c) => !seedLinked.includes(c))]);
 });
 
 test('the threat inherent is 4 — the ceiling every contribution is capped at', async () => {

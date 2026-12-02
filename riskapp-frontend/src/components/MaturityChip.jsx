@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/MaturityChip.jsx — used wherever a control objective's judged
+// effectiveness appears: the control library and detail pages, the SoA, the
+// threat and risk pages, ObjectiveDecision. Colours and scale words come from
+// utils/riskColors.js and utils/ratingScale.js, so a "3" reads the same
+// everywhere. Props: value (1–5, or null for not rated), variant. No API calls.
 import { maturityColorClass, chipClass, chipWordClass } from '../utils/riskColors';
 import { maturityWord, maturityScaleText } from '../utils/ratingScale';
 
@@ -17,6 +23,8 @@ import { maturityWord, maturityScaleText } from '../utils/ratingScale';
 export function MaturityChip({ value, variant = 'word' }) {
   const colorClass = maturityColorClass(value);
 
+  // Anything outside 1–5 (including a number sent as text that is not a
+  // number) is shown as not rated rather than as a wrong level.
   if (value == null || Number.isNaN(Number(value)) || value < 1 || value > 5) {
     return (
       <span className={`${chipClass()} ${variant === 'word' ? chipWordClass() : ''} ${colorClass}`}
@@ -26,6 +34,7 @@ export function MaturityChip({ value, variant = 'word' }) {
     );
   }
 
+  // A fractional value (an average, say) is shown at its nearest level.
   const v = Math.round(Number(value));
   const title = maturityScaleText(v);
 

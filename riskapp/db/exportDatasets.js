@@ -3,27 +3,42 @@
 // Copyright (C) 2026 Wightman Brown Limited
 
 /**
- * Admin data export — phase 1 of the spreadsheet-driven initialisation system.
+ * The export datasets: what `db/export.js` writes, and what `db/import.js`
+ * reads back.
  *
- * Each dataset is declared once in DATASETS. Individual GET /:slug routes and
- * the GET /all ZIP archive both derive from the same list, so they are always
- * in sync.
+ * Each dataset is declared once here. Exports resolve foreign keys to business
+ * keys (email, department name, role, entity name) and never write internal
+ * UUIDs, so the files load into a fresh, empty database.
  *
- * Exports resolve FKs to business keys (email, dept name, role, entity name)
- * and never emit internal UUIDs, so files re-import into a fresh empty DB.
- *
- * Mounted under the admin router (routes/admin/index.js), which applies
- * `authenticate` + `requireCapability('admin.manage')` to every sub-route.
+ * Until v1.6 this was the admin web endpoint `GET /admin/export/:dataset` (and
+ * `/all`, one ZIP of everything). It moved to the host (hardening H-18): the
+ * key that signs access tokens is in the application's own environment, so
+ * anyone running code in the container could mint an admin token and take the
+ * whole register in one ordinary-looking HTTPS request. A command run on the
+ * host needs the database owner's credentials, which the application does not
+ * hold.
  */
 
-const archiver = require('archiver');
-const { Router } = require('express');
-const { query }  = require('../../db/pool');
+// Used by db/export.js (the command) and by the tests db.export.test.js and
+// dataExportCli.integration.test.js; import.js keeps its own matching list of
+// slugs and columns. Adding a dataset here means adding it to import.js too,
+// or it is exported but never loaded back.
+//
+// Conventions in the SQL below: LEFT JOIN where the link is optional (an
+// owner may be empty) and JOIN where it is required; ORDER BY a stable
+// business key so two exports of the same data compare line by line; lists
+// held in an array column go out joined by ' | ' (or ';' for SoA drivers),
+// which import.js splits again.
 
-const router = Router();
+const { query } = require('../src/db/pool');
 
 // ── Delimited serialiser ──────────────────────────────────────────────────────
 
+// One cell as text. NULL/undefined → empty; a Date → ISO-8601 UTC; anything
+// else String(). Quoted (with " doubled) only when it holds the separator, a
+// quote or a line break, which is exactly what db/csv.js parse() undoes.
+// No guard against spreadsheet formulas: a cell starting with = + - @ is
+// written as is, and a spreadsheet program may treat it as a formula.
 function escapeField(value, sep) {
   if (value === null || value === undefined) return '';
   const s = value instanceof Date ? value.toISOString() : String(value);
@@ -33,24 +48,19 @@ function escapeField(value, sep) {
   return s;
 }
 
+// A whole file: the header row, then one line per row in `columns` order
+// (columns missing from a row come out empty), CRLF line ends as RFC 4180 and
+// Excel expect, and a final CRLF.
 function toDelimited(columns, rows, sep) {
   const header = columns.map((c) => escapeField(c, sep)).join(sep);
   const lines  = rows.map((row) => columns.map((c) => escapeField(row[c], sep)).join(sep));
   return [header, ...lines].join('\r\n') + '\r\n';
 }
 
-function sendExport(req, res, name, columns, rows) {
-  const tsv  = String(req.query.format || '').toLowerCase() === 'tsv';
-  const sep  = tsv ? '\t' : ',';
-  const ext  = tsv ? 'tsv' : 'csv';
-  const mime = tsv ? 'text/tab-separated-values' : 'text/csv';
-  res.setHeader('Content-Type', `${mime}; charset=utf-8`);
-  res.setHeader('Content-Disposition', `attachment; filename="${name}.${ext}"`);
-  res.send(toDelimited(columns, rows, sep));
-}
-
 // ── Dataset catalogue ─────────────────────────────────────────────────────────
 // Each entry: { slug, columns, fetch() → Promise<row[]> }
+// slug: the file name (and --only name). columns: the header, in order; each
+// must be a key of the rows fetch() returns. fetch: one SELECT.
 
 const DATASETS = [
   // ── Threats & controls ──────────────────────────────────────────────────────
@@ -147,6 +157,7 @@ const DATASETS = [
        ORDER BY cc.component_type, cc.name`).then(r => r.rows),
   },
   {
+    // abbrev() prints an inet without a redundant /32 (or /128) mask.
     slug: 'component-ip-addresses',
     columns: ['component_name', 'component_type', 'ip_address', 'label'],
     fetch: () => query(`
@@ -287,7 +298,12 @@ const DATASETS = [
   // separator inside a cell; a rule, group or build with none is one blank row.
   {
     slug: 'architecture-rules',
-    // One row per trigger: a component, or (v178) a system pattern.
+    // One row per trigger: a component, or (v178) a system pattern. The first
+    // half of the UNION gives component triggers (and, through the LEFT JOIN,
+    // one row with empty trigger columns for a rule with none); the second
+    // gives pattern triggers. A rule with only pattern triggers therefore also
+    // gets one empty-trigger row from the first half, which import.js loads
+    // harmlessly as the bare rule.
     columns: ['pattern_name', 'standard_name', 'notes', 'trigger_component_name', 'trigger_component_type', 'trigger_system_pattern'],
     fetch: () => query(`
       SELECT * FROM (
@@ -523,6 +539,8 @@ const DATASETS = [
     fetch: () => query('SELECT key, enabled FROM sod_rules ORDER BY key').then(r => r.rows),
   },
   {
+    // Written as setting/value pairs so more settings can be added without a
+    // new file. Not read back by import.js.
     slug: 'access-settings',
     columns: ['setting', 'value'],
     fetch: async () => {
@@ -539,43 +557,17 @@ const DATASETS = [
   },
 ];
 
-// ── Individual routes (one per dataset) ───────────────────────────────────────
-
-for (const ds of DATASETS) {
-  router.get(`/${ds.slug}`, async (req, res, next) => {
-    try {
-      const rows = await ds.fetch();
-      sendExport(req, res, ds.slug, ds.columns, rows);
-    } catch (err) { next(err); }
-  });
+/**
+ * One dataset as text: its header row and every row, CRLF line ends.
+ * format 'tsv' uses a tab, anything else a comma. Throws on an unknown slug
+ * or on a failing query (a column renamed by a migration shows up here as
+ * "column ... does not exist").
+ */
+async function renderDataset(slug, format = 'csv') {
+  const ds = DATASETS.find((d) => d.slug === slug);
+  if (!ds) throw new Error(`Unknown dataset: ${slug}`);
+  const rows = await ds.fetch();
+  return toDelimited(ds.columns, rows, format === 'tsv' ? '\t' : ',');
 }
 
-// ── Download all (ZIP archive) ────────────────────────────────────────────────
-
-router.get('/all', async (req, res, next) => {
-  const tsv  = String(req.query.format || '').toLowerCase() === 'tsv';
-  const sep  = tsv ? '\t' : ',';
-  const ext  = tsv ? 'tsv' : 'csv';
-  const date = new Date().toISOString().slice(0, 10);
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="riskapp-export-${date}.zip"`);
-
-  const archive = archiver('zip', { zlib: { level: 6 } });
-  archive.on('error', (err) => next(err));
-  archive.pipe(res);
-
-  try {
-    // Fetch and append each dataset in catalogue order
-    for (const ds of DATASETS) {
-      const rows    = await ds.fetch();
-      const content = toDelimited(ds.columns, rows, sep);
-      archive.append(content, { name: `${ds.slug}.${ext}` });
-    }
-    await archive.finalize();
-  } catch (err) {
-    next(err);
-  }
-});
-
-module.exports = router;
+module.exports = { DATASETS, toDelimited, escapeField, renderDataset };

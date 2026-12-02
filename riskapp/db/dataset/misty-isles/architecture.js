@@ -19,14 +19,28 @@
 // answer is LEFT BLANK on purpose: the finding then shows "Nothing recorded for
 // Operating system" on that system, which is the honest state and part of what
 // the training data should teach (docs/system-security-view.md §8, dragon 3).
+//
+// Who runs it: install.js step 3, with CIRKS_PASSWORD set to the administrator's
+// chosen password (every Misty Isles account has it during the build). Reads and
+// writes only through the API at --base (default http://localhost:3000/api/v1);
+// no database connection. Flags: --base, --as <email> (default ciso@mig.local),
+// --dry-run (prints the writes, sends only GETs).
+//
+// Order inside main(): components → their roles → rules and builds → each
+// system's answers and solution choices → each system's pattern and slots →
+// recording the objectives the architecture now implies, with derived status.
+// It stops (exit 1) at the first API error; what it did before is kept, and a
+// re-run continues from there.
 
 const args = process.argv.slice(2);
+// The value after a flag (undefined if the flag is the last argument).
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
-const BASE = opt('--base', 'http://localhost:3000/api/v1');
+const BASE = opt('--base', process.env.CIRKS_API_URL || 'http://localhost:3000/api/v1');
 const DRY = args.includes('--dry-run');
 const AS = opt('--as', 'ciso@mig.local');
 // No default: install.js passes the administrator's chosen password. A published
 // default would be a known password on every training instance.
+// CIRKS_PASSWORD: the password of the --as account (default ciso@mig.local).
 const PASSWORD = process.env.CIRKS_PASSWORD;
 if (!PASSWORD) { console.error('Set CIRKS_PASSWORD to the password of the account this signs in as (--as).'); process.exit(1); }
 
@@ -89,6 +103,8 @@ const GROUPS = [
 // Rules: solution → triggers (any one).
 const OS_HOSTS = ['Windows Server 2016', 'Windows Server 2025', 'Windows 11', 'Windows 10', 'Ubuntu Server 24.04 LTS', 'AlmaLinux 9'];
 const OT_NETS = ['Power station OT network', 'Water works OT network', 'Airport and harbour OT network'];
+// [solution name, trigger component names, document the rule cites (default
+// the standard), system patterns that also trigger it (v178)].
 const RULES = [
   // Windows 7 is deliberately absent: CrowdStrike does not support it (story §6.2).
   ['CrowdStrike EDR', OS_HOSTS],
@@ -117,6 +133,7 @@ const RULES = [
   ['AI agent monitoring', ['Crowdstrike Falcon Agent'], 'Acceptable Use Policy'],
 ];
 
+// Standard builds: [build name, components a system built from it records].
 const BUILDS = [
   ['MIG Windows server (on premises)', ['Windows Server 2025', 'MIGNet (internal)', 'Joined to MIG Active Directory', 'IT Administrators',
     'Crowdstrike Falcon Agent', 'Veeam Backup', 'TLS 1.2+ configuration']],
@@ -185,6 +202,10 @@ const CHOICES = {
 const CHOICE_NOTE = 'Azure-hosted servers use Defender for Servers and Azure Backup, not CrowdStrike and Veeam (MIG Security Architecture Standard).';
 
 // A system's answers: [group, component]. Only what the story says.
+// Inputs: the system's name, its hosting class, and records.contracted (true
+// when a contracted-out supplier relationship is live on it). Output: the
+// component names that answer its questions according to its class. FILL adds
+// the answers the class cannot give.
 function answersFor(sys, cls, records) {
   const out = [];
   const add = (c) => out.push(c);
@@ -209,16 +230,29 @@ function answersFor(sys, cls, records) {
 }
 
 // ── Plumbing ────────────────────────────────────────────────────────────────────
+// Headers for every API call (content type and the bearer token), set by signIn().
 let H;
 // Sign in, and sign in again when the 15-minute access token runs out: on a slow
 // machine (the CI runner) a step can outlast it (2026-11-17, step 3 failed with
 // "401 Access token expired" partway through).
+// Fills H, the headers every api() call sends. Throws "could not sign in as …"
+// when the password is wrong, the account is locked or held, or two-factor
+// sign-in is required (the response then has no access_token).
 async function signIn() {
   const login = await (await fetch(`${BASE}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: AS, password: PASSWORD }) })).json();
   if (!login.access_token) throw new Error(`could not sign in as ${AS}`);
   H = { 'content-type': 'application/json', authorization: `Bearer ${login.access_token}` };
 }
+// One API call as the signed-in account: returns the parsed JSON body ({} when
+// empty). In --dry-run only GETs are sent; a write is printed and returns {}.
+// A 401 signs in again and retries once. A 409 (conflict, "already exists") is
+// treated as success so a re-run is harmless; NOTE that this also hides a 409
+// that is a real refusal (e.g. status_follows_solution), whose body is then
+// returned as if the call had worked. Any other non-2xx throws
+// "<METHOD> <path> → <status> <error>", which stops the script (exit 1) and so
+// the install step. A non-JSON body (an HTML error page from a proxy) throws a
+// JSON SyntaxError instead.
 async function api(method, path, body, retried = false) {
   if (DRY && method !== 'GET') { console.log(`  [dry] ${method} ${path} ${body ? JSON.stringify(body) : ''}`); return {}; }
   const r = await fetch(`${BASE}${path}`, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
@@ -232,7 +266,9 @@ async function api(method, path, body, retried = false) {
 async function main() {
   await signIn();
 
-  // Components
+  // Components. index: name → component, re-read after creating, since the
+  // new ones' ids are needed below. id(name) throws for an unknown name (except
+  // in --dry-run, where nothing was created).
   const all = async () => (await api('GET', '/components?all=1')).components;
   let comps = await all();
   const byName = () => new Map(comps.map((c) => [c.name, c]));
@@ -267,6 +303,9 @@ async function main() {
   const lib = await api('GET', '/architecture');
   const std = id(STANDARD.name);
   // Each component's roles (v178): every question it answers.
+  // component name → the slots it can answer, from GROUPS. confirm_gaps: true
+  // accepts a role change even if it would leave a system with a gap: this
+  // script is about to answer those questions itself.
   const rolesOf = new Map();
   for (const g of GROUPS) for (const m of g.members) rolesOf.set(m, [...(rolesOf.get(m) || []), g.slot]);
   for (const [name, roles] of rolesOf) {
@@ -313,6 +352,7 @@ async function main() {
     if (!cls) { unclassed.push(s.name); continue; }
     const sec = await api('GET', `/systems/${s.id}/security`);
     const detail = DRY ? { components: [] } : await api('GET', `/systems/${s.id}`);
+    // The roles this system already answers, from the components it RECORDS.
     const hasRole = new Set((detail.components || []).filter((c) => c.recorded).flatMap((c) => rolesOf.get(c.name) || []));
     const rel = await api('GET', `/suppliers/relationships?system_id=${s.id}`);
     const records = {
@@ -329,6 +369,8 @@ async function main() {
       adding.add(c);
     }
     for (const c of adding) { await api('POST', `/systems/${s.id}/components`, { component_id: id(c) }); answered++; }
+    // Record the Azure choice once per solution, on its first objective; one
+    // choice settles every objective the solution delivers.
     for (const name of CHOICES[s.name] || []) {
       const sol = solutions.solutions.find((x) => x.name === name);
       const already = (sec.objectives || []).some((o) => o.chosen_pattern_id === sol.id);
@@ -381,6 +423,10 @@ async function main() {
   // status is DERIVED from how the system is actually delivered — the same rule
   // build.js uses: complete → operational, degraded → degraded, otherwise
   // missing. Never a default: a row left `unknown` would read as a decision.
+  // delivery state (GET /systems/:id control_delivery) → status to set. The
+  // PATCH of a per-system objective is refused with 409 status_follows_solution
+  // (its status is derived anyway), which api() swallows; the totals printed
+  // count the statuses REQUESTED, not necessarily the ones set.
   const STATUS = { complete: 'operational', degraded: 'degraded', incomplete: 'missing', no_pattern_in_place: 'missing' };
   let recordedObjectives = 0;
   const statuses = {};

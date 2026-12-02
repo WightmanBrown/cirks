@@ -32,7 +32,15 @@
 //
 // `position` places the slot on the pattern's diagram (centre, left, right, top),
 // and `arrow` joins a slot to the centre: `out` points from the centre to the slot.
+//
+// Other slot fields: `key` is stored in delivery_pattern_parts.slot_key, so it
+// must not be renamed; `label`, `kind` and `hint` are display text; `required`
+// false means an empty slot reads not_recorded rather than missing.
+//
+// Exports: PATTERNS, DOCUMENT_KINDS, patternOf, slotOf, fitOf. Used by
+// routes/controls/deliveryPatternsController.js. No DB access here.
 
+// The document_kind values that count as a controlled document.
 const DOCUMENT_KINDS = ['policy', 'standard', 'procedure'];
 
 const PATTERNS = [
@@ -226,10 +234,15 @@ const PATTERNS = [
   },
 ];
 
+// Pattern code ('P1'..'P8') -> pattern.
 const BY_CODE = Object.fromEntries(PATTERNS.map((p) => [p.code, p]));
+// The pattern for a code, or null for an unknown/missing code.
 const patternOf = (code) => BY_CODE[code] || null;
+// One slot of a pattern by its key, or null.
 const slotOf = (code, key) => patternOf(code)?.slots.find((s) => s.key === key) || null;
 
+// Can this part go in this slot by its type, place and (for information parts
+// in a document slot) document kind? Does not look at `explicit`; fitOf() does.
 function takes(slot, part) {
   const a = slot.accepts;
   if (!a.types.includes(part.component_type)) return false;
@@ -248,6 +261,7 @@ function partState(part) {
   return 'not_in_place';
 }
 
+// Worst-wins order for a slot holding several parts: higher is worse.
 const RANK = { complete: 0, degraded: 1, not_in_place: 2 };
 
 /**
@@ -261,14 +275,21 @@ const RANK = { complete: 0, degraded: 1, not_in_place: 2 };
  *   state is complete | degraded | not_in_place | missing | not_recorded | not_needed.
  */
 function fitOf(s) {
+  // A supplier-kind solution is judged per supplier, not against slots.
   if (s.kind === 'supplier') return { pattern: s.solution_pattern || null, state: 'per_supplier', slots: [], also: [], missing: [] };
   const pattern = patternOf(s.solution_pattern);
   if (!pattern) return { pattern: null, state: 'no_pattern', slots: [], also: [], missing: [] };
+  // Slots a person has marked as not needed for this solution.
   const notNeeded = new Set(s.slots_not_needed || []);
+  // slot key -> the parts placed in it.
   const filled = Object.fromEntries(pattern.slots.map((slot) => [slot.key, []]));
+  // Parts that fit no slot: shown as "also part of this solution".
   const also = [];
   for (const part of s.parts || []) {
+    // A slot a person chose for this part (only if this pattern has that slot).
+    // A stated slot is trusted as given: takes() is not checked for it.
     const stated = part.slot_key && filled[part.slot_key] ? part.slot_key : null;
+    // Otherwise the first non-explicit slot that takes it.
     const key = stated || pattern.slots.find((slot) => !slot.accepts.explicit && takes(slot, part))?.key;
     const entry = { id: part.id, name: part.component_name, component_type: part.component_type, location: part.location,
       state: partState(part), degraded_on: part.degraded_on || 0, stated: Boolean(stated) };
@@ -283,6 +304,8 @@ function fitOf(s) {
     return { key: slot.key, label: slot.label, required: slot.required, state, parts };
   });
   const missing = slots.filter((x) => x.state === 'missing').map((x) => x.label);
+  // Overall: incomplete if any slot is missing or holds a part not in place
+  // (optional slots included), else degraded if any slot is degraded.
   const state = slots.some((x) => x.state === 'missing' || x.state === 'not_in_place') ? 'incomplete'
     : slots.some((x) => x.state === 'degraded') ? 'degraded' : 'complete';
   return { pattern: pattern.code, state, slots, also, missing };

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierRelationshipsTable.jsx — supplier relationships as a
+// table. Used by pages/SupplierDetailPage.jsx and components/SuppliersPanel.jsx
+// (the suppliers on a system's or component's page); supplierOwnerText is
+// also tested in utils/supplierTypes.test.js. Borrows ScopesPage's table
+// styles. No API calls.
 import { HelpDot } from './HelpDot';
 import { Link } from 'react-router-dom';
 import { RatingChip } from './RatingChip';
@@ -8,6 +14,8 @@ import styles from '../pages/ScopesPage.module.css';
 
 // Who is accountable, with the role named: the contracting department's IAO,
 // or the SIRO when the department has none.
+// r.owner_names and r.owner_is_siro_fallback come from the API, which
+// derives the accountable person from the contracting department.
 export function supplierOwnerText(r) {
   if (!r.owner_names) return '—';
   return r.owner_is_siro_fallback
@@ -19,6 +27,9 @@ export function supplierOwnerText(r) {
 // (on a system or component page) or what it touches (on the supplier's page).
 // `onSelect`: a row chooses the relationship (the supplier's page, beside its
 // picture); `selectedId` marks the chosen one.
+// Other props: rows (relationships from GET /suppliers/:id or
+// /suppliers/relationships); isExpert (criticality as a number, else a word);
+// renderActions(row), optional, fills a last column with buttons.
 export function SupplierRelationshipsTable({ rows, show = 'supplier', isExpert = false, renderActions = null, selectedId = null, onSelect = null }) {
   return (
     <table className={styles.table}>
@@ -61,6 +72,8 @@ export function SupplierRelationshipsTable({ rows, show = 'supplier', isExpert =
               )}
             </td>
             <td>{supplierOwnerText(r)}</td>
+            {/* figures_narrowed: an IAM or IAO is shown only their own department's
+                systems, so the count says so. */}
             <td title={`Touches ${r.systems_touched} ${r.figures_narrowed ? 'of your department’s ' : ''}system${r.systems_touched === 1 ? '' : 's'}`}>
               <RatingChip value={r.max_impact} scale="impact" variant={isExpert ? 'number' : 'word'} />
             </td>

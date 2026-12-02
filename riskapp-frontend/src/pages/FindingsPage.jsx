@@ -1,13 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
-
+// pages/FindingsPage.jsx — the assurance findings, one section per kind.
+//
 // Assurance findings — what the ISMS should not be, that no risk explains
 // (docs/assurance-findings.md). Derived, so a row disappears the moment the fact
 // behind it is fixed. The SWG agenda's assurance lines link here.
 //
-// First finding (v134): information assets not rated against every mandatory
-// impact table. The other finding CIRKS derives today — SoA contradictions — has
-// its own panel on the Statement of Applicability, linked below.
+// Five findings can be answered from this page, each by raising a security
+// action or by accepting it until a date (KINDS below): assets not rated
+// against every mandatory impact table (v134), systems with an incomplete
+// component record (v138), documents overdue for review (v140), control
+// objectives with no security solution (v153), and supplier relationships
+// without current evidence (v144). Two more are shown but answered elsewhere:
+// the scope question (once for the organisation or once per system, answered
+// in place, v137) and the SoA contradictions (counts only; listed and resolved
+// on the Statement of Applicability).
+//
+// URL: /findings. App.jsx gates it on findings.read (by default every role).
+// What each person may DO is checked per row: Raise action needs findings.act
+// and, for a department-scoped role with isolation on, the row's department
+// (seatCanWrite); Accept… needs exceptions.accept; revoke needs
+// exceptions.revoke; answering the scope question needs components.write. A
+// row's name links to its record only for those who can read that kind of
+// record. The API checks all of this again and is the real authority.
+//
+// API calls: getFindings(kind) (GET /findings/:kind), raiseFindingAction (POST
+// /findings/:kind/:id/actions), revokeFindingAcceptance (PATCH
+// /findings/exceptions/:id/revoke), getComponentInstantiation (GET
+// /findings/component-instantiation), updateComponent (PATCH /components/:id),
+// getSoaFindingSummary (GET /findings/soa-summary); accepting goes through
+// FindingAcceptForm (POST /findings/:kind/:id/exceptions).
+//
+// Address parameters: one sort per table — ?sort_<kind>= for each finding
+// section and ?sort_scope= for the scope question (useUrlSortState).
+//
+// Built from: FindingSection (one per kind), InstantiationSection,
+// FindingAcceptForm, FindingReason (one reason a system's record is
+// incomplete), TypeBadge, SortableTh + useTableSort.
 import { useState, useEffect, useCallback, Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { getFindings, raiseFindingAction, getSoaFindingSummary, revokeFindingAcceptance,
@@ -28,12 +57,16 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
 import { useUrlSortState } from '../hooks/useUrlState';
 
+// The SoA finding types (finding_type from the API), as the end of a sentence
+// that starts "a control objective …".
 const SOA_TYPE_LABEL = {
   deployed_where_not_applicable:  'deployed on a system where it was ruled not applicable',
   not_applicable_counters_threat: 'ruled not applicable while countering a threat',
   not_applicable_without_reason:  'ruled not applicable with no reason recorded',
 };
 
+// An open action's status, in the words the Response column uses. Only open
+// statuses are listed; any other is shown as the raw status.
 const STATUS_WORD = {
   proposed: 'awaiting acceptance', planned: 'accepted', in_progress: 'in progress', deferred: 'deferred',
 };
@@ -47,6 +80,7 @@ const responseWord = (r) => (r.exception_id ? 'accepted'
 // A document never given a review date is more overdue than any dated one.
 const NEVER_SCHEDULED = Number.MAX_SAFE_INTEGER;
 
+// How a control objective is delivered (controls.delivery), in words.
 const DELIVERY_WORD = { system: 'on each system', organisation: 'once for the organisation', group: 'for a group' };
 
 // Column key → value, for sorting each finding's table by a header
@@ -80,8 +114,11 @@ export const INSTANTIATION_ACCESSORS = {
   scope:     (c) => (c.instantiation ? (c.instantiation === 'organisational' ? 'once for the organisation' : 'once per system') : null),
 };
 
+// The sort key of each of a finding table's first five columns, by position:
+// KINDS[kind].cols[i] sorts by SORT_COLS[i] when FINDING_ACCESSORS has it.
 const SORT_COLS = ['name', 'department', 'owner', 'missing', 'extra'];
 
+// A date as "5 Nov 2026", or a dash when there is none.
 const fmtDate = d => d
   ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
   : '—';
@@ -90,6 +127,12 @@ const fmtDate = d => d
 // is where the answer has consequences: a component implied on 32 systems is
 // either one piece of work or 32. Asked once per component and stored on it;
 // never guessed from its type or how many systems it is on.
+//
+// Props: data (the GET /findings/component-instantiation response; its
+// components each carry instantiation, null until answered), canAnswer (the
+// user holds components.write), onAnswered (reload data after an answer).
+// State: busy (the component being saved, to disable its buttons), err (the
+// last save failure), showAnswered (the folded list of answered components).
 function InstantiationSection({ data, canAnswer, onAnswered }) {
   const [busy, setBusy] = useState(null);
   const [err, setErr]   = useState('');
@@ -97,9 +140,12 @@ function InstantiationSection({ data, canAnswer, onAnswered }) {
   const sortState = useUrlSortState('sort_scope');
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(data.components, { accessors: INSTANTIATION_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
+  // Split after sorting so both lists keep the chosen order.
   const unstated = sorted.filter(c => !c.instantiation);
   const answered = sorted.filter(c => c.instantiation);
 
+  // Save the answer on the component itself, then reload the section; the
+  // component moves to the answered list. A failure shows the API's message.
   async function answer(c, value) {
     setBusy(c.component_id); setErr('');
     try { await updateComponent(c.component_id, { instantiation: value }); await onAnswered(); }
@@ -107,6 +153,8 @@ function InstantiationSection({ data, canAnswer, onAnswered }) {
     finally { setBusy(null); }
   }
 
+  // One component's row; the same for both lists, so an answered row shows its
+  // answer where the buttons were.
   const row = (c) => (
     <tr key={c.component_id}>
       <td><Link to={`/components/${c.component_id}`}>{c.name}</Link></td>
@@ -174,6 +222,16 @@ function InstantiationSection({ data, canAnswer, onAnswered }) {
 
 // Each finding kind the page lists: how its rows are keyed, named and linked,
 // and what "missing" means for it. The response column is the same for all.
+// The object keys are the API's :kind values. Fields:
+//   key      — the row field holding the subject's id (also the :id posted to)
+//   name     — the row field shown and linked in the first column
+//   path / link — where the name links: path/<id>, or link(row) when given
+//   readCap  — the capability needed to follow that link
+//   heading, intro, empty — the section's words; helpKey — its help text
+//   counts(rows) — the start of the summary sentence under the intro
+//   cols     — the five column headings (the Response column is added)
+//   dept(row) — the second column, when it is not the row's department
+//   missing(row), extra(row) — the fourth and fifth columns
 const KINDS = {
   'rating-incomplete': {
     key: 'asset_id', name: 'asset_name', path: '/assets', readCap: 'assets.read',
@@ -274,8 +332,16 @@ const KINDS = {
   },
 };
 
+// One finding kind's section: heading with count, intro, and the table of rows,
+// each with its response — accepted (with revoke), an action raised (linked),
+// or the Raise action / Accept… buttons for those allowed.
+// Props: kind — a key of KINDS (also the API's :kind).
+// State: rows (null until the first load), error (load failure — replaces the
+// section), busy (the row being acted on), rowErr (each row's last failure,
+// by subject id), accepting (the row whose accept form is open).
+// Each section loads itself, so one failing kind does not hide the others.
 function FindingSection({ kind }) {
-  const k = KINDS[kind];
+  const spec = KINDS[kind];
   const { user, hasCapability, departmentIsolation } = useAuth();
   const [rows, setRows]       = useState(null);
   const [error, setError]     = useState('');
@@ -286,17 +352,25 @@ function FindingSection({ kind }) {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(rows || [], { accessors: FINDING_ACCESSORS[kind], state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // Re-created only if kind changes, so the effect runs once per section; also
+  // called after every act to refresh the rows.
   const load = useCallback(async () => {
     try { setRows((await getFindings(kind)).findings); setError(''); }
     catch (e) { setError(e.response?.data?.error || 'Failed to load findings.'); }
   }, [kind]);
   useEffect(() => { load(); }, [load]);
 
+  // Per row, because a department-scoped role may raise only for its own
+  // department. Kinds with no department (documents, objectives) pass null,
+  // which seatCanWrite refuses for such a role while isolation is on; with it
+  // off the button shows and the API refuses instead.
   const canRaise  = (r) => hasCapability('findings.act') && seatCanWrite(user, departmentIsolation, r.department_id);
   const canAccept = hasCapability('exceptions.accept');
 
+  // Run one act on a row (raise, revoke) and reload. The error is kept per row
+  // so it shows beside the row it belongs to.
   async function run(r, fn, failure) {
-    const id = r[k.key];
+    const id = r[spec.key];
     setBusy(id); setRowErr(e => ({ ...e, [id]: null }));
     try { await fn(); await load(); }
     catch (e) { setRowErr(x => ({ ...x, [id]: e.response?.data?.error || failure })); }
@@ -310,36 +384,36 @@ function FindingSection({ kind }) {
 
   return (
     <section className={styles.section}>
-      <h2 className={styles.h2}>{k.heading} <span className={styles.count}>{rows.length}</span><HelpDot k={k.helpKey} placement="bottom" /></h2>
+      <h2 className={styles.h2}>{spec.heading} <span className={styles.count}>{rows.length}</span><HelpDot k={spec.helpKey} placement="bottom" /></h2>
       <p className={styles.sub}>
-        {k.intro}
-        {rows.length > 0 && <> {k.counts(rows)}{acted} with an action raised, {accepted} accepted.</>}
+        {spec.intro}
+        {rows.length > 0 && <> {spec.counts(rows)}{acted} with an action raised, {accepted} accepted.</>}
       </p>
       {rows.length === 0 ? (
-        <p className={styles.empty}>{k.empty}</p>
+        <p className={styles.empty}>{spec.empty}</p>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead><tr>
-              {k.cols.map((c, i) => (FINDING_ACCESSORS[kind][SORT_COLS[i]]
+              {spec.cols.map((c, i) => (FINDING_ACCESSORS[kind][SORT_COLS[i]]
                 ? <SortableTh key={c.label} column={SORT_COLS[i]} {...sortProps} helpKey={c.helpKey}>{c.label}</SortableTh>
                 : <th key={c.label}>{c.label} <HelpDot k={c.helpKey} placement="bottom" /></th>))}
               <SortableTh column="response" {...sortProps} helpKey="findings.col.response">Response</SortableTh>
             </tr></thead>
             <tbody>
               {sorted.map(r => {
-                const id = r[k.key];
+                const id = r[spec.key];
                 return (
                   <Fragment key={id}>
                     <tr>
                       <td>
                         {/* The SIRO and the secretary read findings but not every entity page. */}
-                        {hasCapability(k.readCap) ? <Link to={k.link ? k.link(r) : `${k.path}/${id}`}>{r[k.name]}</Link> : r[k.name]}
+                        {hasCapability(spec.readCap) ? <Link to={spec.link ? spec.link(r) : `${spec.path}/${id}`}>{r[spec.name]}</Link> : r[spec.name]}
                       </td>
-                      <td>{k.dept ? k.dept(r) : (r.department_name || '—')}</td>
+                      <td>{spec.dept ? spec.dept(r) : (r.department_name || '—')}</td>
                       <td>{r.owner_name || '—'}</td>
-                      <td>{k.missing(r, styles)}</td>
-                      <td className={styles.mono}>{k.extra(r)}</td>
+                      <td>{spec.missing(r, styles)}</td>
+                      <td className={styles.mono}>{spec.extra(r)}</td>
                       <td>
                         {r.exception_id ? (
                           <div title={r.exception_justification}>
@@ -371,7 +445,7 @@ function FindingSection({ kind }) {
                     </tr>
                     {accepting === id && (
                       <tr>
-                        <td colSpan={k.cols.length + 1}>
+                        <td colSpan={spec.cols.length + 1}>
                           <FindingAcceptForm kind={kind} subjectId={id}
                             onDone={async () => { setAccepting(null); await load(); }}
                             onCancel={() => setAccepting(null)} />
@@ -389,6 +463,9 @@ function FindingSection({ kind }) {
   );
 }
 
+// The page: an intro, then a FindingSection per kind, the scope question and
+// the SoA summary. soa and inst stay null until loaded; a failure to load
+// either is ignored and its section simply does not appear.
 export function FindingsPage() {
   const { hasCapability } = useAuth();
   const [soa, setSoa]   = useState(null);

@@ -3,21 +3,40 @@
 // Copyright (C) 2026 Wightman Brown Limited
 
 // Configurable-RBAC resolver. Single source of truth for "can this role do X?".
+// (RBAC = role-based access control: what you may do depends on your role.)
 //
-// Grants are held IN MEMORY (built from capabilityDefaults — the shipped baseline
-// that reproduces the historical route-guard contract). Route guards therefore add
-// no per-request DB round-trip, and unit tests that mock the pool are unaffected.
+// Exports: can(), requireCapability() (Express guard), capabilitiesForRole(),
+// refreshFromDb(), isDepartmentIsolationEnabled(), isSetupPhaseActive(), and
+// three _test helpers. Used by nearly every router under routes/, by
+// auth/scoping.js, by server.js (refreshFromDb at start-up) and by
+// routes/admin/rbac.js and routes/org/index.js (refreshFromDb after an edit).
+// Tables read: role_permissions, org_config (both only in refreshFromDb).
 //
-// The DB table role_permissions is the admin-editable OVERRIDE layer: call
-// refreshFromDb() (Phase 7, on startup / after an admin edit) to replace the
-// in-memory grants with the persisted matrix. Until then the defaults are used.
+// Grants are held IN MEMORY in this process. They start as the shipped defaults
+// in capabilityDefaults.js, so route guards add no per-request DB round-trip and
+// unit tests that mock the pool are unaffected.
+//
+// The DB table role_permissions is the admin-editable OVERRIDE layer.
+// refreshFromDb() replaces the in-memory grants with that table; it runs at
+// start-up (server.js) and after an admin edit (routes/admin/rbac.js) or the
+// move to operational (routes/org/index.js). If the start-up refresh fails,
+// server.js logs "[startup] RBAC refresh failed; using built-in defaults" and
+// the defaults stay in force.
+//
+// Surprising: the cache is per Node process. If CIRKS ever runs as more than
+// one process, an admin edit only reaches the process that handled it until
+// the others restart.
 //
 // Authorization follows the caller's ACTIVE role (req.user.role) — switching role
 // (elevation) changes which capabilities apply, exactly as requireRole did.
+// A refusal is a 403 JSON body { error: 'Missing capability: <key>' } sent
+// straight from requireCapability() below; it is not logged by this file
+// (the request logger records the 403 in api_request_log).
 
 const DEFAULTS = require('./capabilityDefaults');
 
-// role -> Map(capabilityKey -> scope)
+// The live grant table. role -> Map(capabilityKey -> scope), where scope is
+// 'all_depts' or 'own_dept' (see capabilityDefaults.js).
 const grants = new Map();
 
 // Non-removable floor: the admin role always retains these, regardless of what the
@@ -40,6 +59,7 @@ const SETUP_PHASE_ONLY = {
   ]),
 };
 
+// True when this capability is one the role only holds during setup.
 function isSetupGated(role, capabilityKey) {
   return SETUP_PHASE_ONLY[role]?.has(capabilityKey) === true;
 }
@@ -56,6 +76,9 @@ let isolationEnabled = true;
 // go_operational flips it FALSE (the org route calls refreshFromDb so it applies live).
 let setupPhaseActive = true;
 
+// Fill `grants` from capabilityDefaults.js, discarding anything loaded from
+// the DB. Runs once when this module is first required, and from the test
+// helper _resetToDefaults().
 function loadDefaults() {
   grants.clear();
   for (const [role, caps] of Object.entries(DEFAULTS)) {
@@ -65,8 +88,13 @@ function loadDefaults() {
 loadDefaults();
 
 /**
- * Does `role` hold `capabilityKey`?
+ * Does `role` hold `capabilityKey`? Checks, in order: the admin floor (always
+ * allowed), the grant table (no grant = refused), then the setup-phase rule
+ * (a setup-only grant is refused once the org is operational). Never throws.
+ * @param {string} role            the caller's ACTIVE role (req.user.role)
+ * @param {string} capabilityKey   e.g. 'risks.write'
  * @returns {{allowed: boolean, scope: 'all_depts'|'own_dept'|null}}
+ *   scope is null when refused. Callers that care about departments read it.
  */
 function can(role, capabilityKey) {
   if (ADMIN_FLOOR.get(role)?.has(capabilityKey)) return { allowed: true, scope: 'all_depts' };
@@ -77,7 +105,15 @@ function can(role, capabilityKey) {
   return { allowed: true, scope: m.get(capabilityKey) };
 }
 
-/** Express guard — 403 unless the caller's active role holds the capability. */
+/**
+ * Express guard factory: router.get('/x', requireCapability('x.read'), handler).
+ * Sends, and stops the request:
+ *   401 { error: 'Authentication required' }  no req.user — the route was
+ *       mounted without authenticate (or authenticateAny) in front of it.
+ *   403 { error: 'Missing capability: <key>' } the active role lacks the grant,
+ *       or it is a setup-only grant and the org has gone operational.
+ * Otherwise calls next(). It does not check departments; that is scoping.js.
+ */
 function requireCapability(capabilityKey) {
   return (req, res, next) => {
     if (!req.user || !req.user.role) {
@@ -90,7 +126,12 @@ function requireCapability(capabilityKey) {
   };
 }
 
-/** All capabilities a role holds, as sorted [{ key, scope }] — for /me/capabilities + UI. */
+/**
+ * All capabilities a role holds right now, as [{ key, scope }] sorted by key.
+ * Serves /me/capabilities (routes/users), from which the frontend decides
+ * which buttons to show. Same rules as can(): setup-only grants are dropped
+ * once operational, the admin floor is always added. Unknown role -> [].
+ */
 function capabilitiesForRole(role) {
   const out = grants.has(role)
     ? [...grants.get(role).entries()]
@@ -106,21 +147,34 @@ function capabilitiesForRole(role) {
 }
 
 /**
- * Replace the in-memory grants from the DB role_permissions table (admin override).
- * No-op (keeps defaults) if the table is empty. Phase 7 calls this on startup and
- * after admin edits; not invoked by default so the defaults remain authoritative.
+ * Reload the grants and the two org flags from the database.
+ *
+ *   role_permissions  replaces ALL in-memory grants when it has any rows; when it
+ *                     is empty the current grants (normally the defaults) stay.
+ *                     A role with no rows in a non-empty table ends up with no
+ *                     capabilities at all.
+ *   org_config        department_isolation (only exactly TRUE counts as on) and
+ *                     setup_phase_active (only exactly FALSE counts as finished).
+ *                     If there is no org_config row both flags keep their values.
+ *
+ * Called at start-up by server.js and after edits by routes/admin/rbac.js and
+ * routes/org/index.js. Throws whatever the pool throws (DB unreachable, table
+ * missing); the callers decide what to do: server.js logs a warning and keeps
+ * the defaults, the admin routes pass it to the error handler (500).
  */
 async function refreshFromDb() {
   const { query } = require('../db/pool');
   const { rows } = await query('SELECT role, capability_key, scope FROM role_permissions');
   if (rows.length) {
-    const next = new Map();
+    // Build the new table fully before swapping it in, so a request running
+    // meanwhile never sees a half-loaded set.
+    const loadedGrants = new Map();
     for (const r of rows) {
-      if (!next.has(r.role)) next.set(r.role, new Map());
-      next.get(r.role).set(r.capability_key, r.scope);
+      if (!loadedGrants.has(r.role)) loadedGrants.set(r.role, new Map());
+      loadedGrants.get(r.role).set(r.capability_key, r.scope);
     }
     grants.clear();
-    for (const [role, m] of next) grants.set(role, m);
+    for (const [role, m] of loadedGrants) grants.set(role, m);
   }
   const cfg = await query('SELECT department_isolation, setup_phase_active FROM org_config LIMIT 1');
   if (cfg.rows.length) {

@@ -15,6 +15,20 @@
 //   D7 obligations met — a checklist the record keeps for itself
 //   D8 what nobody has looked at
 // The thresholds are the organisation's risk appetite (v171), never fixed.
+//
+// Exports:
+//   computeDepartment(id)   the report, for GET /reports/department
+//   departmentHeadlines()   every department's monthly counts, for
+//                           src/jobs/metricCapture.js
+//   departmentKey(id)       the metric_snapshots key 'department.headline:<id>'
+//   changesSql(scope), heatMap, riskRow, answerOf   reused by systems.js,
+//                           questions.js and analyst.js
+//   DEFINITION_VER
+// Reads org_config, departments, the RISKS_SQL tables, business services,
+// security actions and items, risk_residual_history, metric_snapshots,
+// information assets and their ratings, impact_tables, system_threats,
+// exceptions, supplier relationships, system_controls, soa_entries and
+// several views. Writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
@@ -22,13 +36,15 @@ const { heatCell } = require('./board');
 const { canAcceptRiskAtScore } = require('../auth/acceptanceAuthority');
 
 const DEFINITION_VER = 1;
-const CHANGES_DAYS = 365;
-const DONE_DAYS = 365;
+const CHANGES_DAYS = 365;  // score changes shown under "improvement"
+const DONE_DAYS = 365;     // completed actions shown under "done"
+// Open action (alias a); a copy of OPEN_ACTION in riskRows.js.
 const OPEN = `a.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')`;
 
 const departmentKey = (id) => `department.headline:${id}`;
 
 // Systems this department's live services use, with the services that use each.
+// $1 = department UUID.
 const USED_SQL = `
   SELECT bss.system_id, array_agg(DISTINCT bs.name ORDER BY bs.name) AS services
     FROM business_service_systems bss
@@ -38,6 +54,9 @@ const USED_SQL = `
 
 // Actions on the department's risks or findings, or carrying an item a person
 // in the department owns, with their items and the risks they will lower.
+// $1 = department UUID. `ours`: the action is about the department's own
+// risks or findings (rather than only carrying an item someone here owns).
+// items and risks are JSON arrays.
 const ACTIONS_SQL = `
   SELECT a.id, a.title, a.status::text AS status, a.target_date, a.accepted_at, a.completed_at,
          a.subject_type, a.origin, u.full_name AS owner_name,
@@ -71,6 +90,13 @@ const ACTIONS_SQL = `
 // department's systems (`s.department_id`) or on one system (`s.id`): the score
 // before and after (through derive_summary_score, the risk trigger's own
 // function), who made it, and the action behind it.
+//   scope  SQL column compared with $1: 's.department_id', 's.id', or the
+//          literal 'TRUE' (with $1 = true) for every risk. Only ever a
+//          constant from the calling code; it is written into the SQL text.
+// Parameters: $1 = the scope value, $2 = number of days as a string
+// ("365"), turned into an interval by ($2 || ' days')::interval.
+// before is NULL for a first judgement (no earlier probability recorded).
+// Rows where the summary score did not move are dropped.
 const changesSql = (scope) => `
   WITH h AS (
     SELECT h.id, h.risk_id, h.changed_at, h.source::text AS source, h.notes,
@@ -97,7 +123,7 @@ const changesSql = (scope) => `
 const CHANGES_SQL = changesSql('s.department_id');
 
 // Information on each system rated on an impact table the organisation counts
-// as reputational, at the level it is rated.
+// as reputational, at the level it is rated. $1 = array of system UUIDs.
 const REPUTATION_SQL = `
   SELECT sa.system_id, ia.name AS asset_name, it.name AS table_name, air.rated_level AS level
     FROM system_assets sa
@@ -107,8 +133,13 @@ const REPUTATION_SQL = `
    WHERE sa.system_id = ANY($1::uuid[])
    ORDER BY air.rated_level DESC NULLS LAST, ia.name`;
 
+// How a risk is answered: 'treated' (an open security action), 'accepted'
+// (an active exception) or 'nothing'. An action takes precedence.
 const answerOf = (r) => (r.has_open_action ? 'treated' : r.has_active_exception ? 'accepted' : 'nothing');
 
+// The fields of a RISKS_SQL row a report's risk list shows, with its answer
+// and threshold flags. action = action threshold, ownerMax = the most a
+// risk owner may accept.
 function riskRow(r, action, ownerMax) {
   return {
     risk_id: r.id, system_id: r.system_id, system_name: r.system_name, threat_name: r.threat_name,
@@ -117,6 +148,8 @@ function riskRow(r, action, ownerMax) {
   };
 }
 
+// grid[impact - 1][likelihood - 1] = count of risks; target = true for the
+// grid after committed work. Same as board.js's heatMap (kept twice).
 function heatMap(risks, target) {
   const grid = Array.from({ length: 5 }, () => Array(5).fill(0));
   for (const r of risks) {
@@ -137,6 +170,11 @@ function departmentHeadline(risks, action, ownerMax) {
   };
 }
 
+// Builds My department.
+//   departmentId  the department's UUID (the route has already decided the
+//                 reader may see it)
+// Returns null when no department has that id (the route sends 404);
+// otherwise the report object below. Throws on a database error.
 async function computeDepartment(departmentId) {
   const [{ rows: [cfg] }, { rows: [dept] }, { rows: allRisks }, { rows: used }] = await Promise.all([
     query(`SELECT mandatory_action_score, exception_accept_analyst_max, exception_accept_owner_max, setup_phase_active
@@ -153,6 +191,7 @@ async function computeDepartment(departmentId) {
 
   const risks = allRisks.filter((r) => r.department_id === departmentId);
   const servicesOn = new Map(used.map((u) => [u.system_id, u.services]));
+  // Risks on systems another department owns that this department's services use.
   const sharedRisks = allRisks.filter((r) => servicesOn.has(r.system_id) && r.department_id !== departmentId);
   const at = risks.filter((r) => r.score >= action);
 
@@ -164,6 +203,7 @@ async function computeDepartment(departmentId) {
     query(ACTIONS_SQL, [departmentId]),
     query(CHANGES_SQL, [departmentId, String(CHANGES_DAYS)]),
     query(`SELECT period, summary FROM metric_snapshots WHERE metric_key = $1 ORDER BY period`, [departmentKey(departmentId)]),
+    // Every system id this department's risks or shared risks sit on, de-duplicated.
     query(REPUTATION_SQL, [[...new Set([...risks, ...sharedRisks].map((r) => r.system_id))]]),
     query(`SELECT COUNT(*) FILTER (WHERE is_reputational)::int AS reputational,
                   COALESCE(json_agg(name ORDER BY name) FILTER (WHERE is_reputational), '[]') AS names
@@ -204,6 +244,9 @@ async function computeDepartment(departmentId) {
     query(`SELECT relationship_id, supplier_id, supplier_name, unmet_count, reason FROM v_supplier_assurance_findings
             WHERE department_id = $1 ORDER BY supplier_name`, [departmentId]),
     query(`SELECT COUNT(*)::int AS n FROM supplier_relationships WHERE department_id = $1 AND status = 'active'`, [departmentId]),
+    // "Not yet validated" is read as validated_at empty. But return_risk()
+    // also stamps validated_at (it records when the CISO reviewed it), so a
+    // risk the CISO RETURNED is not listed here although it is not validated.
     query(`SELECT r.id AS risk_id, r.risk_score AS score, s.name AS system_name, t.name AS threat_name
              FROM risks r JOIN systems s ON s.id = r.system_id AND s.department_id = $1
              JOIN threats t ON t.id = r.threat_id
@@ -218,9 +261,13 @@ async function computeDepartment(departmentId) {
   };
 
   // ── D7 obligations met ────────────────────────────────────────────────────
+  // Acceptances in force that the accepter could not give at the risk's score
+  // TODAY (the score or the limits may have moved since).
   const outside = exceptions.filter((e) => !canAcceptRiskAtScore(e.score, e.accepted_role,
     cfg.exception_accept_analyst_max, ownerMax, cfg.setup_phase_active));
   const unanswered = at.filter((r) => answerOf(r) === 'nothing');
+  // One checklist line: how many are counted (total), the open ones (each
+  // { link, label, why }) and met = total minus open, never below 0.
   const obligation = (key, label, total, open) => ({ key, label, total, met: Math.max(0, total - open.length), open });
   const obligations = [
     obligation('assets_rated', 'Every information asset should be rated against every mandatory impact table',
@@ -248,6 +295,9 @@ async function computeDepartment(departmentId) {
   // ── D2 security actions ───────────────────────────────────────────────────
   const open = (a) => !['completed', 'cancelled', 'verified', 'rejected'].includes(a.status);
   const doneSince = Date.now() - DONE_DAYS * 864e5;
+  // Which list an action goes in: 'needs_you' (proposed, or overdue),
+  // 'in_hand' (open and on time), 'done' (completed within DONE_DAYS), or
+  // null (left out: cancelled, rejected, or finished long ago).
   const groupOf = (a) => {
     if (open(a)) return a.status === 'proposed' || a.overdue ? 'needs_you' : 'in_hand';
     if (['completed', 'verified'].includes(a.status) && a.completed_at && new Date(a.completed_at).getTime() >= doneSince) return 'done';
@@ -305,6 +355,7 @@ async function computeDepartment(departmentId) {
     reputation: { tables_marked: tables.reputational, table_names: tables.names, risks: reputational },
     improvement: {
       trend: snapshots,
+      // A first judgement (before NULL) reads 'up'.
       changes: changes.map((c) => ({ ...c, direction: c.after < c.before ? 'down' : 'up' })),
       days: CHANGES_DAYS,
     },
@@ -355,6 +406,8 @@ async function complianceGaps(departmentId) {
 }
 
 // For the monthly capture: every department's headline counts from one read.
+// Returns [{ metric_key, summary }] for every department, the summary being
+// departmentHeadline()'s counts plus the thresholds in force.
 async function departmentHeadlines() {
   const [{ rows: [cfg] }, { rows: risks }, { rows: depts }] = await Promise.all([
     query(`SELECT mandatory_action_score, exception_accept_owner_max FROM org_config LIMIT 1`),

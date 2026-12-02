@@ -1,5 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AgendaSection.jsx — a security working group (SWG) meeting's
+// agenda on pages/MeetingDetailPage.jsx: generate it, add, edit, reorder and
+// remove items while the meeting is planned; once it is closed, record the
+// decision text and secretary notes for each item; once minutes are issued,
+// read only (CLAUDE.md "SWG Meetings": issued minutes are never amended).
+//
+// API (all /meetings/:id/agenda…): getAgenda (GET), generateAgenda
+// (POST …/generate), addAgendaItem (POST …/items), updateAgendaItem (PATCH
+// …/items/:iid), deleteAgendaItem (DELETE …/items/:iid), reorderAgendaItems
+// (POST …/reorder), recordDecision (POST …/items/:iid/decision). The server
+// enforces who may do what; the buttons here only follow the same rules.
+//
+// Items are shown grouped into phases (Procedural, Change Briefings,
+// Assurance Reports, Decisions) and, within a phase, by category.
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -13,6 +28,9 @@ import { HelpDot } from './HelpDot';
 
 // ── Category metadata ─────────────────────────────────────────────────────────
 
+// Headings for meeting_agenda_items.category. `verification` was retired in
+// v97 (an action now finishes when its last item completes); it stays here so
+// agendas from older meetings still show their heading.
 const CATEGORY_LABELS = {
   opening:          'Opening',
   previous_minutes: 'Previous Minutes & Actions Arising',
@@ -32,6 +50,7 @@ const CATEGORY_LABELS = {
   close:            'Close',
 };
 
+// Which phase each category is shown under.
 const CATEGORY_PHASE = {
   opening:          'Procedural',
   previous_minutes: 'Procedural',
@@ -51,6 +70,8 @@ const CATEGORY_PHASE = {
   close:            'Procedural',
 };
 
+// The order categories are shown in, and offered in the "Add item" list.
+// A category missing from this list is never shown.
 const CATEGORY_ORDER = [
   'opening', 'previous_minutes',
   'change_briefing', 'cycle_overview', 'isms_objectives',
@@ -107,6 +128,8 @@ const FINDING_LINK = {
   'finding:objective_solution': '/findings',
 };
 
+// Where an item's title links to: the findings page for a finding line, the
+// risk's page for a risk, otherwise nowhere (plain text).
 function entityLink(item) {
   if (FINDING_LINK[item.entity_type]) return FINDING_LINK[item.entity_type];
   if (!item.entity_type || !item.entity_id) return null;
@@ -119,6 +142,8 @@ function entityLink(item) {
   }
 }
 
+// The grey line under an item's title, from the details the agenda endpoint
+// attaches (risk_data, action_data or exception_data); null when none.
 function entitySummary(item) {
   if (item.risk_data) {
     const d = item.risk_data;
@@ -135,20 +160,27 @@ function entitySummary(item) {
   return null;
 }
 
+// Total minutes budgeted across the given categories (unset counts as 0).
 function totalTimebox(sectionTimeboxes, categories) {
   return categories.reduce((sum, cat) => sum + (sectionTimeboxes[cat] ?? 0), 0);
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
+// An item's suggested time, e.g. "5m"; nothing when unset.
 function TimeboxChip({ minutes }) {
   if (!minutes) return null;
   return <span className={styles.timeboxChip}>{minutes}m</span>;
 }
 
+// A category's time budget: a button showing it ("10m" or "+ time") that turns
+// into a number box when clicked. Enter or leaving the box saves; Escape
+// cancels. A blank, zero or negative value clears the budget (null). The
+// budget is kept by the page (it belongs to the meeting), so saving is the
+// caller's `onChange(category, minutes)`.
 function SectionTimeboxInput({ category, value, onChange }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft]     = useState('');
+  const [draft, setDraft]     = useState('');   // what is typed, as text
 
   function startEdit() {
     setDraft(value != null ? String(value) : '');
@@ -189,6 +221,7 @@ function SectionTimeboxInput({ category, value, onChange }) {
   );
 }
 
+// "auto" for an item the agenda generator made, "pinned" for one added by hand.
 function SourceBadge({ source }) {
   return (
     <span className={`${styles.sourceBadge} ${source === 'pinned' ? styles.pinned : styles.auto}`}>
@@ -197,10 +230,18 @@ function SourceBadge({ source }) {
   );
 }
 
+// One agenda line. While the meeting is planned the secretary can edit its
+// notes and timebox, move it up or down, or remove it; once closed (and until
+// minutes are issued) the secretary can edit its decision and notes.
+// Props: item (a row of GET /meetings/:id/agenda), isSecretary, isClosed,
+// minutesIssued, meetingId, index (its number on the agenda, from 1), total
+// (how many items), onChanged() to reload, or onChanged('move', id, 'up'|'down').
+// The edit boxes are filled from the item when it first renders and are not
+// refreshed from later reloads.
 function AgendaItem({ item, isSecretary, isClosed, minutesIssued, meetingId, onChanged, index, total }) {
   const navigate = useNavigate();
-  const [editing,        setEditing]        = useState(false);
-  const [editingDecision, setEditingDecision] = useState(false);
+  const [editing,        setEditing]        = useState(false);   // notes/timebox form open (planned meeting)
+  const [editingDecision, setEditingDecision] = useState(false); // decision form open (closed meeting)
   const [notes, setNotes]                   = useState(item.notes ?? '');
   const [timebox, setTimebox]               = useState(item.suggested_timebox_min ?? '');
   const [decisionText,   setDecisionText]   = useState(item.decision_text ?? '');
@@ -210,6 +251,8 @@ function AgendaItem({ item, isSecretary, isClosed, minutesIssued, meetingId, onC
   const link = entityLink(item);
   const summary = entitySummary(item);
 
+  // Save notes and timebox. There is no catch here or in the handlers below:
+  // a failed save leaves the form open with no message.
   async function handleSave() {
     setSaving(true);
     try {
@@ -266,6 +309,9 @@ function AgendaItem({ item, isSecretary, isClosed, minutesIssued, meetingId, onC
             <SourceBadge source={item.source} />
           </div>
           {summary && <div className={styles.itemSummary}>{summary}</div>}
+          {/* The server flags an item whose risk, action or exception changed
+              after the meeting closed (from the audit log), so the minutes may
+              no longer match the record. */}
           {isClosed && item.source_diverged && (
             <div className={styles.divergeWarning}>
               ⚠ Source entity was modified after the meeting was closed
@@ -389,6 +435,11 @@ function AgendaItem({ item, isSecretary, isClosed, minutesIssued, meetingId, onC
 
 // ── Main AgendaSection ────────────────────────────────────────────────────────
 
+// Props: meetingId; isSecretary (the meeting secretary may edit); isClosed
+// (the meeting is closed or its minutes issued); minutesIssued; sectionTimeboxes
+// ({ category: minutes }, the meeting's budgets); onSectionTimeboxChange
+// (category, minutes) — omit it to make budgets read only; targetDurationMin —
+// the meeting's planned length, to show what is allocated against it.
 export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued, sectionTimeboxes = {}, onSectionTimeboxChange, targetDurationMin = null }) {
   const [items, setItems]         = useState([]);
   const [loading, setLoading]     = useState(true);
@@ -403,6 +454,8 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
   const [addTimebox, setAddTimebox] = useState('');
   const [adding, setAdding]       = useState(false);
 
+  // Fetch the agenda. While it loads the whole agenda is hidden (the list
+  // below is gated on !loading), including on reloads after an edit.
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -453,7 +506,10 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
     }
   }
 
-  // Handle move up/down: swap order_index with neighbour in flat list
+  // Handle move up/down: swap order_index with neighbour in flat list.
+  // The neighbour is the next item by order_index across the whole agenda,
+  // which may be in another category; the display groups by category, so such
+  // a swap changes the numbers but the item stays under its own heading.
   async function handleMove(itemId, direction) {
     const sorted = [...items].sort((a, b) => a.order_index - b.order_index);
     const idx = sorted.findIndex(i => i.id === itemId);
@@ -471,6 +527,7 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
     await load();
   }
 
+  // What an item reports back: a move request, or anything else = reload.
   function handleChanged(action, itemId, direction) {
     if (action === 'move') {
       handleMove(itemId, direction);
@@ -480,6 +537,7 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
   }
 
   // ── Group items by phase → category ──────────────────────────────────────
+  // Recomputed on every render; agendas are short.
   const sorted = [...items].sort((a, b) => a.order_index - b.order_index);
 
   const byCategory = {};
@@ -497,7 +555,8 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
     byPhase[phase].push(cat);
   }
 
-  // Global sequential numbering across all items
+  // Global sequential numbering across all items, in order_index order (not
+  // the grouped display order, so numbers can jump if the two disagree).
   let globalIndex = 0;
   const indexMap = {};
   for (const item of sorted) {
@@ -505,6 +564,7 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
     indexMap[item.id] = globalIndex;
   }
 
+  // Budget total over the categories that have items.
   const allCats = Object.keys(byCategory);
   const totalMins = totalTimebox(sectionTimeboxes, allCats);
   const hasItems = items.length > 0;
@@ -514,6 +574,8 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
       <div className={styles.sectionHeader}>
         <h2 className={styles.sectionTitle}>Agenda <HelpDot k="agenda.title" placement="bottom" /></h2>
         <div className={styles.headerActions}>
+          {/* With a target length: "allocated / target" and how far over or
+              under; without one, just the total. */}
           {hasItems && (targetDurationMin > 0 ? (
             <span
               className={`${styles.totalTimebox} ${totalMins > targetDurationMin ? styles.totalTimeboxOver : ''}`}
@@ -628,6 +690,7 @@ export function AgendaSection({ meetingId, isSecretary, isClosed, minutesIssued,
             {cats.map(cat => {
               const catItems = byCategory[cat] ?? [];
               const catTimebox = sectionTimeboxes[cat] ?? null;
+              // Budgets stay editable after closing, until minutes are issued.
               const canEditTimebox = isSecretary && !minutesIssued && !!onSectionTimeboxChange;
               return (
                 <div key={cat} className={styles.category}>

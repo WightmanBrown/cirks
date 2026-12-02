@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/MeetingDetailPage.jsx — one Security Working Group (SWG) meeting.
+//
+// URL: /meetings/:id (id = the meeting's id). Reached from MeetingsListPage.
+//
+// Who can see it: App.jsx gates the route on the meetings.read capability.
+// The page has two views, chosen by ROLE (not capability):
+//   - meeting_secretary: the builder — attendees (add, remove, set who
+//     presents which agenda item), the agenda (AgendaSection), the target
+//     duration, attachments, closing the meeting, and writing and issuing the
+//     minutes;
+//   - everyone else: a read-only attendee list and their personalised meeting
+//     pack (PackView).
+// The API is the real authority on every change (and refuses changes once the
+// meeting is closed or its minutes are issued, whatever the buttons show).
+//
+// Meeting life cycle: draft -> planned -> closed (agenda, attendees frozen;
+// minutes can be written) -> minutes_issued (sealed, read-only).
+//
+// API calls (all under /meetings/:id): getMeeting (GET), getAgenda (GET
+// /agenda, secretary only), getAvailableUsers (GET /meetings/users/available),
+// addAttendee / removeAttendee (POST/DELETE /attendees), assignPresenter (PATCH
+// /attendees/:attendeeId), patchMeeting (PATCH, target duration),
+// updateSectionTimeboxes (PATCH /section-timeboxes), closeMeeting (POST /close),
+// updateMinutes (PATCH /minutes), issueMinutes (POST /issue-minutes), and the
+// attachment calls listAttachments / uploadAttachment / downloadAttachment /
+// deleteAttachment (/attachments).
+// Built from: Shell, AgendaSection, PackView, ReadOnlyBadge, and the local
+// MeetingAttachmentsPanel, CloseMeetingModal and MinutesEditor.
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -25,9 +53,12 @@ const STATE_LABELS = {
   minutes_issued: 'Minutes Issued',
 };
 
+// Attendee meeting roles: the order the attendee table lists them in (unknown
+// roles last), and the choices offered when adding an attendee.
 const ROLE_ORDER    = { chair: 1, secretary: 2, presenter: 3, member: 4, observer: 5 };
 const MEETING_ROLES = ['chair', 'secretary', 'presenter', 'member', 'observer'];
 
+// Display helpers: "4 Nov 2026", "4 Nov 2026, 14:30", and a file size in B/KB/MB.
 function formatDate(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -45,6 +76,12 @@ function formatBytes(n) {
 
 // ── Meeting-level attachments panel (secretary view) ─────────────────────────
 
+// A collapsible list of the meeting's attached files, with download, remove and
+// upload. Props: meetingId, minutesIssued (once true, nothing can be added or
+// removed). The caller also passes isClosed, which this component ignores.
+// State: the attachment list, open (collapsed by default), and upload progress
+// and error. Loading and download failures are swallowed silently; upload
+// errors show under the panel and delete errors in an alert.
 function MeetingAttachmentsPanel({ meetingId, minutesIssued }) {
   const [attachments, setAttachments] = useState([]);
   const [open,        setOpen]        = useState(false);
@@ -53,23 +90,26 @@ function MeetingAttachmentsPanel({ meetingId, minutesIssued }) {
 
   const load = useCallback(async () => {
     try {
-      const d = await listAttachments(meetingId);
-      setAttachments(d.attachments);
+      const result = await listAttachments(meetingId);
+      setAttachments(result.attachments);
     } catch (_) {}
   }, [meetingId]);
 
+  // load changes only when meetingId does, so this fetches on arrival and on a new meeting.
   useEffect(() => { load(); }, [load]);
 
+  // Upload the chosen file (its file name becomes its label), then reload the
+  // list. The file input is emptied afterwards so the same file can be chosen again.
   async function handleUpload(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
     setUploadError(null);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('label', file.name);
-      await uploadAttachment(meetingId, fd);
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('label', file.name);
+      await uploadAttachment(meetingId, formData);
       await load();
     } catch (err) {
       setUploadError(err.response?.data?.error ?? err.message);
@@ -79,14 +119,16 @@ function MeetingAttachmentsPanel({ meetingId, minutesIssued }) {
     }
   }
 
+  // The download needs the sign-in token, so a plain link will not do: fetch
+  // the file as a blob and click a temporary link to save it under its label.
   async function handleDownload(att) {
     try {
       const blob = await downloadAttachment(meetingId, att.id);
       const url  = URL.createObjectURL(blob);
-      const a    = document.createElement('a');
-      a.href     = url;
-      a.download = att.label;
-      a.click();
+      const link = document.createElement('a');
+      link.href     = url;
+      link.download = att.label;
+      link.click();
       URL.revokeObjectURL(url);
     } catch (_) {}
   }
@@ -154,6 +196,9 @@ function MeetingAttachmentsPanel({ meetingId, minutesIssued }) {
 
 // ── Close Meeting Modal ───────────────────────────────────────────────────────
 
+// Asks whether the meeting was quorate (with optional notes) and closes it.
+// Props: meetingId, onClosed (called after the API accepts; the page reloads),
+// onCancel. The API's refusal is shown inside the modal.
 function CloseMeetingModal({ meetingId, onClosed, onCancel }) {
   const [quorate,     setQuorate]     = useState(false);
   const [quorateNotes, setQuorateNotes] = useState('');
@@ -222,6 +267,11 @@ function CloseMeetingModal({ meetingId, onClosed, onCancel }) {
 
 // ── Minutes Editor ────────────────────────────────────────────────────────────
 
+// The minutes text for a closed meeting, with Save draft and Issue.
+// Props: meetingId, initialBody (the saved minutes, if any), agendaItems (used
+// by "Auto-fill from decisions"), onIssued (the page reloads, which seals it).
+// State: the text, saving/issuing flags, saved (shows "Saved ✓" for three
+// seconds) and the API error.
 function MinutesEditor({ meetingId, initialBody, agendaItems, onIssued }) {
   const [body,    setBody]    = useState(initialBody ?? '');
   const [saving,  setSaving]  = useState(false);
@@ -229,6 +279,8 @@ function MinutesEditor({ meetingId, initialBody, agendaItems, onIssued }) {
   const [saved,   setSaved]   = useState(false);
   const [error,   setError]   = useState(null);
 
+  // A numbered list of every agenda item that has decision text. Replaces
+  // whatever is in the box (no confirmation).
   function buildDraft() {
     const decided = agendaItems.filter(i => i.decision_text);
     if (!decided.length) return '— No decisions recorded —\n';
@@ -252,6 +304,8 @@ function MinutesEditor({ meetingId, initialBody, agendaItems, onIssued }) {
     }
   }
 
+  // Issue: save the current text first (so what is sealed is what is on the
+  // screen), then seal. Cannot be undone, hence the confirm.
   async function handleIssue() {
     if (!window.confirm('Issue minutes? This will seal the meeting and cannot be undone.')) return;
     setIssuing(true);
@@ -309,6 +363,14 @@ function MinutesEditor({ meetingId, initialBody, agendaItems, onIssued }) {
 
 // ── MeetingDetailPage ─────────────────────────────────────────────────────────
 
+/**
+ * The page. No props; the meeting id comes from the address.
+ * State: the meeting, its attendees and agenda items (secretary only), the
+ * users who could be added, loading/error for the whole page, the add-attendee
+ * form (addMode 'user' = a CIRKS account, 'named' = an external person typed
+ * by name), presenterBusy (attendee ids whose presenter change is in flight,
+ * so their selects are disabled) and whether the close modal is open.
+ */
 export function MeetingDetailPage() {
   const { id } = useParams();
   const { user } = useAuth();
@@ -335,8 +397,14 @@ export function MeetingDetailPage() {
   // Close modal
   const [showCloseModal, setShowCloseModal] = useState(false);
 
+  // Chooses the builder view and what is fetched; a role check, not a capability.
   const isSecretary = user?.role === 'meeting_secretary';
 
+  // Fetch the meeting (with attendees) and, for the secretary, its agenda; an
+  // agenda failure is treated as an empty agenda rather than failing the page.
+  // Called again after every change. It sets loading, so each reload briefly
+  // replaces the whole page with "Loading…". A failure shows axios's message
+  // (not the API's wording) in place of the page.
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -355,15 +423,21 @@ export function MeetingDetailPage() {
     }
   }, [id, isSecretary]);
 
+  // load changes when the id (another meeting) or the role changes.
   useEffect(() => { load(); }, [load]);
+  // Only the secretary adds attendees, so only they need the user list.
   useEffect(() => {
-    if (isSecretary) getAvailableUsers().then(d => setUsers(d.users)).catch(() => {});
+    if (isSecretary) getAvailableUsers().then(body => setUsers(body.users)).catch(() => {});
   }, [isSecretary]);
 
+  // Closed and issued are read from the timestamps; state drives the badge and buttons.
   const isClosed       = !!meeting?.closed_at;
   const minutesIssued  = !!meeting?.minutes_issued_at;
   const state          = meeting?.state ?? 'draft';
 
+  // AgendaSection calls this when a section's time box is changed: send the
+  // whole map with this section changed (or removed when minutes is empty).
+  // Errors are ignored, so a refused change is not reported.
   async function handleSectionTimeboxChange(category, minutes) {
     const updated = { ...(meeting.section_timeboxes ?? {}), [category]: minutes };
     if (minutes === null || minutes === undefined) delete updated[category];
@@ -373,6 +447,8 @@ export function MeetingDetailPage() {
     } catch {/* ignore */ }
   }
 
+  // Save the target duration when the box loses focus; anything that is not a
+  // whole number of at least 1 is ignored. Errors are ignored too.
   async function handleTargetDurationChange(minutes) {
     const val = Number(minutes);
     if (!Number.isInteger(val) || val < 1) return;
@@ -382,6 +458,8 @@ export function MeetingDetailPage() {
     } catch {/* ignore */ }
   }
 
+  // Add an attendee: either a CIRKS user (user_id) or an external name
+  // (named_name), with their meeting role. Problems show beside the Add button.
   async function handleAddAttendee() {
     if (addMode === 'user' && !newUserId)              { setAddError('Select a user.'); return; }
     if (addMode === 'named' && !newNamedName.trim())   { setAddError('Enter a name.'); return; }
@@ -403,15 +481,17 @@ export function MeetingDetailPage() {
     }
   }
 
-  async function handleRemoveAttendee(aid) {
+  // Remove an attendee (by attendee record id); a refusal shows in an alert.
+  async function handleRemoveAttendee(attendeeId) {
     try {
-      await removeAttendee(id, aid);
+      await removeAttendee(id, attendeeId);
       await load();
     } catch (e) {
       alert(e.response?.data?.error ?? e.message);
     }
   }
 
+  // Set which agenda item an attendee presents ('' from the select = none).
   async function handlePresenterChange(attendeeId, agendaItemId) {
     setPresenterBusy(prev => new Set([...prev, attendeeId]));
     try {
@@ -420,14 +500,16 @@ export function MeetingDetailPage() {
     } catch (e) {
       alert(e.response?.data?.error ?? e.message);
     } finally {
-      setPresenterBusy(prev => { const n = new Set(prev); n.delete(attendeeId); return n; });
+      setPresenterBusy(prev => { const next = new Set(prev); next.delete(attendeeId); return next; });
     }
   }
 
+  // These three are drawn without Shell, so the menu and top bar are missing while loading or on error.
   if (loading) return <div className={styles.page}><p className={styles.loading}>Loading…</p></div>;
   if (error)   return <div className={styles.page}><p className={styles.error}>{error}</p></div>;
   if (!meeting) return null;
 
+  // The add-attendee list leaves out users who are already attendees.
   const alreadyAdded   = new Set(attendees.filter(a => a.user_id).map(a => a.user_id));
   const availableUsers = users.filter(u => !alreadyAdded.has(u.id));
 
@@ -445,6 +527,7 @@ export function MeetingDetailPage() {
           {isClosed && !minutesIssued && <ReadOnlyBadge reason="This meeting is closed — the agenda is locked." />}
         </div>
         <div className={styles.headerActions}>
+          {/* Run is offered by role; the run page's own route only needs meetings.read. */}
           {(state === 'planned' || state === 'closed') &&
             (user?.role === 'meeting_secretary' || user?.role === 'ciso' || user?.role === 'siro' || user?.role === 'admin') && (
             <button
@@ -616,7 +699,7 @@ export function MeetingDetailPage() {
                   <input type="text" placeholder="Name" value={newNamedName} onChange={e => setNewNamedName(e.target.value)} className={styles.input} />
                 )}
                 <select value={newRole} onChange={e => setNewRole(e.target.value)} className={styles.selectRole}>
-                  {MEETING_ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+                  {MEETING_ROLES.map(role => <option key={role} value={role}>{role}</option>)}
                 </select>
                 <button type="button" className={styles.btnAdd} disabled={adding} onClick={handleAddAttendee}>
                   {adding ? '…' : 'Add'}

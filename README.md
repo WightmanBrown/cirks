@@ -109,15 +109,15 @@ Then either
 
 ```bash
 # A — training instance (about six minutes; asks for the administrator's password)
-docker compose exec app node riskapp/db/dataset/misty-isles/install.js
+docker compose run --rm tools node riskapp/db/dataset/misty-isles/install.js
 ```
 
 or
 
 ```bash
 # B — your organisation: first administrator, then load the capture workbook
-docker compose exec app node riskapp/db/create-admin.js --email you@example.org --name "Your Name"
-docker compose exec app node riskapp/db/import.js /import
+docker compose run --rm tools node riskapp/db/create-admin.js --email you@example.org --name "Your Name"
+docker compose run --rm tools node riskapp/db/import.js /import
 ```
 
 Everyone loaded starts with sign-in locked: the administrator sets each

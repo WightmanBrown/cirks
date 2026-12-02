@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/MyActionsWidget.jsx — the "My Tasks" dashboard widget, first on
+// every role's dashboard (pages/DashboardPage.jsx, ROLE_WIDGETS). One row per
+// kind of work waiting for the signed-in person in their ACTIVE role, each
+// with a count and a link to the page where it is done. No props.
+//
+// API: whichever of getPendingRisks, getActionStats, getSiroCyclePending,
+// getSiroActionPending, getAcceptanceQueue, getMeetings and getReturnedToMe
+// the role's rows need (buildItems), plus getMyInProgressActions for everyone
+// and getDepartmentReport (GET /reports/department) for an IAO or IAM.
+// getAcceptanceQueue is allowed only for ciso, siro and admin, which is why the
+// meeting secretary counts closed meetings instead (CLAUDE.md, MyActionsWidget).
+// buildItems and obligationItems are exported for the unit tests
+// (MyActionsWidget.buildItems.test.js), which pin the role -> rows contract.
 import { useEffect, useState } from 'react';
 import { useNavigate }         from 'react-router-dom';
 import { useAuth }             from '../context/AuthContext';
@@ -17,6 +31,8 @@ import styles from './MyActionsWidget.module.css';
 // are not met, as tasks for its owner and manager (owner, 2026-11-18: "in
 // effect actions … we missed the obligations"). One row per obligation with
 // something open, counting the open rows, linking to the report's list of them.
+// Keys are the obligation keys of GET /reports/department (`obligations[].key`);
+// an obligation not listed here falls back to the report's own label.
 export const OBLIGATION_TASK = {
   assets_rated:        'Information assets not rated against every mandatory impact table',
   component_record:    'Systems whose component record is incomplete',
@@ -26,8 +42,11 @@ export const OBLIGATION_TASK = {
   suppliers_evidenced: 'Supplier relationships without evidence of compliance',
   risks_validated:     'Risks not yet validated',
 };
+// The roles whose dashboard shows their department's unmet obligations.
 export const OBLIGATION_ROLES = new Set(['information_asset_owner', 'information_asset_manager']);
 
+// Report -> task rows. Takes the whole department report (or null when it
+// failed to load or the role does not get one) and returns [] in that case.
 export function obligationItems(report) {
   return (report?.obligations || [])
     .filter(o => (o.open?.length || 0) > 0)
@@ -143,6 +162,12 @@ export function buildItems(role) {
   }
 }
 
+/**
+ * The widget. Fetches every row's count at once when the active role changes
+ * (a role switch on the top bar). A row whose fetch fails is dropped rather
+ * than shown as 0, so a refused or broken call never claims "all clear" for
+ * that row. State: the resolved rows and whether the first load is running.
+ */
 export function MyActionsWidget() {
   const { user }  = useAuth();
   const navigate  = useNavigate();
@@ -154,6 +179,8 @@ export function MyActionsWidget() {
     let cancelled = false;
 
     (async () => {
+      // allSettled: one failing count must not lose the others. The two extra
+      // calls catch their own errors and give null.
       const [results, inFlightData, deptReport] = await Promise.all([
         Promise.allSettled(defs.map(d => d.fetch())),
         getMyInProgressActions().catch(() => null),
@@ -196,19 +223,21 @@ export function MyActionsWidget() {
     return () => { cancelled = true; };
   }, [user?.role]);
 
+  // The header badge: red when any must-do row has work, amber when only
+  // awareness rows do. Both count ROWS with work, not the tasks inside them.
   const urgentCount = items.filter(i => i.kind === 'action' && i.count > 0).length;
-  const totalOutstanding = items.reduce(
+  const rowsWithWork = items.reduce(
     (sum, i) => sum + (i.count > 0 ? 1 : 0), 0
   );
 
   return (
-    <div className={`${styles.widget} ${urgentCount > 0 ? styles.alertRed : totalOutstanding > 0 ? styles.alertAmber : ''}`}>
+    <div className={`${styles.widget} ${urgentCount > 0 ? styles.alertRed : rowsWithWork > 0 ? styles.alertAmber : ''}`}>
       <div className={styles.header}>
         <span className={styles.title}>My Tasks<HelpDot k="widget.my_tasks" placement="bottom" label="About My Tasks" /></span>
         {urgentCount > 0
           ? <span className={styles.badgeRed}>{urgentCount} outstanding</span>
-          : totalOutstanding > 0
-          ? <span className={styles.badgeAmber}>{totalOutstanding} to review</span>
+          : rowsWithWork > 0
+          ? <span className={styles.badgeAmber}>{rowsWithWork} to review</span>
           : <span className={styles.badgeClear}>all clear</span>
         }
       </div>

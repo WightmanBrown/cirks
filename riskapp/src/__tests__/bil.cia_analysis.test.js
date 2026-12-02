@@ -18,7 +18,8 @@ const request = require('supertest');
 
 jest.mock('../db/pool', () => {
   const mockQuery = jest.fn();
-  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery };
+  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery,
+           withActor: (_actor, fn) => fn({ query: mockQuery }) };
 });
 jest.mock('../middleware/requestLogger', () => {
   return (req, res, next) => { res.on('finish', () => {}); next(); };
@@ -164,13 +165,11 @@ describe('PATCH /api/v1/bil/impact-tables/:id/mandatory', () => {
     expect(res.status).toBe(422);
   });
 
-  test('200 mandatory=true triggers auto-attach sweep', async () => {
+  // The auto-attach sweep went in v99; the update now runs in withActor (v192).
+  test('200 mandatory=true', async () => {
     mockQuery
       .mockResolvedValueOnce({ rows: [{ id: 1, scope: 'organisation', published_at: new Date(), mandatory: false }], rowCount: 1 }) // table check
-      .mockResolvedValueOnce({ rows: [], rowCount: 0 })  // BEGIN
-      .mockResolvedValueOnce({ rows: [{ id: 1, scope: 'organisation', published_at: new Date(), mandatory: true }], rowCount: 1 }) // UPDATE
-      .mockResolvedValueOnce({ rows: [], rowCount: 5 })  // sweep INSERT
-      .mockResolvedValueOnce({ rows: [], rowCount: 0 }); // COMMIT
+      .mockResolvedValueOnce({ rows: [{ id: 1, scope: 'organisation', published_at: new Date(), mandatory: true }], rowCount: 1 }); // UPDATE
 
     const res = await request(app)
       .patch(url)

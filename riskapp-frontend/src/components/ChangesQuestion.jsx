@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ChangesQuestion.jsx — the question part "What changed?", hosted
+// by pages/QuestionPages.jsx at /reporting/changes (CLAUDE.md "Question
+// parts"). No API calls: the page fetches GET /reports/changes?days= and
+// passes it in. Each change unfolds its risk's RiskAnswer in place, opened on
+// "Why this score?".
 import { Fragment } from 'react';
 import { SortableTh } from './SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
@@ -12,8 +18,11 @@ import styles from './CoverageQuestion.module.css';
 // first, each unfolding its risk answer; or the changes grouped by what caused
 // them. `by`: 'change' | 'cause'. `direction` narrows to 'down' or 'up'.
 
+// A date as "3 Nov 2026".
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
+// The changes grouped by what caused them (by_source): how many went down, how
+// many up, and the risk points removed.
 function Causes({ rows: given }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     cause: (g) => g.why, down: (g) => g.down, up: (g) => g.up, points: (g) => g.points,
@@ -43,6 +52,11 @@ function Causes({ rows: given }) {
   );
 }
 
+// Every change, at most `limit`, in the API's order (newest first) until a
+// column is sorted. Each row is one change, so the unfold is keyed by the
+// change id, not the risk id: a risk changed twice has two rows.
+// The Score column sorts by how much it moved (after − before; a first score
+// with no before counts as no move).
 function Changes({ rows: given, limit }) {
   const [openId, toggle] = useRiskUnfold();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
@@ -84,6 +98,8 @@ function Changes({ rows: given, limit }) {
   );
 }
 
+// Props: data — the GET /reports/changes answer (days = the period); by;
+// direction; limit.
 export function ChangesQuestion({ data, by, direction = '', limit = 60 }) {
   if (!data.changes.length) return <p className={styles.note}>No risk score changed in the last {data.days} days.</p>;
   if (by === 'cause') return <div className={styles.side}><Causes rows={data.by_source} /></div>;

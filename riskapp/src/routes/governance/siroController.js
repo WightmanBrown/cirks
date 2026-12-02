@@ -1,8 +1,25 @@
 'use strict';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+
+// Controller functions for the SIRO's routes under /api/v1/governance/siro
+// (wired in ./index.js, all guarded by siro.review, held by the siro role).
+// The SIRO (Senior Information Risk Owner) signs off each review cycle once the
+// Security Working Group has reviewed it, and signs off actions flagged as
+// needing their approval.
+//
+// Tables: reads review_cycles, risk_review_items (one row per risk reviewed in
+// a cycle), risks, systems, threats, information_assets, security_actions,
+// security_action_plans, working_group_meetings, impact_tables, users.
+// Writes only through approve_review_cycle() (see approveSiroCycle).
+// Organisation-wide; no department scoping.
+//
+// A review cycle's status runs ... -> 'under_review' (frozen, waiting for the
+// SIRO) -> approved. Only 'under_review' cycles are shown here.
+
 const { query } = require('../../db/pool');
 
+// GET /governance/siro/cycles/pending → { count }: cycles awaiting SIRO approval.
 async function getSiroCyclePending(req, res, next) {
   try {
     const result = await query(
@@ -12,6 +29,9 @@ async function getSiroCyclePending(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// GET /governance/siro/actions/pending → { count }: open actions that need SIRO
+// sign-off and do not have it. Counts all such actions, including those in no
+// plan; GET /siro/actions lists only those in a plan, so the two can differ.
 async function getSiroActionPending(req, res, next) {
   try {
     const result = await query(
@@ -24,6 +44,17 @@ async function getSiroActionPending(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// GET /governance/siro/cycles → { cycles: [...] }: each cycle awaiting approval
+// with a summary of what changed in it. Three CTEs (named sub-queries) build
+// the counts, each keyed by cycle id and LEFT JOINed on:
+//   new_risks_cte   — risks reviewed in this cycle that appear in no EARLIER
+//                     cycle (earlier = an earlier start_date): first-time risks
+//   decision_counts — reduced_risks: items decided treat/transfer/avoid;
+//                     increased_risks: items decided 'escalate'
+//   action_counts   — actions that originated in the cycle, and how many of
+//                     them are completed
+// meeting_date is the SWG meeting linked to the cycle. If more than one meeting
+// links to the same cycle, that cycle appears once per meeting.
 async function getSiroCycles(req, res, next) {
   try {
     const result = await query(
@@ -82,6 +113,15 @@ async function getSiroCycles(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// GET /governance/siro/cycles/:id → { cycle, risks, actions, can_approve,
+// unfinalised_count }. The full pack the SIRO approves.
+//   risks   — every item reviewed in the cycle, highest score first; is_new =
+//             the risk was in no cycle that started before this one
+//   actions — actions in the cycle's security action plan; is_new = the action
+//             originated in this cycle (rather than being carried over)
+//   can_approve — true when every item has finalised notes, which is what
+//             approve_review_cycle() also insists on
+// 404: no such cycle. 403: the cycle exists but is not 'under_review'.
 async function getSiroCycleDetail(req, res, next) {
   const { id } = req.params;
   try {
@@ -154,7 +194,8 @@ async function getSiroCycleDetail(req, res, next) {
       [id]
     );
 
-    const unfinalised_count = risksResult.rows.filter(r => !r.finalised_notes).length;
+    // Items with no finalised notes block approval.
+    const unfinalised_count = risksResult.rows.filter(item => !item.finalised_notes).length;
 
     res.json({
       cycle,
@@ -166,6 +207,14 @@ async function getSiroCycleDetail(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// POST /governance/siro/cycles/:id/approve → { ok: true }. No body.
+// approve_review_cycle(cycle_id, user_id) does all the work in the database:
+// checks the cycle is 'under_review' and every item has finalised notes, marks
+// it approved (approved_by/at), clears impact_changed_in_cycle on EVERY system
+// and information asset (the "changed this cycle" flags start afresh), and
+// writes the audit_log row. Its refusals ("must be under_review", "N item(s)
+// have no finalised notes", "cycle not found") come back as 422 with the
+// function's message minus its "approve_review_cycle:" prefix.
 async function approveSiroCycle(req, res, next) {
   const { id } = req.params;
   const userId  = req.user.id;
@@ -180,6 +229,9 @@ async function approveSiroCycle(req, res, next) {
   }
 }
 
+// GET /governance/siro/actions → { actions: [...] }: open actions that need
+// SIRO sign-off and have not had it, soonest target date first. INNER JOINs on
+// plan and owner, so an action in no plan (or with no owner) is not listed.
 async function getSiroActions(req, res, next) {
   try {
     const result = await query(
@@ -207,6 +259,9 @@ async function getSiroActions(req, res, next) {
 
 // Returns org-wide impact tables published by a non-SIRO actor (e.g. CISO),
 // so the SIRO dashboard can surface them as an awareness notification.
+// GET /governance/siro/impact-tables/published → { tables: [...] }.
+// "Non-SIRO" is judged by the publisher's PRIMARY role (users.role) as it is
+// NOW, not the role they were acting in when they published.
 async function getSiroPublishedImpactTables(req, res, next) {
   try {
     const { rows } = await query(

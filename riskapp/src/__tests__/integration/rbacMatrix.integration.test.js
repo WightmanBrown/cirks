@@ -346,32 +346,11 @@ const MATRIX = [
 
   // ── admin (router-level requireRole('admin')) ──
   ['get',  '/api/v1/admin/setup-status', ['admin']],
+  ['get',  '/api/v1/admin/log-shipping', ['admin']],
   ['get',  '/api/v1/admin/users', ['admin']],
   ['patch',`/api/v1/admin/users/${U}`, ['admin']],
 
-  // ── admin data export (CSV/TSV) — admin.manage ──
-  ['get',  '/api/v1/admin/export/users', ['admin']],
-  ['get',  '/api/v1/admin/export/user-roles', ['admin']],
-  ['get',  '/api/v1/admin/export/departments', ['admin']],
-  ['get',  '/api/v1/admin/export/role-permissions', ['admin']],
-  ['get',  '/api/v1/admin/export/sod-rules', ['admin']],
-  ['get',  '/api/v1/admin/export/access-settings', ['admin']],
-  ['get',  '/api/v1/admin/export/capabilities', ['admin']],
-  ['get',  '/api/v1/admin/export/all', ['admin']],
-  ['get',  '/api/v1/admin/export/threats', ['admin']],
-  ['get',  '/api/v1/admin/export/controls', ['admin']],
-  ['get',  '/api/v1/admin/export/control-threats', ['admin']],
-  ['get',  '/api/v1/admin/export/control-component-links', ['admin']],
-  ['get',  '/api/v1/admin/export/information-assets', ['admin']],
-  ['get',  '/api/v1/admin/export/asset-impact-ratings', ['admin']],
-  ['get',  '/api/v1/admin/export/systems', ['admin']],
-  ['get',  '/api/v1/admin/export/system-assets', ['admin']],
-  ['get',  '/api/v1/admin/export/system-components', ['admin']],
-  ['get',  '/api/v1/admin/export/business-services', ['admin']],
-  ['get',  '/api/v1/admin/export/business-service-assets', ['admin']],
-  ['get',  '/api/v1/admin/export/impact-tables', ['admin']],
-  ['get',  '/api/v1/admin/export/impact-table-bil-levels', ['admin']],
-  ['get',  '/api/v1/admin/export/impact-table-cia-levels', ['admin']],
+  // No admin data export route: it is db/export.js, run on the host (H-18).
 ];
 
 describe('RBAC route-guard contract (characterization)', () => {

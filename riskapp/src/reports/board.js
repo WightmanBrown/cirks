@@ -10,6 +10,19 @@
 // definitions draw the trend.
 //
 // Every figure carries its denominator; nothing here is a stored percentage.
+//
+// Exports:
+//   computeBoard()   the board summary, for GET /reports/board
+//   headline(b)      the part of computeBoard()'s result the monthly capture
+//                    stores in metric_snapshots under 'board.headline'
+//   heatCell(r)      which grid square a risk sits in; also used by
+//                    exposure.js and department.js
+//   rate(value, t)   red/amber/green against a tolerance
+//   TILES            the headline tiles a tolerance may be set for (the
+//                    tolerance route checks keys against this)
+//   DEFINITION_VER   stored with each capture
+// Used by src/routes/reports/index.js and src/jobs/metricCapture.js. Reads
+// most of the register (see the queries below); writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
@@ -28,6 +41,11 @@ const TILES = [
 ];
 
 // Red, amber or green against a tolerance a person set — null when none is set.
+//   value  the tile's count
+//   t      a metric_tolerances row { direction, green_max, amber_max } or null
+// 'lower_better': green at or under green_max, amber at or under amber_max,
+// else red. 'higher_better' is the mirror image. The direction read is the
+// tolerance row's, not the tile's.
 function rate(value, t) {
   if (!t || value == null) return null;
   const g = Number(t.green_max), a = Number(t.amber_max);
@@ -38,20 +56,27 @@ function rate(value, t) {
 // The cell a risk sits in: the dimension that gives its score (probability ×
 // impact), on a 5 × 5 grid. Target uses the committed work's probability where
 // it is lower than today's.
+//   r       a RISKS_SQL row
+//   target  true for the "after committed work" grid
+// Returns { probability, impact, score } (probability = likelihood, 1-5), or
+// null when no dimension has both a probability and an impact. On a tie the
+// higher impact wins, so a risk lands in one square only.
 function heatCell(r, target = false) {
   let best = null;
   for (const d of ['c', 'i', 'a']) {
     const now = r[`probability_${d}`];
     const tgt = r[`tgt_p_${d}`];
-    const p = target && tgt != null ? Math.min(tgt, now) : now;
-    const i = r[`impact_${d}`];
-    if (p == null || i == null) continue;
-    const score = p * i;
-    if (!best || score > best.score || (score === best.score && i > best.impact)) best = { probability: p, impact: i, score };
+    const probability = target && tgt != null ? Math.min(tgt, now) : now;
+    const impact = r[`impact_${d}`];
+    if (probability == null || impact == null) continue;
+    const score = probability * impact;
+    if (!best || score > best.score || (score === best.score && impact > best.impact)) best = { probability, impact, score };
   }
   return best;
 }
 
+// Counts risks per square. Out-of-range values are clamped into 1-5.
+// (department.js has an identical copy of this function.)
 function heatMap(risks, target) {
   // grid[impact - 1][probability - 1] = count
   const grid = Array.from({ length: 5 }, () => Array(5).fill(0));
@@ -63,6 +88,7 @@ function heatMap(risks, target) {
   return grid;
 }
 
+// Median rounded to a whole number (team.js has an unrounded one); null when empty.
 const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
@@ -70,6 +96,10 @@ const median = (xs) => {
   return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
 };
 
+// Builds the board summary. No inputs. Returns { generated_at, definition_ver,
+// tiles, thresholds, exposure, heat_map, compliance, controls, efficiency,
+// departments }. Throws on a database error, or a TypeError when org_config
+// has no row.
 async function computeBoard() {
   const [{ rows: [cfg] }, { rows: risks }, { rows: stds }, { rows: soa }, { rows: coverage },
          { rows: effectiveness }, { rows: [findings] }, { rows: items }, { rows: actions },
@@ -83,7 +113,9 @@ async function computeBoard() {
              FROM standards s LEFT JOIN standard_controls sc ON sc.standard_id = s.id
             WHERE s.is_enabled
             GROUP BY s.code, s.name, s.sort_index ORDER BY s.sort_index, s.name`),
-    // The Statement of Applicability, one row per control objective.
+    // The Statement of Applicability, one row per control objective, counted
+    // by decision and (for applicable ones) by implementation status.
+    // soa_entries.applicable is NOT NULL, so a missing entry is "not decided".
     query(`SELECT COUNT(*) FILTER (WHERE se.control_id IS NULL)::int                         AS not_decided,
                   COUNT(*) FILTER (WHERE se.control_id IS NOT NULL AND NOT se.applicable)::int AS not_applicable,
                   COUNT(*) FILTER (WHERE se.applicable AND vci.implementation_status = 'implemented')::int AS implemented,
@@ -130,11 +162,12 @@ async function computeBoard() {
 
   const action = cfg.mandatory_action_score;
   const ownerMax = cfg.exception_accept_owner_max;
-  const at = (s) => s != null && s >= action;
-  const above = (s) => s != null && s > ownerMax;
-  const targetOf = (r) => r.target_score ?? r.score;
+  const at = (s) => s != null && s >= action;       // at or above the action threshold
+  const above = (s) => s != null && s > ownerMax;    // beyond what a risk owner may accept
+  const targetOf = (r) => r.target_score ?? r.score; // no committed work: target = today
 
   // ── Exposure ────────────────────────────────────────────────────────────
+  // At or above the threshold with neither an open action nor an acceptance.
   const unanswered = risks.filter((r) => at(r.score) && !r.has_open_action && !r.has_active_exception);
   const exposure = {
     total: risks.length,
@@ -147,6 +180,7 @@ async function computeBoard() {
     answered_by_action: risks.filter((r) => at(r.score) && r.has_open_action).length,
     answered_by_acceptance: risks.filter((r) => at(r.score) && !r.has_open_action && r.has_active_exception).length,
     unanswered: unanswered.length,
+    // A treatment other than accept was chosen, yet nothing is carrying it out.
     decided_not_delivered: unanswered.filter((r) => r.treatment_decision && r.treatment_decision !== 'accept').length,
     acceptances: acceptance.active,
     acceptances_expired: acceptance.expired,
@@ -156,6 +190,7 @@ async function computeBoard() {
   // derivation. One with no requirements loaded is listed as such (`loaded:
   // false`), never as 0% — nothing can be measured against it yet.
   const compliance = [];
+  // One standard at a time (sequential awaits): each runs the SoA derivation.
   for (const s of stds) {
     if (s.n === 0) {
       compliance.push({ code: s.code, name: s.name, loaded: false, requirements: 0, covered: 0, partial: 0, gap: 0, excluded: 0 });
@@ -185,6 +220,7 @@ async function computeBoard() {
 
   // ── Security actions: delivery and effect ───────────────────────────────
   const itemCount = (k) => items.filter((i) => i.status === k).reduce((a, i) => a + i.n, 0);
+  // Open = the same rule as OPEN_ACTION in riskRows.js.
   const open = actions.filter((a) => !['completed', 'cancelled', 'verified', 'rejected'].includes(a.status));
   const days = actions.filter((a) => a.status === 'completed' && a.accepted_at && a.completed_at)
     .map((a) => Math.round((new Date(a.completed_at) - new Date(a.accepted_at)) / 864e5));
@@ -194,6 +230,7 @@ async function computeBoard() {
     items_withdrawn: itemCount('withdrawn'),
     items_open: items.filter((i) => !['completed', 'withdrawn'].includes(i.status)).reduce((a, i) => a + i.n, 0),
     actions_open: open.length,
+    // Compares YYYY-MM-DD strings; today is the UTC date.
     actions_overdue: open.filter((a) => a.target_date && String(a.target_date).slice(0, 10) < today).length,
     actions_completed: actions.filter((a) => a.status === 'completed').length,
     median_days_to_complete: median(days),
@@ -222,6 +259,7 @@ async function computeBoard() {
 
   // ── The tiles, each rated against its tolerance where one is set ─────────
   const tiles = TILES.map(({ key, direction }) => {
+    // 'exposure.at_or_above_action' -> exposure.at_or_above_action
     const value = exposure[key.split('.')[1]];
     const tolerance = tolerances.find((t) => t.metric_key === key) || null;
     return { key, direction, value, tolerance, rag: rate(value, tolerance) };

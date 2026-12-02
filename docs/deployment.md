@@ -53,11 +53,11 @@ once the stack is up:
 
 ```bash
 # Interactive (hidden password prompt, entered twice):
-docker compose exec app node db/create-admin.js --email you@org --name "Your Name"
+docker compose run --rm tools node riskapp/db/create-admin.js --email you@org --name "Your Name"
 
 # Or non-interactive (automation):
-docker compose exec -e ADMIN_PASSWORD='a-strong-password' app \
-  node db/create-admin.js --email you@org --name "Your Name"
+docker compose run --rm -e ADMIN_PASSWORD='a-strong-password' tools \
+  node riskapp/db/create-admin.js --email you@org --name "Your Name"
 ```
 
 Passwords are bcrypt-hashed (cost 12), 12 characters to 72 bytes: bcrypt ignores
@@ -75,11 +75,11 @@ and active state are untouched.
 
 ```bash
 # Interactive (hidden prompt, entered twice):
-docker compose exec app node db/reset-password.js --email you@org
+docker compose run --rm tools node riskapp/db/reset-password.js --email you@org
 
 # Or non-interactive (automation):
-docker compose exec -e NEW_PASSWORD='a-strong-password' app \
-  node db/reset-password.js --email you@org
+docker compose run --rm -e NEW_PASSWORD='a-strong-password' tools \
+  node riskapp/db/reset-password.js --email you@org
 ```
 
 Same rules as create: bcrypt cost 12, 12 characters to 72 bytes. Behind the TLS
@@ -95,20 +95,20 @@ services, with the column names in place, drop-downs for what each column
 accepts, and a worked example.
 
 Instead of entering everything by hand, you can bulk-load the org's content from
-CSV files — the read-side of the admin exporter (**Admin → Data Export**), so an
-export round-trips back in. `db/import.js` loads a directory of `<slug>.csv`
+CSV files — the read-side of the exporter (`node db/export.js`, run on the host;
+INSTALL.md *Export to spreadsheets*), so an export round-trips back in. `db/import.js` loads a directory of `<slug>.csv`
 files (one per dataset) in dependency order.
 
 ```bash
 # Put the filled-in CSV files in ./import on the host (next to docker-compose.yml).
-# The app container sees that folder, read-only, as /import. (Copying files INTO
+# The tools container sees that folder, read-only, as /import. (Copying files INTO
 # the container does not work: its root filesystem is read-only.)
 
 # 1. Preview — every row runs and is rolled back:
-docker compose exec app node riskapp/db/import.js /import --dry-run
+docker compose run --rm tools node riskapp/db/import.js /import --dry-run
 
 # 2. Load for real. Each new account starts with sign-in locked (see below):
-docker compose exec app node riskapp/db/import.js /import
+docker compose run --rm tools node riskapp/db/import.js /import
 ```
 
 To get header-only templates, use the capture workbook (`docs/templates/`) or
@@ -171,8 +171,8 @@ starter library** loads the threats, links and documents with the importer —
 anything already present is skipped:
 
 ```bash
-docker compose exec app node riskapp/db/import.js riskapp/db/seed/starter --dry-run
-docker compose exec app node riskapp/db/import.js riskapp/db/seed/starter
+docker compose run --rm tools node riskapp/db/import.js riskapp/db/seed/starter --dry-run
+docker compose run --rm tools node riskapp/db/import.js riskapp/db/seed/starter
 ```
 
 The links name CIRKS objectives (v1.1 and later). On an installation whose
@@ -189,7 +189,8 @@ git pull                      # or: docker load a new image bundle (§4)
 docker compose up -d --build
 ```
 
-On boot the entrypoint:
+On every `docker compose up` the one-off `migrate` container runs first, as the
+database owner, and exits; the app starts only once it has succeeded. It:
 
 1. Waits for the database.
 2. Detects an existing schema and checks for pending migrations.
@@ -198,7 +199,24 @@ On boot the entrypoint:
    the schema.
 4. Applies migrations, each in its own transaction, under a Postgres advisory
    lock (safe with multiple replicas).
-5. Starts the app.
+5. Seeds reference data.
+6. Sets up the restricted role `cirks_app` (H-01, always on): refreshes its
+   grants (`db/grant-app-role.sql`) and sets its password, made the first time
+   and kept in the `app-db` volume. Sets up the log shipper's role when
+   `LOG_SHIPPER_DB_PASSWORD` is set (H-21). Then exits.
+
+The app container then reads that password and connects as `cirks_app`. It
+refuses to start while migrations are pending. It holds no owner's password:
+its compose configuration says only where the database is, so nothing that
+takes the app over can find one. It does not mount `backups` either: the dumps
+hold every password hash and two-factor secret.
+
+Admin commands (`create-admin.js`, `import.js`, `export.js`, `reset-password.js`,
+…) run in the **tools container**, `docker compose run --rm tools node
+riskapp/db/<script>.js`, which connects as the owner and is removed when the
+command ends. Started in the app container they refuse and name the tools
+command (H-01, 2026-11-28: a process there could otherwise read the owner's
+password from the command's environment while it ran).
 
 ### Rollback
 
@@ -212,7 +230,7 @@ gunzip -c <backup>.sql.gz | docker compose exec -T db psql -U "$DB_USER" -d "$DB
 Copy a backup out of the volume with:
 
 ```bash
-docker compose cp app:/app/backups ./backups
+docker compose cp migrate:/app/backups ./backups
 ```
 
 ## 3. Volumes & persistence
@@ -221,7 +239,7 @@ docker compose cp app:/app/backups ./backups
 |------------|-------------------------------------|--------------------------------|
 | `pgdata`   | `db:/var/lib/postgresql/data`       | the database                   |
 | `uploads`  | `app:/app/riskapp/uploads/meetings` | meeting attachments            |
-| `backups`  | `app:/app/backups`                  | pre-migrate `pg_dump` archives |
+| `backups`  | `migrate:/app/backups`              | pre-migrate `pg_dump` archives (not mounted in `app`) |
 
 `docker compose down` keeps volumes; `down -v` **deletes** them (only for
 throwaway/dev — see `make fresh`).
@@ -239,7 +257,7 @@ Transfer `dist-bundle/` to the air-gapped host, then:
 
 ```bash
 cd dist-bundle
-docker load < cirks-images.tar.gz      # loads cirks:latest + the postgres image docker-compose.yml names
+docker load < cirks-images.tar.gz      # loads cirks:latest + the database image (cirks-db, PostgreSQL with pgaudit)
 cp .env.docker.example .env            # edit secrets as in §1
 docker compose up -d
 ```
@@ -254,7 +272,7 @@ make up            # start (build if needed)
 make logs          # follow app logs
 make down          # stop, keep data
 make fresh-smoke   # wipe volumes, clean install, assert /health (CI-style loop)
-docker compose exec app node db/migrate.js status   # migration state
+docker compose run --rm tools node riskapp/db/migrate.js status   # migration state
 ```
 
 ## 6. TLS (CIRKS terminates its own)
@@ -316,8 +334,9 @@ This is deliberately simple; treat it accordingly:
   sites, source `.env` from a secret manager at deploy time, or move to Docker
   secrets — host access control is the real boundary here.
 - **Rotate** as in [INSTALL.md, *Changing the generated secrets*](INSTALL.md#changing-the-generated-secrets).
-  `JWT_*` and `APP_DB_PASSWORD`: edit `.env` and recreate the app container
-  (`JWT_*` signs everyone out). **`DB_PASSWORD` is different**: Postgres reads it
+  `JWT_*`: edit `.env` and recreate the app container (signs everyone out). The
+  restricted role's password is kept in the `app-db` volume, out of `.env`; INSTALL.md
+  says how to make a new one. **`DB_PASSWORD` is different**: Postgres reads it
   only when the volume is first initialised, so `ALTER ROLE` it in the database
   first, then edit `.env`. Editing `.env` alone stops the app connecting.
 
@@ -331,9 +350,9 @@ This is deliberately simple; treat it accordingly:
 - **Security headers** (helmet) and an **auth brute-force throttle** (per-IP,
   `AUTH_RATE_LIMIT_*`) are always on. The CSP allows the SPA's Google-Fonts use;
   tighten it if you self-host fonts.
-- **Least-privilege DB role (H-01)** is opt-in: set `APP_DB_PASSWORD` and
-  migrations run as the owner while the app connects as a restricted role that
-  can DML but not change the schema. Validate your full workflow before relying
-  on it in production.
+- **Least-privilege DB role (H-01)** is always on: migrations run as the owner in
+  the `migrate` container, and the app connects as `cirks_app`, which can read
+  and write data but cannot change the schema, read a credential, alter the
+  audit trail or rewrite a decision record.
 - **Image provenance** (signing / SBOM) is not yet wired — it lands with the
   GHCR publish pipeline (distribution).

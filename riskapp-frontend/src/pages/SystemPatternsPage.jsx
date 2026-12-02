@@ -1,5 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SystemPatternsPage.jsx
+ *
+ * The system patterns (v177, docs/system-patterns.md): the eight shapes a
+ * business system takes (S1 application on premises … S8 PaaS), each drawn as
+ * its slots (PatternDiagram), with the systems that follow it and how each
+ * measures up (PatternFitChips). The pattern decides which questions a system
+ * must answer; a system with no pattern stated is asked none. Which components
+ * fulfil which roles is a role on the component (v178), listed once at the
+ * end and changed there by an architect, with what the change does shown
+ * first (RoleChangeDialog).
+ *
+ * The systems with no pattern come straight after the patterns, each with
+ * what it records and the pattern it is closest to: placing them is an
+ * architect's job, and one that fits none is the evidence for a new pattern
+ * (owner, 2026-11-17). The page only suggests; a system's pattern is chosen on
+ * its own Components tab.
+ *
+ * URL: /system-patterns (also where /architecture-template and
+ * /security-architecture now redirect). Page anchors: #S1…#S8, #unstated,
+ * #roles. Address parameters: ?sort= (systems under each pattern) and
+ * ?sort_unstated= (systems with no pattern).
+ *
+ * Who: the route is open to any signed-in user; the API needs controls.read
+ * (every role but meeting secretary and SIRO) and scopes the systems as
+ * GET /systems does. Changing a component's roles needs architecture.write
+ * (admin, ciso, risk_analyst, security_architect); without it the roles list
+ * is read only.
+ *
+ * API: getSystemPatterns (GET /architecture/system-patterns — patterns,
+ *      systems with their pattern_fit and recorded components, roles),
+ *      listComponents (GET /components?all=1, for the "add a component"
+ *      picker; only fetched for architects). The role change itself is made
+ *      inside RoleChangeDialog (GET/PUT /architecture/components/:id/roles).
+ *
+ * Built from: Shell, BackButton, HelpDot, SortableTh, PatternDiagram,
+ * PatternFitChips, TypeBadge, RoleChangeDialog, and ComponentPicker /
+ * ComponentChips from ArchitecturePages.jsx. Borrows the Scopes and Security
+ * solution patterns stylesheets.
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getSystemPatterns, listComponents } from '../api';
@@ -20,21 +60,16 @@ import { useUrlSortState } from '../hooks/useUrlState';
 import shared from './ScopesPage.module.css';
 import styles from './SecuritySolutionPatternsPage.module.css';
 
-// The system patterns (v177, docs/system-patterns.md): the eight shapes a business
-// system takes, each drawn as its slots, with the systems that follow it and how
-// each measures up. The pattern decides which questions a system must answer; a
-// system with no pattern stated is asked none. Which components fulfil which roles is
-// a role on the component (v178), listed once at the end and changed there by an
-// architect, with what the change does shown first.
-//
-// The systems with no pattern come straight after the patterns, each with
-// what it records and the pattern it is closest to: placing them is an
-// architect's job, and one that fits none is the evidence for a new pattern
-// (owner, 2026-11-17).
-
 // Which pattern a system's record is closest to: the share of each pattern's
 // questions answered by role that what it records can answer (required ones
 // first). A suggestion only; a pattern is never chosen for a system.
+// patterns: the API's pattern list; recorded: the system's components, each
+// with its roles. Each pattern scores [share of required questions answered,
+// share of all its questions answered]; the higher first number wins, the
+// second breaks ties, and on a full tie the earlier pattern is kept. Returns
+// { code, name, score, answered, of, missing } or null when nothing recorded
+// has a role. A pattern with no role questions is skipped.
+// Exported for SystemPatternsPage.test.jsx.
 export function closestPattern(patterns, recorded) {
   const roles = new Set((recorded || []).flatMap(c => c.roles || []));
   if (!roles.size) return null;
@@ -73,6 +108,11 @@ export const UNSTATED_SYSTEM_ACCESSORS = {
   closest:    (s) => s.near?.code,
 };
 
+// The page. State: data (the API answer; null while loading), error,
+// components (every component, for the picker; empty for non-architects),
+// change ({ component, roles } while a role change is being previewed in the
+// dialog, else null). While a change is open the add/remove controls hide, so
+// only one change is previewed at a time.
 export function SystemPatternsPage() {
   const { hasCapability } = useAuth();
   const canArchitect = hasCapability('architecture.write');
@@ -84,22 +124,30 @@ export function SystemPatternsPage() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (canArchitect) listComponents().then(setComponents).catch(() => setComponents([])); }, [canArchitect]);
   useScrollRestore(Boolean(data));
+  // The display name of a role key (its first label), for the dialog.
   const roleLabel = (k) => data?.roles.find(r => r.key === k)?.labels[0] || k;
+  // Find a component by id: in the full list if loaded, else among the roles' members.
   const byId = (id) => components.find(c => c.id === id) || data?.roles.flatMap(r => r.members).find(m => m.id === id);
+  // Open the dialog proposing to add `role` to the component (add = true) or
+  // take it away; the dialog previews the effect before anything is saved.
   const startChange = (id, add, role) => {
     const c = byId(id);
     if (!c) return;
-    const now = c.roles || [];
-    setChange({ component: { id: c.id, name: c.name, roles: now }, roles: add ? [...new Set([...now, role])] : now.filter(r => r !== role) });
+    const currentRoles = c.roles || [];
+    setChange({ component: { id: c.id, name: c.name, roles: currentRoles }, roles: add ? [...new Set([...currentRoles, role])] : currentRoles.filter(r => r !== role) });
   };
 
   // Sorted by a header, each table kind with its own address parameter.
   const patternSort = useTableSort(data?.systems || [], { accessors: PATTERN_SYSTEM_ACCESSORS, state: useUrlSortState() });
+  // Systems with no pattern, each with its closest pattern worked out once per load.
   const unstatedRows = useMemo(() => (data?.systems || []).filter(s => !s.system_pattern)
     .map(s => ({ ...s, near: closestPattern(data.patterns, s.recorded) })), [data]);
   const unstatedSort = useTableSort(unstatedRows, { accessors: UNSTATED_SYSTEM_ACCESSORS, state: useUrlSortState('sort_unstated') });
+  // The (sorted) systems that follow one pattern.
   const systemsOf = (code) => patternSort.sorted.filter(s => s.system_pattern === code);
   const unstated = unstatedSort.sorted;
+  // Business systems without a pattern are a gap (named in the findings);
+  // security systems without one are optional, so they are shown apart.
   const unstatedBusiness = unstated.filter(s => !s.is_security_system);
   const unstatedSecurity = unstated.filter(s => s.is_security_system);
   // What a system records, said by role: "Operating system: Windows 11 · No role: ArcGIS".
@@ -111,6 +159,7 @@ export function SystemPatternsPage() {
     if (none.length) lines.push(['No role', none]);
     return lines;
   };
+  // How many systems in a list have a required question unanswered.
   const gaps = (list) => list.filter(s => s.pattern_fit?.state === 'incomplete').length;
 
   const patternProps = { sortKey: patternSort.sortKey, sortDir: patternSort.sortDir, onSort: patternSort.toggleSort };
@@ -200,13 +249,13 @@ export function SystemPatternsPage() {
         {data && (<>
           <nav className={styles.grid} aria-label="The system patterns">
             {data.patterns.map(p => {
-              const list = systemsOf(p.code); const g = gaps(list);
+              const list = systemsOf(p.code); const gapCount = gaps(list);
               return (
                 <a key={p.code} href={`#${p.code}`} className={styles.tile}>
                   <span className={styles.code}>{p.code} · {list.length} system{list.length === 1 ? '' : 's'}</span>
                   <b>{p.name}</b>
                   <span className={styles.tileText}>{p.summary}</span>
-                  <span className={g ? styles.tileGap : styles.tileOk}>{list.length === 0 ? 'no system follows it yet' : g ? `${g} with a gap` : 'all complete'}</span>
+                  <span className={gapCount ? styles.tileGap : styles.tileOk}>{list.length === 0 ? 'no system follows it yet' : gapCount ? `${gapCount} with a gap` : 'all complete'}</span>
                 </a>
               );
             })}
@@ -317,6 +366,8 @@ export function SystemPatternsPage() {
                 onClose={() => setChange(null)}
                 onDone={() => { setChange(null); load(); if (canArchitect) listComponents().then(setComponents).catch(() => {}); }} />
             )}
+            {/* Each role is coloured by the component type its slot expects; the first
+                pattern slot with this key decides it (technology if none). */}
             {data.roles.map(r => {
               const slot = data.patterns.flatMap(p => p.slots).find(sl => sl.key === r.key);
               const type = slot ? slotComponentType(slot) : 'technology';

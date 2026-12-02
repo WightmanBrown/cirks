@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ServiceSystemsDiagram.jsx — two pictures for a business service's
+// page (pages/BusinessServiceDetailPage.jsx): ServiceSystemsDiagram for its
+// Systems tab and ServiceAssetsDiagram for its Information assets tab. Both are
+// drawn by RelationDiagram (CLAUDE.md: THE box-and-stick diagram; "do not draw
+// another diagram style"). No API calls: the page passes the service it loaded.
+// The node builders (serviceSystemsNodes, serviceAssetsNodes) are exported for
+// ServiceSystemsDiagram.test.jsx.
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { bandStripe } from './SystemRisksDiagram';
@@ -28,6 +36,11 @@ import { departmentColour } from '../utils/departmentColour';
 //   service  GET /services/:id (department_id, linked_systems with asset_ids,
 //            linked_information_assets, risk_paths)
 
+// Small helpers:
+//   plural      "1 system" / "2 systems"
+//   top         an asset's highest C/I/A rating (0 when unrated)
+//   impactChip  an impact rating as a numbered chip, nothing when unrated
+//   riskChip    a risk score as a numbered chip, nothing when there is none
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const top = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
 const impactChip = (v) => (v ? <RatingChip value={v} scale="impact" variant="number" /> : null);
@@ -36,6 +49,9 @@ const riskChip = (v) => (v != null ? <RatingChip value={v} scale="risk" variant=
 // room for a detail line.
 const fitsOneLine = (t) => (t || '').length <= 24;
 
+// The service's systems (with risks and worst score, from serviceSystemsOf),
+// each given `mine`: the service's own information assets held in it, highest
+// rated first. A system with none is one the service only depends on.
 function systemsWithAssets(service) {
   const assets = new Map((service.linked_information_assets || []).map((a) => [a.id, a]));
   return serviceSystemsOf(service).map((s) => ({
@@ -45,9 +61,17 @@ function systemsWithAssets(service) {
   }));
 }
 
+// The Systems-tab picture as RelationDiagram nodes and links, in four columns:
+// department (0) → system (1) → the service's assets in it (2) → worst risk (3).
+// Options: active — the selected box key ('dept:<id>'), and a click handler for
+// each kind of box. Returns { nodes, links, label (the accessible summary),
+// depts }. Rows are counted as we go: a system takes as many rows as it has
+// assets (at least one), and its department and worst risk sit in the middle
+// of those rows.
 export function serviceSystemsNodes(service, { active = null, onDepartment = () => {}, onSystem = () => {}, onAsset = () => {}, onRisk = () => {} } = {}) {
   const owner = service.owner_department_id || service.department_id;
   const systems = systemsWithAssets(service);
+  // Group the systems by the department that runs them ('none' when unset).
   // Departments: the service's own first, then by how many systems they run.
   const by = new Map();
   for (const s of systems) {
@@ -81,6 +105,8 @@ export function serviceSystemsNodes(service, { active = null, onDepartment = () 
         links.push({ from: `s-${s.id}`, to: id, arrow: false });
         links.push({ from: id, to: `w-${s.id}` });
       });
+      // The worst risk box (risks are sorted worst first), or a calm "None
+      // active" box when no threat has been assessed against the system.
       const w = s.risks[0];
       nodes.push(w ? {
         id: `w-${s.id}`, col: 3, row: centre, kind: 'threat', stripe: bandStripe(w.risk_score),
@@ -91,6 +117,8 @@ export function serviceSystemsNodes(service, { active = null, onDepartment = () 
         id: `w-${s.id}`, col: 3, row: centre, tone: 'good', tag: 'Worst risk', title: 'None active',
         detail: 'no threat assessed against it',
       });
+      // With no assets there is nothing to carry the line on, so the system is
+      // joined to its worst risk directly, dashed.
       if (!s.mine.length) links.push({ from: `s-${s.id}`, to: `w-${s.id}`, dashed: true });
       row += span;
     }
@@ -110,10 +138,15 @@ export function serviceSystemsNodes(service, { active = null, onDepartment = () 
   return { nodes, links, label, depts };
 }
 
+// The Information-assets-tab picture: the service's assets (column 0) each
+// joined to the systems holding them (column 1), the inverse of the above.
+// Systems are ordered by the average row of the assets they hold, so lines
+// cross as little as possible; the shorter column is centred against the
+// longer. active — 'asset:<id>' for the chosen asset.
 export function serviceAssetsNodes(service, { active = null, onAsset = () => {}, onSystem = () => {} } = {}) {
   const systems = systemsWithAssets(service);
   const assets = [...(service.linked_information_assets || [])].sort((x, y) => top(y) - top(x) || x.name.localeCompare(y.name));
-  const row = new Map(assets.map((a, k) => [a.id, k]));
+  const row = new Map(assets.map((a, k) => [a.id, k]));   // asset id → its row
   const holding = systems.filter((s) => s.mine.length);
   const centre = (s) => s.mine.reduce((m, a) => m + row.get(a.id), 0) / s.mine.length;
   holding.sort((x, y) => centre(x) - centre(y) || x.name.localeCompare(y.name));
@@ -159,6 +192,7 @@ export function serviceAssetsNodes(service, { active = null, onAsset = () => {},
   return { nodes, links, label };
 }
 
+// The two components: props are the service plus the handlers the builders take.
 export function ServiceSystemsDiagram({ service, active, onDepartment, onSystem, onAsset, onRisk }) {
   const { nodes, links, label } = serviceSystemsNodes(service, { active, onDepartment, onSystem, onAsset, onRisk });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

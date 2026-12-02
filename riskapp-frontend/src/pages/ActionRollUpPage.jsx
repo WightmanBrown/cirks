@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ActionRollUpPage.jsx — "Remediation roll-up": every open security-
+// action item across the organisation, grouped by the control or component
+// that needs work, with the systems where it is still to be done.
+//
+// URL: /remediation (the retired /verification redirects here). App.jsx
+// requires the capability actions.read. Read-only: nothing is edited here;
+// each item links to its action's page (/actions/:id). The API decides which
+// rows a user sees (department scoping is server-side).
+//
+// API: getActionRollUp(mine) → GET /actions/roll-up (with ?mine=1 when "Only
+// mine" is ticked), returning { controls: [...], components: [...] }, each row
+// with a systems[] list of the open items.
+//
+// Built from Shell, BackButton, Spinner, HelpDot and TypeBadge, plus the local
+// Section and ElementCard below.
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getActionRollUp } from '../api';
@@ -13,27 +29,40 @@ import { TypeBadge } from '../components/ComponentPill';
 // The cross-system remediation view (docs/security-actions.md, decision #2):
 // open action items grouped by control/component and its library owner — the
 // systems where each still needs work. Derived from GET /actions/roll-up.
+//
+// KIND_LABEL: an item's change_kind (from the database) → the verb shown.
 const KIND_LABEL = {
   control_add: 'Add', control_improve: 'Improve',
   component_add: 'Add', component_improve: 'Improve',
 };
 
+/**
+ * The roll-up page. No props.
+ *
+ * State: data (the API response, null until the first load), mine (the
+ * "Only mine" tick — not kept in the address, so it resets on Back), loading,
+ * and error (the API's error text or a generic line, shown above the list).
+ */
 export function ActionRollUpPage() {
   const [data, setData]       = useState(null);
   const [mine, setMine]       = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
 
+  // Fetch on first render and again whenever "Only mine" is toggled. The
+  // cancelled flag stops a slow earlier response overwriting a newer one if
+  // the box is ticked and unticked quickly.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     getActionRollUp(mine)
-      .then(d => { if (!cancelled) { setData(d); setError(''); } })
-      .catch(e => { if (!cancelled) setError(e.response?.data?.error || 'Failed to load.'); })
+      .then(result => { if (!cancelled) { setData(result); setError(''); } })
+      .catch(err => { if (!cancelled) setError(err.response?.data?.error || 'Failed to load.'); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [mine]);
 
+  // Loaded, and nothing open in either list (an empty list hides its own section).
   const empty = data && data.controls.length === 0 && data.components.length === 0;
 
   return (
@@ -62,18 +91,25 @@ export function ActionRollUpPage() {
   );
 }
 
+/**
+ * One list (Controls or Components): a heading with its count, then a card
+ * per element. Renders nothing when the list is empty.
+ * Props: title, rows (from the API), kind ('control' | 'component', which
+ * decides which id is the row's key), helpKey and helpPlacement for the ⓘ.
+ */
 function Section({ title, rows, kind, helpKey, helpPlacement = 'bottom' }) {
   if (!rows.length) return null;
   return (
     <section className={styles.section}>
       <h2 className={styles.h2}>{title} <span className={styles.count}>{rows.length}</span>{helpKey && <HelpDot k={helpKey} placement={helpPlacement} />}</h2>
-      {rows.map(r => (
-        <ElementCard key={kind === 'control' ? r.control_id : r.component_id} row={r} kind={kind} />
+      {rows.map(row => (
+        <ElementCard key={kind === 'control' ? row.control_id : row.component_id} row={row} kind={kind} />
       ))}
     </section>
   );
 }
 
+// A due date as "3 Dec 2026"; null when there is none.
 const fmtDate = (d) => d
   ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
   : null;
@@ -84,7 +120,8 @@ const fmtDate = (d) => d
 // "owner: —" on every row. The people named on the items are the answer.
 function responsibleLabel(row) {
   if (row.library_owner?.name) return `owner: ${row.library_owner.name}`;
-  const names = [...new Set(row.systems.map(s => s.item_owner?.name).filter(Boolean))];
+  // Distinct people named on the items, in the order the API lists them.
+  const names = [...new Set(row.systems.map(item => item.item_owner?.name).filter(Boolean))];
   if (!names.length) return 'no one named';
   return names.length <= 2 ? `responsible: ${names.join(', ')}` : `responsible: ${names[0]} +${names.length - 1}`;
 }
@@ -93,11 +130,18 @@ function responsibleLabel(row) {
 // system, which read as "2 systems" beside one system named twice.
 function countLabel(row) {
   const items = row.systems.length;
-  const systems = new Set(row.systems.map(s => s.system_id)).size;
+  const systems = new Set(row.systems.map(item => item.system_id)).size;
   if (items === systems) return `${systems} system${systems !== 1 ? 's' : ''}`;
   return `${items} items on ${systems} system${systems !== 1 ? 's' : ''}`;
 }
 
+/**
+ * One control or component: a header button that folds open the list of its
+ * open items, one line per item (system, status, who, which action, due date).
+ * Props: row (one element from the API, with systems[] = its items — despite
+ * the name each entry is an ITEM, see countLabel), kind ('control' | 'component').
+ * State: open — whether the item list is shown; each card folds on its own.
+ */
 function ElementCard({ row, kind }) {
   const [open, setOpen] = useState(false);
   const name  = kind === 'control' ? row.title : row.name;
@@ -113,19 +157,19 @@ function ElementCard({ row, kind }) {
       </button>
       {open && (
         <ul className={styles.sysList}>
-          {row.systems.map(s => (
-            <li key={s.item_id}>
-              <Link to={`/actions/${s.action_id}`} className={styles.sysRow}
+          {row.systems.map(item => (
+            <li key={item.item_id}>
+              <Link to={`/actions/${item.action_id}`} className={styles.sysRow}
                 title="Open the security action this item belongs to">
-                <span className={styles.kind}>{KIND_LABEL[s.change_kind]}</span>
-                <span className={styles.sysName}>{s.system_name}</span>
-                <span className={styles.status}>{s.status}</span>
-                <span className={styles.itemOwner}>{s.item_owner ? `→ ${s.item_owner.name}` : 'no one named'}</span>
+                <span className={styles.kind}>{KIND_LABEL[item.change_kind]}</span>
+                <span className={styles.sysName}>{item.system_name}</span>
+                <span className={styles.status}>{item.status}</span>
+                <span className={styles.itemOwner}>{item.item_owner ? `→ ${item.item_owner.name}` : 'no one named'}</span>
                 <span className={styles.actionRef}>
-                  {s.action_title}
-                  {s.target_date && (
-                    <span className={s.is_overdue ? styles.overdue : styles.due}>
-                      {' '}· due {fmtDate(s.target_date)}{s.is_overdue ? ' — overdue' : ''}
+                  {item.action_title}
+                  {item.target_date && (
+                    <span className={item.is_overdue ? styles.overdue : styles.due}>
+                      {' '}· due {fmtDate(item.target_date)}{item.is_overdue ? ' — overdue' : ''}
                     </span>
                   )}
                   <span className={styles.chev}> ›</span>

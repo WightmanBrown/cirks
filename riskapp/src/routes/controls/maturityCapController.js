@@ -9,10 +9,23 @@
 // nothing per-system to cap. This endpoint keeps only the responsible-owner
 // assignment (controls.owner_user_id). Assigning the owner requires controls.write.
 // (Route path unchanged for now; the frontend still calls /maturity-cap.)
+//
+// Guard: the router lets anyone with controls.read in, then this handler
+// refuses anyone without controls.write. Default roles that can actually set
+// the owner: admin, ciso, risk_analyst.
+// Reads controls, users; writes controls.owner_user_id and one audit_log row
+// (entity_type 'control', narrative only — the old and new owner are not
+// recorded). Not under withActor and not in a transaction.
 
 const { query } = require('../../db/pool');
 const { can }   = require('../../auth/permissions');
 
+// Body: { owner_user_id } — a user id, or null (or "") to clear the owner.
+// Responses:
+//   200 { control: { id, owner_user_id, owner_name } }
+//   400 owner_user_id missing from the body (send null to clear)
+//   403 the caller's active role lacks controls.write
+//   404 no control with that id
 module.exports = async function setControlOwner(req, res, next) {
   try {
     const { id } = req.params;
@@ -35,9 +48,10 @@ module.exports = async function setControlOwner(req, res, next) {
     );
 
     let owner_name = null;
+    // The owner's display name, for the page to show without another request.
     if (rows[0].owner_user_id) {
-      const ur = await query(`SELECT full_name FROM users WHERE id = $1`, [rows[0].owner_user_id]);
-      owner_name = ur.rows[0]?.full_name ?? null;
+      const ownerResult = await query(`SELECT full_name FROM users WHERE id = $1`, [rows[0].owner_user_id]);
+      owner_name = ownerResult.rows[0]?.full_name ?? null;
     }
 
     await query(

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/CiaBadge.jsx — one C, I or A rating as a coloured number, for a
+// table cell under a C/I/A column header (CLAUDE.md's CIA chip convention).
+// Used by the Systems, Information assets and Business services lists and
+// pages/BusinessServiceDetailPage.jsx. Props: value (1–5, or null for "not
+// rated", shown as a dash). No API calls.
 import { rawColorClass, chipClass } from '../utils/riskColors';
 import styles from './CiaBadge.module.css';
 

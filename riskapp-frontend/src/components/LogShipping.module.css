@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (C) 2026 Wightman Brown Limited */
+.panel {
+  border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius-md);
+  padding: 10px 14px; margin: 0 0 16px; line-height: 1.5; color: var(--text-primary);
+}
+.panel p { margin: 4px 0 0; }
+.title { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin: 0; font-weight: 600; }
+.good { border-left-color: var(--green); }
+.off  { border-left-color: var(--amber); }
+.bad  { border-left-color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); }
+.banner {
+  border: 1px solid var(--red); border-radius: var(--radius-md); padding: 10px 14px; margin: 0 0 16px;
+  background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--text-primary); line-height: 1.5;
+}
+.banner a { color: var(--red-light); font-weight: 600; }

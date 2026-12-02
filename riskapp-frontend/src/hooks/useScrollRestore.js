@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// hooks/useScrollRestore.js — used by every long list page (risk register,
+// systems, assets, services, control library, SoA, component libraries,
+// threats, security solutions, suppliers, system patterns, audit log).
+// No API calls. Positions are kept in sessionStorage under `cirks.scroll.<key>`,
+// so they last for the browser tab and are forgotten when it closes.
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
 const PREFIX = 'cirks.scroll.';
+// Read and write a saved position. Both swallow storage errors (private
+// browsing, storage switched off): the page then simply opens at the top.
 const read = (key) => {
   try { const v = sessionStorage.getItem(PREFIX + key); return v == null ? null : Number(v); } catch { return null; }
 };
@@ -25,10 +33,12 @@ const write = (key, y) => {
  * returns to the right height of a different list.
  */
 export function useScrollRestore(ready) {
-  const { key } = useLocation();
-  const navType = useNavigationType();
+  const { key } = useLocation();        // React Router's id for this history entry
+  const navType = useNavigationType();  // 'POP' for Back/Forward, 'PUSH'/'REPLACE' otherwise
   const settled = useRef(null);   // the history entry whose position is settled
 
+  // Decide once per history entry: on Back/Forward, wait until `ready` and
+  // jump to the saved position; any other arrival just starts recording.
   useEffect(() => {
     if (settled.current === key) return;
     // 'default' is a page opened afresh (typed or bookmarked): nothing to return to.
@@ -43,6 +53,8 @@ export function useScrollRestore(ready) {
     settled.current = key;
   }, [key, navType, ready]);
 
+  // Record the position as the user scrolls, at most once per animation frame
+  // (scroll events fire far more often than that).
   useEffect(() => {
     let frame = 0;
     const onScroll = () => {

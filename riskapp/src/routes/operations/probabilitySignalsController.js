@@ -9,6 +9,10 @@ const { query } = require('../../db/pool');
  *
  * Returns all open probability signals from v_risk_probability_signals_open.
  * Read-only — no state machine transitions, no audit_log writes.
+ * A probability signal is a note, raised by a trigger, that a threat's or a
+ * system's probability ratings changed, so the risks built on it may need
+ * re-judging. The view holds the ones not yet dealt with, joined to the risk,
+ * system and threat. Organisation-wide: risk_analyst sees all of them.
  *
  * Response:
  *   200 { count: number, signals: array }

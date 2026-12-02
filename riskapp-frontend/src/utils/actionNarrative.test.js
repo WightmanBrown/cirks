@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The audit narrative built from a security action's detail.
+// Run this file alone: npx vitest run src/utils/actionNarrative.test.js
 import { describe, it, expect } from 'vitest';
 import {
   buildNarrative, itemNarrative, noteNarrative, personLabel, roleLabel,

@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ControlLibraryPage.jsx — the Control Library: every control objective
+// the organisation may adopt, with filters and a sortable table.
+// URL: /controls[?status=][&framework=][&type=][&sort=key:dir]
+// Who: the route is open to any signed-in user (App.jsx), but GET /controls
+// needs controls.read, so a reader without it sees the API's refusal in the
+// error banner. In the page, "Import CSV" shows only for the admin role and
+// "+ Add control objective" only for risk_analyst, ciso and admin — checked by
+// ROLE NAME, not capability. The API is the real authority: POST
+// /controls/import needs controls.import and POST /controls needs controls.write.
+// API: getControls (GET /controls with the filters; returns { controls,
+// summary }), getStandards (GET /standards, for the Source chips),
+// importControls (POST /controls/import, a CSV/TSV file upload). Adding goes
+// through AddControlModal, which makes its own call.
+// Built from: Shell, BackButton, AddControlModal, ControlBadges (FrameworkRef,
+// TypePill, StatusPill, ApplicabilityBadge), MaturityChip, SortableTh +
+// useTableSort + useUrlSortState, Spinner, HelpDot, and ImportResultBanner,
+// Stat and ControlRow below. CONTROL_ACCESSORS is exported (a test uses it).
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getControls, importControls, getStandards } from '../api';
@@ -24,6 +42,7 @@ import { useScrollRestore } from '../hooks/useScrollRestore';
 // loaded later can be filtered on. The short labels are kept for the familiar three.
 const TYPES      = ['preventive', 'detective', 'corrective', 'deterrent'];
 
+// Short chip labels for the familiar sources; any other standard's chip shows its name.
 const FRAMEWORK_LABELS = {
   cirks:    'CIRKS',
   iso27001: 'ISO',
@@ -45,8 +64,12 @@ export const CONTROL_ACCESSORS = {
   applicability: (c) => ({ organisation: 0, scopes: 1, not_decided: 2, not_applicable: 3 })[c.applicability] ?? null,
 };
 
+// The page. No props. Keeps the loaded objectives and the summary counts,
+// loading/error state, the Add pop-up flag, and the import's busy flag and
+// result (shown in ImportResultBanner). Filters and sort live in the address.
 export function ControlLibraryPage() {
   const { user } = useAuth();
+  // The hidden file input that the "Import CSV" button clicks.
   const fileInputRef = useRef(null);
 
   const [controls,         setControls]         = useState([]);
@@ -57,9 +80,13 @@ export function ControlLibraryPage() {
   // Filters live in the URL so the filtered list has a real address — drilling into
   // a control and coming back (or sharing the link) restores the same filtered view.
   const [searchParams, setSearchParams] = useSearchParams();
+  // ?status= an objective status (OBJECTIVE_STATUSES values), ?framework= a
+  // standard's code (or cirks / custom), ?type= one of TYPES. '' = no filter.
   const statusFilter    = searchParams.get('status')    || '';
   const frameworkFilter = searchParams.get('framework') || '';
   const typeFilter      = searchParams.get('type')      || '';
+  // Set or clear one filter in the address, replacing the history entry so
+  // each click does not add a Back step.
   const setFilterParam = useCallback((key, value) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -77,6 +104,9 @@ export function ControlLibraryPage() {
   const [importing,        setImporting]        = useState(false);
   const [importResult,     setImportResult]     = useState(null);
 
+  // Load the objectives for the current filters (filtering is done by the API;
+  // sorting is done here). Re-created when a filter changes, which re-runs the
+  // effect below and so re-fetches. The API's error text is shown in the banner.
   const fetchControls = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -97,13 +127,18 @@ export function ControlLibraryPage() {
 
   useEffect(() => { fetchControls(); }, [fetchControls]);
 
+  // The standards that have at least one objective mapped to them, loaded once,
+  // for the Source chips. A failure just leaves only CIRKS and Custom.
   const [frameworks, setFrameworks] = useState([]);
   useEffect(() => {
     getStandards()
-      .then(d => setFrameworks((d.standards || []).filter(s => (s.mapped_count ?? 0) > 0)))
+      .then(body => setFrameworks((body.standards || []).filter(s => (s.mapped_count ?? 0) > 0)))
       .catch(() => setFrameworks([]));
   }, []);
 
+  // Upload the chosen file. Clearing the input lets the same file be chosen
+  // again after a fix. On success reload the list; on failure show the API's
+  // message (row-level errors come back in errors, shown only on success).
   async function handleFileChange(e) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -125,11 +160,13 @@ export function ControlLibraryPage() {
     }
   }
 
+  // Close the Add pop-up and reload so the new objective appears.
   function handleAddSuccess() {
     setShowAddModal(false);
     fetchControls();
   }
 
+  // Clicking the active chip again clears that filter.
   function toggleFramework(f) {
     setFilterParam('framework', frameworkFilter === f ? '' : f);
   }
@@ -298,6 +335,10 @@ export function ControlLibraryPage() {
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
+// The outcome of a CSV import. Props: result ({ ok: true, imported, skipped,
+// errors } or { ok: false, message, errors }), onDismiss. Keeps whether the
+// per-row errors are expanded. Assumes a successful result always has an
+// errors array.
 function ImportResultBanner({ result, onDismiss }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -336,6 +377,7 @@ function ImportResultBanner({ result, onDismiss }) {
   );
 }
 
+// One summary figure with its label, in the given colour. No state.
 function Stat({ label, value, color }) {
   return (
     <div className={styles.stat}>
@@ -345,6 +387,7 @@ function Stat({ label, value, color }) {
   );
 }
 
+// One table row; clicking it (or Enter when focused) opens the objective's page.
 function ControlRow({ control }) {
   const navigate = useNavigate();
   function handleClick() { navigate(`/controls/${control.id}`); }

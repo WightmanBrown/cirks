@@ -12,6 +12,17 @@
  *   router.get('/risks/pending', authenticate, requireRole('ciso'), handler);
  *   router.get('/signals',       authenticate, requireRole('ciso', 'risk_analyst'), handler);
  */
+//
+// Exports the factory function. Older guard style: most routes now use
+// requireCapability (auth/permissions.js), which reads the configurable
+// role-permission table; requireRole compares the ACTIVE role against a fixed
+// list written in the route. Still used by routes/actions and routes/services.
+//
+// What the caller sees:
+//   403 "Forbidden. Required role: ciso or risk_analyst. Your role: siro."
+//   500 "Authentication middleware not applied."  a route was wired without
+//       authenticate in front of it: a coding mistake, not a user problem.
+// Throws at start-up (when the route file loads) if called with no roles.
 function requireRole(...roles) {
   if (roles.length === 0) {
     throw new Error('requireRole: at least one role must be specified.');

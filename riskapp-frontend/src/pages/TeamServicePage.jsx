@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/TeamServicePage.jsx
+//
+// The "security team's service" report, at /reporting/team. Read-only;
+// printable. Headline tiles, then: what the business is waiting on security
+// for (expandable lists; a row about a risk unfolds the risk's answer in
+// place), turnaround and delivery by quarter, and where the team's changes
+// go, by person and by area.
+// Access: any signed-in user reaches the route; the page needs reports.read
+//   and shows CapabilityGate without it. The API checks the same.
+// API: GET /reports/team (getTeamService) → { generated_at, headline,
+//   waiting: [{ key, label, count, who, oldest_days, rows }], quarters
+//   (newest first; quarters[0] is the current one), work: { total, days,
+//   people, areas, top_share } }. Each waiting group's rows are capped by
+//   the API; `count` is the full number.
+// Built from: Shell, BackButton, HelpDot, CapabilityGate, RiskAnswer and
+//   RiskOpener (components/RiskAnswer.jsx), and the Tile and WaitRow below.
+
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getTeamService } from '../api';
@@ -20,11 +37,16 @@ import local from './OwnersReportPage.module.css';
 // the business is waiting on security for, how fast the team turns work round,
 // where its time goes, and the risk its completed work has removed.
 
+// Helpers. plural(): "3 risks". share(n, total): n as a percentage of total,
+// "<1%" for a small non-zero share rather than "0%". days(): "1 day", "4 days",
+// or a dash when there is no figure.
+// GROUP_WORD: how the "longest wait" tile names the group the oldest item is in.
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const share = (n, total) => { const pc = (n / total) * 100; return pc > 0 && pc < 1 ? '<1%' : `${Math.round(pc)}%`; };
 const days = (d) => (d == null ? '—' : `${d} ${d === 1 ? 'day' : 'days'}`);
 const GROUP_WORD = { validation: 'a risk waiting for validation', acceptance: 'an action waiting to be accepted', expiring: 'an expired exception' };
 
+// One headline number with its label and a line of explanation.
 function Tile({ value, label, detail }) {
   return (
     <div className={styles.tile}>
@@ -36,6 +58,11 @@ function Tile({ value, label, detail }) {
 }
 
 // A row about a risk unfolds its answer in place (RiskAnswer); others link on.
+// Props: g (the group key: 'validation', 'acceptance' or, for anything
+// else, the expiring-exceptions group), x (the row), opener (a function that
+// wraps a label in a RiskOpener button for this row). Rows with no risk link
+// to the acceptance queue or the findings page instead. For an exception
+// x.days is days since expiry, so a negative value means it is still to come.
 function WaitRow({ g, x, opener }) {
   if (g === 'validation') {
     return (
@@ -56,6 +83,10 @@ function WaitRow({ g, x, opener }) {
   );
 }
 
+// The page. State: `r` (the report, null until loaded), `error`, `open` (the
+// key of the one waiting group whose rows are shown), and, from
+// useRiskUnfold, `openRow` (the one row whose risk answer is unfolded, keyed
+// "<group>:<index>").
 export function TeamServicePage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.read');
@@ -64,6 +95,7 @@ export function TeamServicePage() {
   const [open, setOpen] = useState(null);
   const [openRow, toggleRow] = useRiskUnfold();
 
+  // Fetch only when the role may read reports.
   useEffect(() => {
     if (!allowed) return;
     getTeamService().then(setR).catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
@@ -72,6 +104,7 @@ export function TeamServicePage() {
   if (!allowed) return <Shell><CapabilityGate capability="reports.read" feature="read the security team's service" /></Shell>;
 
   const h = r?.headline;
+  // cq = the current quarter, used by two of the headline tiles.
   const cq = r?.quarters[0];
   return (
     <Shell>
@@ -192,6 +225,7 @@ export function TeamServicePage() {
                         <tr key={p.id}>
                           <td>{p.name}<span className={styles.note}> — {p.roles.map(roleLabel).join(', ')}</span></td>
                           <td className={styles.num}>{p.total}</td>
+                          {/* The person's three busiest areas, busiest first. */}
                           <td>{Object.entries(p.areas).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([a]) => a).join(', ') || <span className={styles.note}>Nothing recorded</span>}</td>
                         </tr>
                       ))}

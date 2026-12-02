@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ActionsPage.jsx — the list of security actions with their progress,
+// filter tabs, sortable columns and an inline preview of each row.
+//
+// URL: /actions. App.jsx requires the capability actions.read (the RACI
+// "informed" audience); the API scopes the rows to the user's departments.
+// Read-only: acting on an action happens on its own page (/actions/:id).
+//
+// Address parameters: ?mine=1 (only the user's own actions), ?selected=<id>
+// (the row folded open), ?sort= (column and direction, useUrlSortState), and
+// ?status= (read once when the page opens — the tabs do not write it back).
+//
+// API: getSecurityActions (GET /actions[?status=&mine=1] → { actions,
+// update_required_meeting_date }); getSecurityActionDetail (GET /actions/:id)
+// for the folded-open row, fetched on demand and cached.
+//
+// Built from Shell, BackButton, Spinner, SortableTh, HelpDot and StatusPill,
+// plus the local Stat, ActionRow, ActionSummaryCard and SummaryField.
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getSecurityActions, getSecurityActionDetail } from '../api';
@@ -15,6 +33,8 @@ import { HelpDot } from '../components/HelpDot';
 import { StatusPill } from '../components/StatusPill';
 import styles from './ActionsPage.module.css';
 
+// The risk's highest score: the largest of likelihood × impact over C, I and
+// A, skipping a dimension with a missing value. Null when none can be worked out.
 function maxScore(p_c, p_i, p_a, i_c, i_i, i_a) {
   const vals = [p_c * i_c, p_i * i_i, p_a * i_a].filter(v => Number.isFinite(v));
   return vals.length ? Math.max(...vals) : null;
@@ -27,6 +47,8 @@ function formatYmd(ymd) {
   return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
+// The status filter tabs. value is sent to the API as ?status= ('' = the default
+// active list); the API decides what each one includes.
 const FILTERS = [
   { value: '',            label: 'Active' },   // default — hides archived (completed/cancelled)
   { value: 'overdue',     label: 'Overdue' },
@@ -38,6 +60,7 @@ const FILTERS = [
   { value: 'all',         label: 'All' },
 ];
 
+// Exported for ActionsPage.sort.test.jsx — do not rename.
 // Column key → value, for sorting the list by a header (useTableSort). Status
 // sorts by the word the pill shows (an overdue action reads "overdue"); Items by
 // how far through its items an action is; Target Date by the date itself.
@@ -49,20 +72,34 @@ export const ACTION_ACCESSORS = {
   target: (a) => a.target_date,
 };
 
+/**
+ * The security actions list. No props.
+ *
+ * State: actions (the current list), loading, error (the API's message or a
+ * generic line, in a banner with Retry — the table is hidden while it shows),
+ * updateMeetingDate (the next SWG meeting that needs progress updates, for the
+ * banner), statusFilter (the selected tab), detailCache ({ [id]: detail } for
+ * rows already folded open, so reopening one does not refetch).
+ */
 export function ActionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [actions,      setActions]      = useState([]);
   const [loading,      setLoading]      = useState(true);
   const [error,        setError]        = useState('');
   const [updateMeetingDate, setUpdateMeetingDate] = useState(null);
+  // Starts from ?status= when it names a known tab (an unknown value is
+  // ignored). After that the tab lives only in state: it is not written back
+  // to the address, so Back from an action returns to the default tab.
   const [statusFilter, setStatusFilter] = useState(
-    FILTERS.some(f => f.value === searchParams.get('status')) ? searchParams.get('status') : ''
+    FILTERS.some(filter => filter.value === searchParams.get('status')) ? searchParams.get('status') : ''
   );
 
   // ?mine=1 — show only the actions this user owns.
   // Represented as a filter-tab selection alongside the status tabs.
   const mine = searchParams.get('mine') === '1';
 
+  // Turning "My Actions" on also resets the status tab, so the two filters
+  // are never combined from the tabs.
   const setMine = useCallback((on) => {
     const next = new URLSearchParams(searchParams);
     if (on) {
@@ -80,6 +117,8 @@ export function ActionsPage() {
   const [detailCache, setDetailCache] = useState({});
   const selectedRowRef = useRef(null);
 
+  // Open a row's preview, or close it if it is the open one. Only one row is
+  // open at a time; the choice is kept in the address so Back reopens it.
   const toggleSelect = useCallback((id) => {
     const next = new URLSearchParams(searchParams);
     if (selectedId === id) next.delete('selected');
@@ -87,23 +126,30 @@ export function ActionsPage() {
     setSearchParams(next, { replace: true });
   }, [searchParams, selectedId, setSearchParams]);
 
-  // Lazy-fetch + cache the expanded row's detail.
+  // Lazy-fetch + cache the expanded row's detail. Re-runs when another row is
+  // opened, and when the cache changes (which then returns early). A failed
+  // fetch is ignored: the card shows the list's own fields and no forecast,
+  // and is not retried until the row is opened again.
   useEffect(() => {
     if (!selectedId || detailCache[selectedId]) return;
     let cancelled = false;
     getSecurityActionDetail(selectedId)
-      .then(d => { if (!cancelled) setDetailCache(p => ({ ...p, [selectedId]: d })); })
+      .then(detail => { if (!cancelled) setDetailCache(prev => ({ ...prev, [selectedId]: detail })); })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [selectedId, detailCache]);
 
-  // Scroll the expanded row into view.
+  // Scroll the expanded row into view — also after every reload of the list,
+  // because `actions` is a dependency (needed so a row opened from the
+  // address is scrolled to once the list arrives).
   useEffect(() => {
     if (selectedId && selectedRowRef.current) {
       selectedRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [selectedId, actions]);
 
+  // Load the list for the current tab and "mine" setting. Rebuilt when either
+  // changes, which re-runs the effect below. Also used by Refresh and Retry.
   const fetchActions = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -124,10 +170,12 @@ export function ActionsPage() {
 
   useEffect(() => { fetchActions(); }, [fetchActions]);
 
+  // Sort column and direction live in the address (?sort=target:asc).
   const sortState = useUrlSortState();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(actions, { accessors: ACTION_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort, className: thStyles.th };
 
+  // Counts for the stat tiles, over the rows the current filter returned.
   const overdueCount     = actions.filter((a) => a.is_overdue).length;
   const inProgressCount  = actions.filter((a) => a.status === 'in_progress').length;
   const completedCount   = actions.filter((a) => a.status === 'completed').length;
@@ -239,6 +287,7 @@ export function ActionsPage() {
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
+// A count tile. color is a CSS colour token, e.g. 'var(--red)'.
 function Stat({ label, value, color }) {
   return (
     <div className={styles.stat}>
@@ -248,6 +297,10 @@ function Stat({ label, value, color }) {
   );
 }
 
+// "3d remaining" / "due today" / "2d overdue" for the target date, in whole
+// days from today. The API's is_overdue wins even when the date is not yet past.
+// (new Date('YYYY-MM-DD') reads as midnight UTC, so west of Greenwich the
+// date counts a day early.)
 function relativeDays(targetDate, isOverdue) {
   if (!targetDate) return null;
   const today = new Date();
@@ -261,6 +314,12 @@ function relativeDays(targetDate, isOverdue) {
   return                             { label: `${diff}d remaining`,        overdue: false };
 }
 
+/**
+ * One table row, plus its preview row underneath when it is open.
+ * Props: action (a list row), isSelected, onToggle, detail (the cached
+ * GET /actions/:id response, or undefined until it arrives), rowRef (set only
+ * on the open row, so the page can scroll to it).
+ */
 function ActionRow({ action, isSelected, onToggle, detail, rowRef }) {
   const date = action.target_date
     ? new Date(action.target_date).toLocaleDateString('en-GB', {
@@ -319,6 +378,11 @@ function ActionRow({ action, isSelected, onToggle, detail, rowRef }) {
   );
 }
 
+/**
+ * The folded-open preview of one action: owner, items, linked risks, current
+ * → forecast score, context, description and an "Open details" button.
+ * Props: action (the list row), detail (the full action, once fetched).
+ */
 function ActionSummaryCard({ action, detail }) {
   const navigate = useNavigate();
   const curMax = maxScore(
@@ -329,17 +393,20 @@ function ActionSummaryCard({ action, detail }) {
   // (targets live on items now) against the risk's current impact, which
   // remediation never moves. Needs the lazily-fetched detail, so it appears
   // once the row is expanded.
+  // Since v154 actions hold component items only, so on current data there
+  // are no open control items and no forecast is shown.
   const openTargets = (detail?.items ?? [])
-    .filter(i => i.element_type === 'control' && i.target?.c != null
-             && !['completed', 'withdrawn'].includes(i.status));
+    .filter(item => item.element_type === 'control' && item.target?.c != null
+             && !['completed', 'withdrawn'].includes(item.status));
   const tgtMax = openTargets.length
     ? maxScore(
-        Math.min(...openTargets.map(i => i.target.c)),
-        Math.min(...openTargets.map(i => i.target.i)),
-        Math.min(...openTargets.map(i => i.target.a)),
+        Math.min(...openTargets.map(item => item.target.c)),
+        Math.min(...openTargets.map(item => item.target.i)),
+        Math.min(...openTargets.map(item => item.target.a)),
         action.current_imp_c, action.current_imp_i, action.current_imp_a,
       )
     : null;
+  // Prefer the full record's description once it has arrived.
   const description = detail?.description ?? action.description;
   const context = [action.system_name, action.threat_name, action.department_name]
     .filter(Boolean).join(' · ');
@@ -385,6 +452,7 @@ function ActionSummaryCard({ action, detail }) {
   );
 }
 
+// A label / value pair in the preview card.
 function SummaryField({ label, children }) {
   return (
     <div className={styles.expandField}>

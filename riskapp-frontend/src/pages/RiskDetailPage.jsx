@@ -1,5 +1,83 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/RiskDetailPage.jsx
+ *
+ * One risk: a threat against a system, at /risks/:id (:id is the risk's id).
+ * The page is the full answer to "how bad is this risk, why, what is being
+ * done about it and who decided" — the same answer the reports unfold under a
+ * risk (components/RiskAnswer.jsx), with every record behind it.
+ *
+ * Address options:
+ *   #score #why #components #work #decision #about
+ *        — opens that question section and scrolls to it. Reports link here
+ *          with one of these; navigation state `{ go: '<element id>' }`
+ *          additionally scrolls to one record inside the section and lights it.
+ *   ?panel=coverage
+ *        — sent by the risk-creation wizard: opens "Why this score?" with the
+ *          "Controls against this threat" panel unfolded and scrolled to.
+ *
+ * Who sees it: any signed-in user reaches the route (App.jsx gives it no
+ * capability); the API's GET /risks/:id needs risks.read and, while
+ * department isolation is on, refuses an IAM/IAO a risk from another
+ * department unless its system is shared (403). Who may CHANGE
+ * things is decided below mostly by the active ROLE, not by capability —
+ * see canEdit, canValidate, canArchive, canResubmit, canDiscard in
+ * RiskDetailPage, and the capability checks in GapActionSection (actions.adopt),
+ * ActionCard (actions.read) and LinkedControlsSection (controls.write). The
+ * API checks every write again (risks.write, risks.validate, actions.adopt,
+ * exceptions.accept, controls.write, systems.write) and answers 403 if not.
+ *
+ * Page layout, top to bottom:
+ *   header           — system + threat, validation status, view-mode toggle,
+ *                      Validate / Return, Resubmit, Discard, Archive buttons
+ *   ValidationPanel  — CISO only, while pending/returned: readiness checklist
+ *                      and the validate/return form
+ *   Return Notes     — the CISO's notes when the risk was sent back
+ *   RiskAnswer       — the short answer (GET /risks/:id/answer)
+ *   six RiskSections — each folds; most show a diagram while folded:
+ *     score      "How bad is it?"     ResidualRiskPanel, ResidualHistoryPanel (expert)
+ *     why        "Why this score?"    LinkedControlsSection (controls vs threat)
+ *     components "Which components are vulnerable?"  LinkedComponentsSection
+ *     work       "What is being done?"  GapActionSection (security actions)
+ *     decision   "Who decided what?"  TreatmentPanel, validation, RecordedViews
+ *     about      "About this risk"    rationale and context cards (editable)
+ *
+ * API calls (all via ../api):
+ *   getRisk               GET    /risks/:id
+ *   getRiskAnswer         GET    /risks/:id/answer
+ *   updateRisk            PUT    /risks/:id                (rationale, review date…)
+ *   archiveRisk           DELETE /risks/:id                (see the note on handleArchive)
+ *   validateRisk          POST   /governance/risks/:id/validate   (risks.validate)
+ *   resubmitRisk          POST   /risks/:id/resubmit
+ *   discardRisk           POST   /risks/:id/discard
+ *   patchRiskTreatment    PATCH  /risks/:id/treatment
+ *   getRiskActions        GET    /risks/:id/actions
+ *   getActionItemCandidates GET  /risks/:id/action-items/candidates
+ *   createGapAction       POST   /risks/:id/actions/from-gap
+ *   acceptAction          POST   /risks/:id/actions/:aid/accept  (actions.adopt)
+ *   completeActionItem    POST   /risks/:id/action-items/:iid/complete
+ *   getRiskGap            GET    /risks/gap?system_id&threat_id&risk_id
+ *   linkRiskControl       POST   /risks/:id/controls
+ *   setRiskControlProbability PUT /risks/:id/controls/:cid/probability
+ *   setSystemControlStatus  PATCH /systems/:id/controls/:cid
+ *   setSystemComponentStatus PATCH /systems/:id/components/:cid
+ *   linkSystemComponent   POST   /systems/:id/components
+ *   getSystem             GET    /systems/:id               (its components)
+ *   linkRiskComponent / unlinkRiskComponent  POST/DELETE /risks/:id/components[/:cid]
+ *   linkThreatControl / unlinkThreatControl  POST/DELETE /threats/:id/controls[/:cid]
+ *   getControls, searchComponents, getUsers  (pickers)
+ *   getResidualHistory    GET    /risks/:id/residual-history
+ *   Exceptions (create/renew/revoke) go through ExceptionFormModal.
+ *
+ * How errors are shown: a failed first load shows the API's `error` text in
+ * place of the page; a failed save shows it under the panel being edited
+ * (saveErr, treatErr, err in each section); header actions (archive,
+ * resubmit, discard) show it in the toast at the bottom of the screen.
+ *
+ * Every change reloads the risk (`load`), which also bumps answerVersion so
+ * the answer and diagrams re-read.
+ */
 import { PatternChip } from '../components/PatternChip';
 import { RecordedViews } from '../components/RecordedViews';
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
@@ -79,11 +157,12 @@ function fmtDate(d) {
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-// ── Probability slider ────────────────────────────────────────────────────────
-
-
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+// The page. Reads the risk id from the address, loads the risk and its answer,
+// and owns the one edit form shared by the Rationale and Context cards (they
+// save through the same PUT, so only one may be in edit mode at a time). Also
+// owns the CISO's validate/return form and the toast.
 export function RiskDetailPage() {
   const { id }        = useParams();
   // The risk-creation wizard hands over here (?panel=coverage) instead of asking
@@ -108,7 +187,10 @@ export function RiskDetailPage() {
   const [validateNotes,  setValidateNotes]  = useState('');
   const [validateError,  setValidateError]  = useState('');
   const [validateBusy,   setValidateBusy]   = useState(false);
+  // { message, variant: 'success' | 'error' } shown for 4 seconds; see showToast.
   const [toast,      setToast]      = useState(null);
+  // Business (simple) or expert view — the person's saved choice. Expert view
+  // shows the numbers and the per-dimension (C/I/A) breakdowns.
   const { mode: viewMode, canUseExpert, setMode: setViewMode,
           saveDefault, isDirty: viewModeDirty } = useViewMode();
   const simpleMode = viewMode !== 'expert';
@@ -119,21 +201,26 @@ export function RiskDetailPage() {
   // the answer at the top is enough until the reader opens one.
   const [openSections, setOpenSections] = useState(() => new Set(
     [sectionFromHash(location.hash) || (focusCoverage ? 'why' : null)].filter(Boolean)));
-  const toggleSection = (k) => setOpenSections((cur) => {
+  // Open or fold one question section (the chevron in its header).
+  const toggleSection = (sectionKey) => setOpenSections((cur) => {
     const next = new Set(cur);
-    if (next.has(k)) next.delete(k); else next.add(k);
+    if (next.has(sectionKey)) next.delete(sectionKey); else next.add(sectionKey);
     return next;
   });
-  const goToSection = useCallback((k, elementId = k) => {
-    setOpenSections((cur) => new Set(cur).add(k));
+  // Open a section and scroll to it, or to one record inside it (elementId).
+  // Passed to the diagrams and the readiness checklist as `onGo`.
+  const goToSection = useCallback((sectionKey, elementId = sectionKey) => {
+    setOpenSections((cur) => new Set(cur).add(sectionKey));
     // After the section has rendered open.
     // A box in a diagram lands on its record; the record is lit briefly so the
     // eye finds it (relation diagrams, owner 2026-11-19).
+    // setTimeout 0 waits for React to draw the newly opened section, so the
+    // element exists before we look for it.
     setTimeout(() => {
       const el = document.getElementById(elementId);
       if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: elementId === k ? 'start' : 'center' });
-      if (elementId !== k) {
+      el.scrollIntoView({ behavior: 'smooth', block: elementId === sectionKey ? 'start' : 'center' });
+      if (elementId !== sectionKey) {
         el.classList.add(styles.landed);
         setTimeout(() => el.classList.remove(styles.landed), 2200);
       }
@@ -142,27 +229,33 @@ export function RiskDetailPage() {
   // Arriving from a picture elsewhere (the system's risks): the address names the
   // section, the navigation state the record to land on.
   useEffect(() => {
-    const k = sectionFromHash(location.hash);
-    if (k) goToSection(k, location.state?.go || k);
+    const sectionKey = sectionFromHash(location.hash);
+    if (sectionKey) goToSection(sectionKey, location.state?.go || sectionKey);
   }, [location.hash, location.state, goToSection]);
   // The answer is re-read whenever the risk is (an edit may change any of it).
   const [answerVersion, setAnswerVersion] = useState(0);
   const [answer, setAnswer] = useState(null);
+  // `live` stops a slow answer for a previous risk (or an earlier version)
+  // overwriting a newer one. A failed fetch just hides the answer box; the
+  // rest of the page still works from GET /risks/:id.
   useEffect(() => {
     if (!id) return undefined;
     let live = true;
-    getRiskAnswer(id).then((x) => { if (live) setAnswer(x); }).catch(() => { if (live) setAnswer(null); });
+    getRiskAnswer(id).then((data) => { if (live) setAnswer(data); }).catch(() => { if (live) setAnswer(null); });
     return () => { live = false; };
   }, [id, answerVersion]);
 
 
 
-  // Edit form state
+  // Edit form state: a copy of the editable fields of `risk` (see formFromRisk).
+  // Several read-only panels read probabilities from here too.
   const [form, setForm] = useState({});
 
   // Extracts editable form fields from a risk API response. Used both when
   // loading fresh data and when cancelling an edit (to discard unsaved changes).
   function formFromRisk(data) {
+    // The ?? chains fall back to older fields for risks recorded before the
+    // inherent/residual split: the threat's own likelihood, then the current one.
     return {
       probability_c: data.probability_c,
       probability_i: data.probability_i,
@@ -184,6 +277,9 @@ export function RiskDetailPage() {
     };
   }
 
+  // Fetch the risk. Called on arrival and after every change anywhere on the
+  // page (child sections receive it as `onChange`). The page stays drawn while
+  // it reloads (only the thin loading bar shows), so the scroll position holds.
   const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
@@ -198,12 +294,16 @@ export function RiskDetailPage() {
     }
   }, [id]);
 
+  // Runs on arrival and whenever the id in the address changes (load depends on id).
   useEffect(() => { load(); }, [load]);
 
+  // Update one field of the edit form.
   function handleFormChange(key, val) {
     setForm(f => ({ ...f, [key]: val }));
   }
 
+  // Save the Rationale or Context card. A rationale is required by this page
+  // (not only by the API), so an empty one is refused before sending.
   async function handleSave() {
     setSaveErr('');
     if (!form.rationale.trim()) { setSaveErr('Rationale is required.'); return; }
@@ -233,6 +333,9 @@ export function RiskDetailPage() {
     }
   }
 
+  // Archive (CISO/admin). Note: archiveRisk sends DELETE /risks/:id, and the
+  // API no longer has that route — it was replaced by POST /risks/:id/retire,
+  // which needs a reason. See the issue list in the commenting PR.
   async function handleArchive() {
     if (!window.confirm('Archive this risk? It will no longer appear in reports.')) return;
     try {
@@ -243,6 +346,7 @@ export function RiskDetailPage() {
     }
   }
 
+  // A returned risk goes back to the CISO's queue (returned → pending).
   async function handleResubmit() {
     if (!window.confirm('Resubmit this risk for validation? It will return to the CISO’s queue.')) return;
     try {
@@ -254,6 +358,8 @@ export function RiskDetailPage() {
     }
   }
 
+  // Archive a returned risk instead of reworking it. The API records it as
+  // "raised in error", so it drops out of the management figures.
   async function handleDiscard() {
     const reason = window.prompt('Discard this returned risk? It will be archived. Optionally note a reason:');
     if (reason === null) return; // cancelled
@@ -265,6 +371,9 @@ export function RiskDetailPage() {
     }
   }
 
+  // Submit the CISO's validate or return. Returning needs notes of at least 10
+  // characters (the analyst must be told what to fix); the API refuses
+  // shorter notes too (governance/validateController.js).
   async function handleValidateSubmit() {
     if (validateAction === 'return' && validateNotes.trim().length < 10) {
       setValidateError('Return notes are required (min 10 characters).');
@@ -288,6 +397,7 @@ export function RiskDetailPage() {
     }
   }
 
+  // Show a short message at the foot of the screen for 4 seconds.
   function showToast(message, variant = 'success') {
     setToast({ message, variant });
     setTimeout(() => setToast(null), 4000);
@@ -296,11 +406,18 @@ export function RiskDetailPage() {
 
 
 
+  // Who may edit the risk's own record (rationale, context, treatment,
+  // exceptions, security actions): CISO and admin always; a risk analyst only
+  // while the risk is pending or returned (once validated it is the CISO's).
+  // This is by ROLE, while the API checks capabilities (risks.write, and
+  // exceptions.accept for exceptions), so the two can disagree — see the
+  // issue list in the commenting PR.
   const canEdit = risk && (
     user?.role === 'ciso' || user?.role === 'admin' ||
     (user?.role === 'risk_analyst' && ['pending', 'returned'].includes(risk.validation_status))
   );
 
+  // Only the CISO validates, and only a risk awaiting it.
   const canValidate = risk && user?.role === 'ciso' &&
     ['pending', 'returned'].includes(risk.validation_status);
 
@@ -362,6 +479,8 @@ export function RiskDetailPage() {
                 saveDefault={saveDefault}
               />
             )}
+            {/* Header actions are hidden while a card is in edit mode, so
+                nobody validates or archives over unsaved changes. */}
             {canValidate && !anyEditing && (
               <button
                 className={styles.btnValidate}
@@ -383,6 +502,8 @@ export function RiskDetailPage() {
         </div>
 
         {loading && <div className={styles.loadingBar} />}
+        {/* A load error replaces the page only when there is nothing to show;
+            a failed RE-load keeps the risk already on screen. */}
         {!loading && error && !risk && <p className={styles.errorMsg}>{error}</p>}
 
         {/* ── Inline validation panel ── */}
@@ -420,6 +541,8 @@ export function RiskDetailPage() {
                    or question page lands on the answer it was asked for. ── */}
             {/* The sections below fold to pictures (relation diagrams, owner
                 2026-11-19): each box opens its section at that record. */}
+            {/* key={answerVersion} remounts the answer after each reload so it
+                drops any state it kept from the previous version. */}
             {answer && <RiskAnswer key={answerVersion} riskId={risk.id} answer={answer} lead={sectionFromHash(location.hash) || 'score'} />}
 
             <RiskSection id="score" question="How bad is it?" helpKey="risk_answer.score" summary="The score on each dimension, and how it has changed"
@@ -474,6 +597,8 @@ export function RiskDetailPage() {
               <RecordedViews riskId={risk.id} />
             </RiskSection>
 
+            {/* "About" is forced open while a card is being edited, so its
+                Save button cannot be folded away. */}
             <RiskSection id="about" question="About this risk" helpKey="risk.section.about" summary="What the risk is, the system, threat, assets exposed, owner and dates"
               open={openSections.has('about') || anyEditing} onToggle={() => toggleSection('about')}
               picture={<AboutRiskDiagram risk={risk} onGo={goToSection} />}>
@@ -599,6 +724,7 @@ export function RiskDetailPage() {
   );
 }
 
+// One label / value line in a card. `id` lets a diagram box scroll to it.
 function MetaRow({ label, value, id }) {
   return (
     <div className={styles.metaRow} id={id}>
@@ -608,20 +734,23 @@ function MetaRow({ label, value, id }) {
   );
 }
 
-// ── Collapsible card wrapper ─────────────────────────────────────────────────
-// Each risk-detail panel uses this so the user can fold it down to title +
-// description. Description is always visible; the body hides when collapsed.
-
 // The page's question sections (docs/insights-drilldown.md). A section is the
 // only thing that folds: the panels inside it are laid out flat (InSection), so
 // the reader opens one question and sees its whole answer without a second fold.
 const QUESTION_SECTIONS = ['score', 'why', 'components', 'work', 'decision', 'about'];
+// '#why' → 'why'; anything that is not one of the sections → null.
 function sectionFromHash(hash) {
-  const k = (hash || '').replace(/^#/, '');
-  return QUESTION_SECTIONS.includes(k) ? k : null;
+  const sectionKey = (hash || '').replace(/^#/, '');
+  return QUESTION_SECTIONS.includes(sectionKey) ? sectionKey : null;
 }
+// True inside a RiskSection. CollapsibleCard reads it and draws itself flat
+// (no fold of its own) when it is inside one.
 const InSection = createContext(false);
 
+// One question section. Props: id (also the address hash), question (the
+// heading), helpKey (help text for the ⓘ), summary (one line shown when
+// folded and there is no picture), open + onToggle (owned by the page, so the
+// address and the diagrams can open it), picture, children (the panels).
 // `picture` (a diagram) is the section's folded view, and stays at its head when
 // open: each box in it opens the section at its record.
 function RiskSection({ id, question, helpKey, summary, open, onToggle, picture, children }) {
@@ -641,6 +770,13 @@ function RiskSection({ id, question, helpKey, summary, open, onToggle, picture, 
   );
 }
 
+// ── Collapsible card wrapper ─────────────────────────────────────────────────
+// A panel with a title, an optional one-line description and its body. On its
+// own it can fold down to title + description (+ collapsedSummary, the line
+// it would have said); inside a RiskSection it is drawn flat instead, because
+// only sections fold. Props: title, description (+ descriptionTip, an ⓘ after
+// it), helpKey, defaultCollapsed, collapsedSummary, id, editing (highlights
+// the card and opens it), headerActions (buttons on the right of the title).
 function CollapsibleCard({ title, description, descriptionTip, helpKey, helpPlacement = 'bottom', defaultCollapsed = false, collapsedSummary = null, className = '', id, editing = false, headerActions, children }) {
   const flat = useContext(InSection);
   const [collapsed, setCollapsed] = useState(defaultCollapsed && !flat);
@@ -722,17 +858,10 @@ function PanelEditButtons({ canEdit, editing, live, onEdit, onCancel, onSave, on
   );
 }
 
-// ── Shared scoring widgets ────────────────────────────────────────────────────
+// ── Treatment ────────────────────────────────────────────────────────────────
 
-
-
-// Two-box rationale section with prefill-clears-on-edit behaviour. Prefill text
-// is shown as a placeholder; if the user has not typed anything yet AND the
-// corresponding slider value still matches the prefill source, the placeholder
-// hints at what's been auto-derived. The value is only saved when the user
-// actually types into the box.
-// ── Panel 3: Security action ─────────────────────────────────────────────────
-
+// The four ISO 27005 treatment choices, with the hint shown beside each.
+// `value` is what is stored in risks.treatment_decision.
 const TREATMENT_OPTIONS = [
   { value: 'avoid',    label: 'Avoid',    hint: 'Eliminate the activity that creates the risk' },
   { value: 'mitigate', label: 'Mitigate', hint: 'Apply controls to reduce likelihood and/or impact' },
@@ -740,11 +869,18 @@ const TREATMENT_OPTIONS = [
   { value: 'accept',   label: 'Accept',   hint: 'Record an exception with a review date' },
 ];
 
+// Props: risk, form (the page's edit form, for the current values), canEdit,
+// onChange (updates the page's form), onActionChange (reloads the risk).
+// Unlike the Rationale/Context cards there is no Save button: each tick or
+// radio choice is saved at once with PATCH /risks/:id/treatment.
 // The treatment decision and any acceptance: half of "Who decided what?".
 // The risk's security actions are "What is being done?" (GapActionSection).
 function TreatmentPanel({ risk, form, canEdit, onChange, onActionChange }) {
   const noAction = Boolean(form.no_action_required);
   const decision = form.treatment_decision || '';
+  // The organisation's action threshold (the risk appetite, org_config). At or
+  // above it "no action required" may not be ticked; a database trigger
+  // refuses it too. 12 is the shipped default, used if the API sends none.
   const threshold = risk.mandatory_action_score ?? 12;
   const atOrAboveThreshold = (risk.risk_score ?? 0) >= threshold;
   const exceptions = risk.exceptions || [];
@@ -754,6 +890,10 @@ function TreatmentPanel({ risk, form, canEdit, onChange, onActionChange }) {
   const [treatErr,  setTreatErr]  = useState('');
   const [excModal,  setExcModal]  = useState(null); // { mode, exception? }
 
+  // Optimistic: the page's form shows the new choice straight away, then the
+  // change is saved. The PATCH always sends BOTH fields, so the one not being
+  // changed is taken from the current form. Either way the risk is reloaded,
+  // so after a refusal the screen shows what was really stored.
   async function handleTreatmentChange(field, value) {
     setTreatErr('');
     onChange(field, value);
@@ -780,6 +920,8 @@ function TreatmentPanel({ risk, form, canEdit, onChange, onActionChange }) {
       description="What has been decided about this risk?"
     >
       <label className={styles.checkboxRow}>
+        {/* Disabled at or above the threshold, but only while unticked: a
+            risk already marked can still be unticked after its score rose. */}
         <input
           type="checkbox"
           checked={noAction}
@@ -842,6 +984,8 @@ function TreatmentPanel({ risk, form, canEdit, onChange, onActionChange }) {
 }
 
 // ── Gap-driven security actions (docs/security-actions.md) ───────────────────
+// Label for an action item's `change_kind` (from the API). The control kinds
+// are history only since v154: new items are always components.
 const CHANGE_KIND_LABEL = {
   control_add: 'Add control', control_improve: 'Improve control',
   component_add: 'Add component', component_improve: 'Improve component',
@@ -849,6 +993,8 @@ const CHANGE_KIND_LABEL = {
 
 // The whole gap-driven action area: a "build from gap" wizard + the risk's
 // actions, each with its items and per-item completion.
+// Props: risk, canEdit (may build an action), user, onChange (reload the risk).
+// State: actions (null while loading), building (the builder is open), err.
 function GapActionSection({ risk, canEdit, user, onChange }) {
   const { hasCapability } = useAuth();
   const canAccept = hasCapability('actions.adopt');   // CISO / admin
@@ -856,12 +1002,17 @@ function GapActionSection({ risk, canEdit, user, onChange }) {
   const [building, setBuilding] = useState(false);
   const [err, setErr] = useState('');
 
+  // On failure the list shows empty with the API's error above it.
   async function load() {
     try { setActions(await getRiskActions(risk.id)); setErr(''); }
     catch (e) { setActions([]); setErr(e.response?.data?.error || 'Failed to load actions.'); }
   }
+  // Re-read the actions for a new risk, and whenever the page reloads the risk
+  // (risk.controls is a new array after every reload). `load` is left out of
+  // the dependencies because it is a new function on every render.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [risk.id, risk.controls]);
+  // After a change here: re-read the actions, then reload the whole risk.
   async function refresh() { await load(); onChange?.(); }
 
   return (
@@ -889,6 +1040,12 @@ function GapActionSection({ risk, canEdit, user, onChange }) {
   );
 }
 
+// The owner / comment (/ target) fields under one ticked candidate.
+// Props: sel (this item's chosen values), users (for the owner list),
+// onField(field, value), isControl. Since v154 every candidate is a component,
+// so the builder always passes isControl={false} and the target picker below
+// is never drawn; the notes that follow explain why it existed.
+//
 // `target` is what makes an action mean anything: the probability once THIS
 // control is working. Nothing seeds it any more — it used to fall back to the
 // threat inherent, which is "no control at all", so every action silently
@@ -927,8 +1084,13 @@ function GapItemFields({ sel, users, onField, isControl }) {
 }
 
 // Select gap candidates → assign owners + comments → create one action.
+// Props: risk, onCancel, onCreated. State: candidates (from GET
+// /risks/:id/action-items/candidates: components to fix, objectives that
+// cannot be fixed from here as `blocked`, and the default owner), users, sel
+// (the ticked candidates keyed 'cmp:<component id>', each with its owner and
+// comment), title, busy, err.
 function GapActionBuilder({ risk, onCancel, onCreated }) {
-  const [cand, setCand]   = useState(null);
+  const [candidates, setCandidates]   = useState(null);
   const [users, setUsers] = useState([]);
   const [sel, setSel]     = useState({});          // key -> { owner_user_id, comment }
   const [title, setTitle] = useState('');
@@ -937,7 +1099,7 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
 
   useEffect(() => {
     getActionItemCandidates(risk.id).then(c => {
-      setCand(c);
+      setCandidates(c);
       // Components not yet planned are mandatory — pre-select them. One already
       // planned in a live action on this risk is covered there; pre-selecting it
       // re-planned every component each time a second action was built.
@@ -945,19 +1107,27 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
       (c.components || []).filter(cc => !cc.open_action)
         .forEach(cc => { init['cmp:' + cc.component_id] = { owner_user_id: '', comment: '' }; });
       setSel(init);
-    }).catch(() => setCand({ controls: [], components: [], default_owner: null }));
+    // If candidates cannot be loaded the builder shows "no component needs
+    // fixing" rather than an error.
+    }).catch(() => setCandidates({ controls: [], components: [], default_owner: null }));
     getUsers().then(u => setUsers(u || [])).catch(() => {});
   }, [risk.id]);
 
+  // Tick or untick a candidate. Only candidates already planned elsewhere can
+  // be unticked; the rest are drawn as fixed, ticked boxes.
   function toggle(key) {
     setSel(s => { const n = { ...s }; if (n[key]) delete n[key]; else n[key] = { owner_user_id: '', comment: '' }; return n; });
   }
+  // Set the owner or comment of one ticked candidate.
   function setField(key, field, val) { setSel(s => ({ ...s, [key]: { ...s[key], [field]: val } })); }
 
+  // Build the item list from the ticked candidates and create the action. An
+  // empty owner means "the system owner" (the API's default), so it is left
+  // out rather than sent as ''.
   async function create() {
     setBusy(true); setErr('');
     const items = [];
-    (cand.components || []).forEach(cc => {
+    (candidates.components || []).forEach(cc => {
       const k = 'cmp:' + cc.component_id;
       if (sel[k]) items.push({ element_type: 'component', component_id: cc.component_id,
         owner_user_id: sel[k].owner_user_id || undefined, comment: sel[k].comment || undefined });
@@ -967,15 +1137,16 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
     catch (e) { setErr(e.response?.data?.error || 'Failed to create action.'); setBusy(false); }
   }
 
-  if (!cand) return <p className={styles.cardHint}>Loading gap…</p>;
+  if (!candidates) return <p className={styles.cardHint}>Loading gap…</p>;
 
   // Anything ticked that a live action on this risk already plans — the same
   // work planned twice. Warned about, not refused: the user may know better
   // (the other action may be about to be cancelled).
   const duplicates = [
-    ...(cand.components || []).filter(cc => cc.open_action && sel['cmp:' + cc.component_id])
+    ...(candidates.components || []).filter(cc => cc.open_action && sel['cmp:' + cc.component_id])
       .map(cc => ({ name: cc.name, action: cc.open_action })),
   ];
+  // The "already planned in …" tag beside a candidate another action covers.
   const plannedTag = (a) => (
     <span className={styles.plannedTag} title={`Already planned in the ${a.status.replace(/_/g, ' ')} action “${a.title}”`}>
       already planned in “{a.title}”
@@ -986,7 +1157,7 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
     <div className={styles.actionForm}>
       <input className={styles.copyFromInput} placeholder="Action title (optional)…"
         value={title} onChange={e => setTitle(e.target.value)} />
-      {cand.default_owner && <p className={styles.cardHint}>Default owner: {cand.default_owner.name} (system owner)</p>}
+      {candidates.default_owner && <p className={styles.cardHint}>Default owner: {candidates.default_owner.name} (system owner)</p>}
       {err && <p className={styles.saveErr}>{err}</p>}
 
       {/* v154: a security action fixes components. A control objective cannot be
@@ -997,8 +1168,8 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
         to achieve.
       </p>
       <p className={styles.suggestLabel}>Components <span className={styles.suggestHint}>— every component that is missing or not working on this system is included</span> <HelpDot k="risk.detail.builder_components" placement="bottom" /></p>
-      {(cand.components || []).length === 0 && <p className={styles.cardHint}>No component on this system needs fixing for this risk.</p>}
-      {(cand.components || []).map(cc => {
+      {(candidates.components || []).length === 0 && <p className={styles.cardHint}>No component on this system needs fixing for this risk.</p>}
+      {(candidates.components || []).map(cc => {
         const k = 'cmp:' + cc.component_id;
         return (
           <div key={k} className={styles.gapCandRow}>
@@ -1017,9 +1188,9 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
         );
       })}
 
-      {(cand.blocked || []).length > 0 && (<>
+      {(candidates.blocked || []).length > 0 && (<>
         <p className={styles.suggestLabel}>Not in place, and not fixable from this risk <HelpDot k="risk.detail.builder_blocked" placement="bottom" /></p>
-        {cand.blocked.map(b => (
+        {candidates.blocked.map(b => (
           <div key={b.control_id} className={styles.gapCandRow}>
             <span className={styles.gapCandHead}>
               <Link to={`/controls/${b.control_id}`}>{b.title}</Link>
@@ -1055,6 +1226,10 @@ function GapActionBuilder({ risk, onCancel, onCreated }) {
   );
 }
 
+// One security action: status, title (a link to /actions/:id for readers
+// with actions.read), owner, the CISO's Accept button while proposed, the
+// baseline snapshotted at acceptance, and its items.
+// Props: risk, action (from GET /risks/:id/actions), canAccept, user, onChange.
 function ActionCard({ risk, action, canAccept, user, onChange }) {
   const navigate = useNavigate();
   const { hasCapability } = useAuth();
@@ -1099,13 +1274,22 @@ function ActionCard({ risk, action, canAccept, user, onChange }) {
   );
 }
 
+// One item of an action, with the button that completes it when the viewer
+// may (mayCompleteItem). A component item is completed with one click ("Mark
+// operational"). A control item asks for the likelihood now it works first —
+// but the API refuses to complete control items since v154 (409
+// control_items_retired), so that path is history; see the issue list.
+// State: confirming (the likelihood prompt is open), residual (the figure
+// chosen in it), err.
 function ActionItemRow({ risk, action, item, user, onChange }) {
   // The ceiling on every dimension: a control can only reduce the chance.
   const threatInherent = { c: risk.threat_prob_c, i: risk.threat_prob_i, a: risk.threat_prob_a };
   const [confirming, setConfirming] = useState(false);
   // One figure, not three (owner, 2026-09-18). It is expanded across C/I/A on
   // submit, each dimension capped by the threat's own inherent ceiling.
-  const [resid, setResid] = useState(
+  // Start from the item's target. `item.target` is { c, i, a } (hence the
+  // empty prefix); the second try covers probability_c/i/a field names.
+  const [residual, setResidual] = useState(
     collapse(item.target, '') ?? collapse(item.target, 'probability_') ?? null);
   const [err, setErr] = useState('');
   const done = item.status === 'completed';
@@ -1163,14 +1347,14 @@ function ActionItemRow({ risk, action, item, user, onChange }) {
             likelihood now it is working
           </span>
           <ChipSelector
-            value={resid}
+            value={residual}
             wordScale="probability"
-            onChange={setResid}
+            onChange={setResidual}
           />
           <button
             className={styles.btnSave}
-            disabled={!(resid >= 1 && resid <= 5)}
-            onClick={() => doComplete(expand(resid, threatInherent))}
+            disabled={!(residual >= 1 && residual <= 5)}
+            onClick={() => doComplete(expand(residual, threatInherent))}
           >Confirm</button>
           <button className={styles.btnCancel} onClick={() => setConfirming(false)}>Cancel</button>
         </span>
@@ -1180,7 +1364,13 @@ function ActionItemRow({ risk, action, item, user, onChange }) {
   );
 }
 
-// Shared target-residual input + live score panel used in both create and edit forms.
+// The acceptance (risk exception) box inside Treatment. With no active
+// exception: a prompt and "+ Create exception". With one: its expiry (red when
+// overdue, amber within 30 days), justification, who accepted it, and Renew /
+// Revoke. The buttons only open ExceptionFormModal (via onOpenModal); the
+// modal does the saving. Shown to `canEdit` viewers, but the API needs
+// exceptions.accept (CISO, SIRO, admin) — see the issue list.
+// (TreatmentPanel also passes `risk`, which is not used.)
 function ExceptionSection({ canEdit, activeException, onOpenModal }) {
   if (!activeException) {
     return (
@@ -1201,8 +1391,8 @@ function ExceptionSection({ canEdit, activeException, onOpenModal }) {
     );
   }
 
-  const e = activeException;
-  const days = e.days_until_expiry;
+  const exc = activeException;
+  const days = exc.days_until_expiry;
   const expiryClass =
     days < 0  ? styles.exceptionOverdue
   : days <= 30 ? styles.exceptionDueSoon
@@ -1215,27 +1405,27 @@ function ExceptionSection({ canEdit, activeException, onOpenModal }) {
         <span className={styles.exceptionExpiry}>
           {days < 0
             ? `Overdue by ${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'}`
-            : `Expires in ${days} day${days === 1 ? '' : 's'} (${fmtDate(e.expires_at)})`}
+            : `Expires in ${days} day${days === 1 ? '' : 's'} (${fmtDate(exc.expires_at)})`}
         </span>
       </div>
-      <p className={styles.exceptionJust}>{e.justification}</p>
+      <p className={styles.exceptionJust}>{exc.justification}</p>
       <div className={styles.exceptionMeta}>
-        <span>Accepted by <strong>{e.accepted_by_name || '—'}</strong> ({e.accepted_role})</span>
-        <span>Review: {e.review_cadence}</span>
-        <span>Accepted {fmtDate(e.accepted_at)}</span>
+        <span>Accepted by <strong>{exc.accepted_by_name || '—'}</strong> ({exc.accepted_role})</span>
+        <span>Review: {exc.review_cadence}</span>
+        <span>Accepted {fmtDate(exc.accepted_at)}</span>
       </div>
-      {e.notes && <p className={styles.exceptionNotes}>{e.notes}</p>}
+      {exc.notes && <p className={styles.exceptionNotes}>{exc.notes}</p>}
       {canEdit && (
         <div className={styles.exceptionActions}>
           <button
             type="button"
             className={styles.btnSecondary}
-            onClick={() => onOpenModal({ mode: 'renew', exception: e })}
+            onClick={() => onOpenModal({ mode: 'renew', exception: exc })}
           >Renew</button>
           <button
             type="button"
             className={styles.btnDanger}
-            onClick={() => onOpenModal({ mode: 'revoke', exception: e })}
+            onClick={() => onOpenModal({ mode: 'revoke', exception: exc })}
           >Revoke</button>
         </div>
       )}
@@ -1243,7 +1433,7 @@ function ExceptionSection({ canEdit, activeException, onOpenModal }) {
   );
 }
 
-// ── Panel 4: Current risk ───────────────────────────────────────────────────
+// ── Current risk ────────────────────────────────────────────────────────────
 
 // ── Controls countering this threat (decision support) ────────────────────────
 // Read-only strip inside the Current-risk panel: the derived controls
@@ -1263,6 +1453,7 @@ function ControlsCounteringRow({ controls }) {
   const degraded = all.filter(c => c.system_status === 'degraded');
   const absent   = all.length - working.length - degraded.length;
 
+  // One control line: reference, title and its maturity (or "not assessed").
   const item = (c) => (
             <li key={c.id} className={styles.controlsContextItem}>
               <span className={styles.controlsContextName}>
@@ -1323,6 +1514,11 @@ function ControlsCounteringRow({ controls }) {
   );
 }
 
+// "Current risk" under "How bad is it?": impact, the threat's own likelihood,
+// the controls countering it, the current likelihood, the score and where the
+// risk sits on the grid. Business view shows one grid for the worst dimension;
+// expert view one grid per C/I/A plus the worst. Read only.
+// Props: risk, form (the current likelihoods are read from it), simpleMode.
 function ResidualRiskPanel({ risk, form, simpleMode = true }) {
   // Read-only summary. Impact is DERIVED from the system's information assets
   // (MAX over them); probability is DERIVED from the per-control judgements on the
@@ -1381,6 +1577,8 @@ function ResidualRiskPanel({ risk, form, simpleMode = true }) {
             </div>
           </div>
           <div className={styles.residualSplitRight}>
+            {/* The grid shows the worst likelihood against the worst impact
+                (0 → null, so an unrated risk shows no mark). */}
             <RiskPIG
               size="large"
               prob={Math.max(probVals.c ?? 0, probVals.i ?? 0, probVals.a ?? 0) || null}
@@ -1448,7 +1646,10 @@ function ResidualRiskPanel({ risk, form, simpleMode = true }) {
 
 // ── Linked controls section ───────────────────────────────────────────────────
 
-// Per-system status pickers (per-system status model). A control's top option is
+// Per-system status pickers (per-system status model). CONTROL_STATUSES is used
+// only to check a stored status is one the hand-set picker can show (the
+// picker's options are written out in renderControlRow); COMPONENT_STATUSES
+// are the component picker's options. A control's top option is
 // "unknown / missing" — choosing operational/degraded deploys it (see
 // handleControlState); components carry the extra explicit "missing" state.
 const CONTROL_STATUSES   = ['operational', 'degraded', 'unknown', 'not_applicable'];
@@ -1461,6 +1662,8 @@ const COMPONENT_STATUSES = ['operational', 'degraded', 'missing', 'unknown'];
 // components each with their own state picker, and a full-width per-control
 // residual-probability row (C/I/A) whose MAX drives the risk's current
 // probability. "Planned" is a derived chip (open action), never a picker option.
+// SECTIONS: one entry per group from utils/controlGrouping (key), with its
+// heading, help key, explanation (blurb) and what to say when it is empty.
 // The three questions the coverage panel answers, in the order a reader wants
 // them: what is holding the risk down now, what is here but not working, and
 // what is absent. Excluded controls trail the set — a decision, not a gap.
@@ -1484,6 +1687,15 @@ const SECTIONS = [
     blurb: 'Judged not appropriate here, with a recorded reason. Neither a gap nor a contributor to the score.' },
 ];
 
+// "Controls against this threat" — the main working panel of "Why this score?".
+// Props: risk, canEdit (may change states and likelihoods: CISO, analyst,
+// admin), onChange (reload the risk), navigate, isExpert (numbers instead of
+// words), startOpen (sent here by the creation wizard).
+// State: gap (GET /risks/gap — every control objective linked to the threat,
+// its state on this system, its components and security solutions, and the
+// per-control likelihood), err, the add-a-control search (search, results,
+// busy), excluding (the not-applicable reason prompt), and the picture's
+// unfolded / chosen / listAll.
 function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, startOpen = false }) {
   const { hasCapability } = useAuth();
   const canCurate = hasCapability('controls.write'); // add/remove a control ↔ threat
@@ -1493,6 +1705,9 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   const [results, setResults] = useState([]);
   const [busy,    setBusy]    = useState(false);
 
+  // Load the coverage for this system + threat, again whenever the risk is
+  // reloaded (risk.controls changes). `cancelled` drops a reply that arrives
+  // after the risk has changed. A failure leaves "Loading coverage…" showing.
   useEffect(() => {
     if (!risk.system_id || !risk.threat_id) { setGap(null); return; }
     let cancelled = false;
@@ -1502,6 +1717,7 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
     return () => { cancelled = true; };
   }, [risk.system_id, risk.threat_id, risk.id, risk.controls]);
 
+  // Re-read the coverage after a change made from this panel.
   async function refetchGap() {
     if (!risk.system_id || !risk.threat_id) return;
     try { setGap(await getRiskGap(risk.system_id, risk.threat_id, risk.id)); } catch { /* ignore */ }
@@ -1518,7 +1734,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [startOpen, gap]);
 
-  // Control state picker. Choosing a real state on a not-yet-deployed control
+  // Control state picker. Called with the control row `c`, the status chosen,
+  // and for not_applicable the reason. Choosing a real state on a not-yet-deployed control
   // deploys it (linkRiskControl → system_controls + auto-provisioned components),
   // then stamps the chosen status; "unknown / missing" just marks a deployed
   // control's health unknown (a gap control is already effectively missing).
@@ -1577,6 +1794,7 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   // which can link but cannot set a status, so marking a component operational
   // took two pages — and the link landed it at the column default `unknown`,
   // making it a mandatory remediation candidate on every risk for the system.
+  // `cc` is the component row, `status` the state chosen.
   async function handleComponentState(cc, status) {
     setErr('');
     try {
@@ -1605,6 +1823,9 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   // Add a control to the threat's coverage (catalogue-only → appears as a GAP;
   // the state picker is then how it gets deployed). Requires controls.write.
   const linkedIds = new Set((gap?.controls || []).map(c => c.id));
+  // Search the control library 300 ms after typing stops (the timer is
+  // cleared on each keystroke), leaving out controls already listed. Re-runs
+  // when the coverage changes so a just-added control drops out of results.
   useEffect(() => {
     if (search.length < 2) { setResults([]); return; }
     const t = setTimeout(async () => {
@@ -1618,6 +1839,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, gap]);
 
+  // Link a control to the threat in the catalogue (not to the system): it then
+  // appears in the panel as a GAP until it is recorded on the system.
   async function handleAddToThreat(controlId) {
     setErr('');
     try {
@@ -1627,11 +1850,14 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
     } catch (e) { setErr(e.response?.data?.error || 'Failed to add control.'); }
   }
 
+  // The threat's own (untreated) likelihood per dimension: the ceiling no
+  // control can raise. 5/5/5 until the coverage has loaded.
   const inherent = gap?.threat_inherent || { c: 5, i: 5, a: 5 };
   // Which control is actually setting the current number. The aggregate is a MIN
   // over the deployed controls, so one of them owns the score and the rest look
   // inert — true, by design, and previously invisible. Name it out loud.
   const drivers = coverageDrivers(gap?.controls ?? [], inherent);
+  // Greyed text for a control or component that is not working here.
   const ctlMuted  = c  => !c.on_system  || c.system_status === 'unknown';
   const compMuted = cc => !cc.on_system || cc.system_status === 'missing' || cc.system_status === 'unknown';
 
@@ -1654,6 +1880,7 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   // its security solution's parts (v152) — and is missing when no security
   // solution delivers it (v159) — so the picker offers no states.
   const hasSolution = (c) => Array.isArray(c.solutions) && c.solutions.length > 0;
+  // delivery 'system' = delivered system by system (not organisation-wide).
   const followsSolution = (c) => c.delivery === 'system';
 
   // The chosen objective's components are each boxed as their box is drawn on
@@ -1664,6 +1891,10 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
     ? `${styles.tcComp} ${styles.tcCompBox} ${styles[`tcCompTone_${partState(cc).tone}`]}` : styles.tcComp);
   const compStyle = (c, cc) => (linked(c) ? { borderLeftColor: getComponentColor(cc.component_type).bg } : undefined);
 
+  // One control objective's full row: its state picker and chips on the left,
+  // its security solution and components (each with a state picker) on the
+  // right, the not-applicable reason form, and its likelihood picker below.
+  // Used for the chosen objective and for every row of "List all".
   function renderControlRow(c) {
             const ctlValue = c.on_system && CONTROL_STATUSES.includes(c.system_status)
               ? c.system_status : 'unknown';
@@ -1679,6 +1910,7 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
             const penalised = penalisedDims(c, inherent);
             // One picker means one penalty marker: the worst of them, matching
             // what the collapsed figure shows.
+            // `counts` is the figure the risk uses, `scored` the one judged.
             const worstPenalty = penalised.length
               ? penalised.reduce((a, b) => (b.counts > a.counts ? b : a)) : null;
             const isExcluded = c.system_status === 'not_applicable';
@@ -1686,6 +1918,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
             // per-system record to edit — its status is the control's own,
             // changed on the objective page.
             const deliveredOff = isDeliveredOnce(c);
+            // placement.reason === 'components': marked operational but a
+            // delivering component is missing, so it sits under "degraded".
             const placement = classifyControl(c);
             const gaps = componentGaps(c);
             // With security solutions (v145/v147), `components` holds only the
@@ -2082,6 +2316,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
             )}
           </p>
 
+          {/* The diagram gets each group's key, title, empty text and rows
+              (not the help key or blurb, which only the list uses). */}
           {/* The picture is the panel (owner, 2026-11-23): every objective, its
               security solutions and, on request, their parts. Choosing an
               objective shows its detailed row beneath; the full list is one
@@ -2168,6 +2404,10 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
     </CollapsibleCard>
   );
 
+  // Remove a control from the threat in the catalogue (controls.write). This
+  // also removes it from every risk for this threat, since a risk's controls
+  // are those on the system AND linked to the threat. Declared after the
+  // return; JavaScript hoists function declarations, so the row's × can call it.
   async function unlinkFromThreat(controlId) {
     setErr('');
     try { await unlinkThreatControl(risk.threat_id, controlId); await refetchGap(); onChange(); }
@@ -2177,10 +2417,22 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
 
 // ── Linked components section ─────────────────────────────────────────────────
 
+// PPITF = People, Process, Information, Technology, Facility. Information
+// (policies and documents) is left out here: a document is not a part of the
+// system that an attacker exploits, so it is never offered as vulnerable.
 const PPITF_LABEL = COMPONENT_TYPE_LABEL;
 const PPITF_TYPES = ['people', 'process', 'technology', 'facility'];
 
 
+// "Vulnerable System Components": the system's components, grouped by type,
+// each marked vulnerable to this threat or not. In edit mode (a "live" edit:
+// each click saves at once, so the button is Done, not Save) a click toggles
+// the mark, and a component not yet on the system can be found or created,
+// which adds it to the system AND marks it.
+// Props: risk (risk.components = the ones marked), canEdit, onChange.
+// State: editMode, systemComponents (from GET /systems/:id), loadingSys,
+// showNew (the ComponentModal is open), newTypeHint (its starting type),
+// search / results / busy (library search), linkErr.
 function LinkedComponentsSection({ risk, canEdit, onChange }) {
   const [editMode,   setEditMode]   = useState(false);
   const [systemComponents, setSystemComponents] = useState([]);
@@ -2201,7 +2453,9 @@ function LinkedComponentsSection({ risk, canEdit, onChange }) {
 
   const vulnerableIds = new Set((risk.components || []).map(c => c.id));
 
-  // Load all components on the parent system
+  // Load all components on the parent system; again after each reload of the
+  // risk (risk.components changes), so a newly added one appears. A failure
+  // is silent and shows "No components on this system yet".
   useEffect(() => {
     if (!risk.system_id) return;
     setLoadingSys(true);
@@ -2211,7 +2465,7 @@ function LinkedComponentsSection({ risk, canEdit, onChange }) {
       .finally(() => setLoadingSys(false));
   }, [risk.system_id, risk.components]);
 
-  // Search for components not yet on the system
+  // Search for components not yet on the system, 300 ms after typing stops.
   useEffect(() => {
     if (search.length < 2) { setResults([]); return; }
     const systemIds = new Set(systemComponents.map(c => c.id));
@@ -2435,14 +2689,17 @@ function LinkedComponentsSection({ risk, canEdit, onChange }) {
   );
 }
 
-// ── Panel 5: Risk history ─────────────────────────────────────────────────
+// ── Risk history ──────────────────────────────────────────────────────────
 // Lazy-loaded: data fetched on first expand, not on page load.
 
+// What caused a change, from risk_residual_history.source. A source with no
+// label here (e.g. corrective_action) is shown as its raw value.
 const SOURCE_LABEL = {
   direct_edit:     'Direct edit',
   action_verified: 'Action verified',
 };
 
+// One "label old → new" chip pair; nothing when the value did not change.
 function HistoryDelta({ label, prev, next }) {
   if (prev === next) return null;
   return (
@@ -2455,12 +2712,17 @@ function HistoryDelta({ label, prev, next }) {
   );
 }
 
+// Risk history (expert view only): every recorded change to the likelihood
+// and impact, newest as the API orders them. Folds on its own even inside a
+// section, so the history is fetched only when someone asks for it.
+// State: history (null = not fetched yet), loading, error, collapsed.
 function ResidualHistoryPanel({ riskId }) {
   const [history,   setHistory]   = useState(null); // null = not yet fetched
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState(null);
   const [collapsed, setCollapsed] = useState(true);
 
+  // Fetch once; later opens reuse what was fetched.
   async function fetchHistory() {
     if (history !== null || loading) return;
     setLoading(true);
@@ -2474,6 +2736,7 @@ function ResidualHistoryPanel({ riskId }) {
     }
   }
 
+  // Read `collapsed` before toggling: if it was folded, this click opens it.
   function toggle() {
     const nowOpen = collapsed;
     setCollapsed(c => !c);
@@ -2519,6 +2782,8 @@ function ResidualHistoryPanel({ riskId }) {
           {history !== null && history.length > 0 && (
             <div className={styles.historyList}>
               {history.map(h => {
+                // The score before and after: the worst of likelihood × impact
+                // over C, I and A, as the risk's own score is computed.
                 const prevMaxScore = Math.max(
                   (h.prev_probability_c ?? 0) * (h.prev_residual_imp_c ?? 0),
                   (h.prev_probability_i ?? 0) * (h.prev_residual_imp_i ?? 0),
@@ -2576,6 +2841,11 @@ function ResidualHistoryPanel({ riskId }) {
 // Always displays a readiness checklist; expands into validate/return form
 // when the "Validate / Return" button in the header is toggled.
 
+// What must be in place before the CISO may validate. Returns a list of
+// { ok, label, section? }; `section` names where a failed check is fixed,
+// so the checklist can link to it. "Validate" is disabled until every check
+// is ok (the API's own rules apply on submit as well). Reads the summary
+// `actions` and `exceptions` that GET /risks/:id includes.
 function readinessChecks(risk) {
   const checks = [];
   const activeActions = (risk.actions || []).filter(
@@ -2617,9 +2887,13 @@ function readinessChecks(risk) {
   return checks;
 }
 
-// The question section each readiness check's fix lives in.
+// The question section each readiness check's fix lives in. The element to
+// scroll to is risk-section-<check section> (ids set on the panels above).
 const CHECK_SECTION = { treatment: 'decision', exceptions: 'decision', actions: 'work' };
 
+// Props: risk; open (the form is showing); action ('validate' | 'return'),
+// notes, error, busy and their setters — all owned by the page; onSubmit;
+// onGo (the page's goToSection).
 function ValidationPanel({ risk, open, action, notes, error, busy, onActionChange, onNotesChange, onSubmit, onGo }) {
   const checks = readinessChecks(risk);
   const allOk  = checks.every(c => c.ok);

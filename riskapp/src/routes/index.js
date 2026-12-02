@@ -2,6 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// The API's URL map: every route folder is mounted here under its prefix.
+// app.js mounts this router at /api/v1, so e.g. the departments router below
+// answers /api/v1/departments/... . To find the code behind a URL, take the
+// first path segment after /api/v1 and open the matching folder's index.js.
+//
+// Nothing here checks who the caller is: each router applies authenticate and
+// its own capability guards. Order matters only where two prefixes could
+// overlap, and none here do. Sign-in throttling for /auth/login is added in
+// app.js, before this router.
+
 const { Router }          = require('express');
 const authRouter           = require('../auth/authRouter');
 const governanceRouter     = require('./governance/index');

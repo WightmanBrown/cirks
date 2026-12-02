@@ -18,27 +18,42 @@ import own from '../pages/CoverageQuestionPage.module.css';
 // `byDepartment` false for a question that is organisation-wide only.
 // `reload` lists anything else in the address the answer depends on. `title`
 // may be a function of the answer (null while loading).
+//
+// Used by pages/QuestionPages.jsx (the quality, standard, work and changes
+// question pages). API: whatever `load` calls, plus getDepartments()
+// (GET /departments) once the answer says the reader may choose.
+// Props: title, helpKey, intro, feature (words for the permission warning),
+// load, byDepartment, reload, children (a function: answer → content).
+// The department picked is kept in the address as ?dept= (useUrlState), so
+// Back returns to the same answer.
 
 export function QuestionPage({ title, helpKey, intro, feature, load, byDepartment = true, reload = [], children }) {
   const { hasCapability } = useAuth();
+  // reports.read sees the organisation; reports.department (IAO/IAM) only
+  // their own department, so it is enough only for a per-department question.
   const allowed = hasCapability('reports.read') || (byDepartment && hasCapability('reports.department'));
   const [dept, setDept] = useUrlState('dept', '');
-  const [r, setR] = useState(null);
+  const [answer, setAnswer] = useState(null);  // the API's answer, null while loading
   const [error, setError] = useState(null);
   const [departments, setDepartments] = useState([]);
 
+  // Fetch the answer whenever the department or anything in `reload` changes.
+  // Clearing it first shows "Working it out…" rather than the old answer.
   useEffect(() => {
     if (!allowed) return;
-    setR(null); setError(null);
-    load(byDepartment ? dept || null : null).then(setR)
+    setAnswer(null); setError(null);
+    load(byDepartment ? dept || null : null).then(setAnswer)
       .catch((err) => setError(err.response?.data?.error || 'The answer could not be produced.'));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when the address changes, not when `load` is re-created
   }, [allowed, dept, ...reload]);
+  // The department list is needed only for the picker, so it is fetched only
+  // when the API says this reader may choose (admin, CISO, SIRO).
   useEffect(() => {
-    if (r?.can_choose && !departments.length) getDepartments().then((d) => setDepartments(d.departments || d)).catch(() => {});
-  }, [r, departments.length]);
+    if (answer?.can_choose && !departments.length) getDepartments().then((d) => setDepartments(d.departments || d)).catch(() => {});
+  }, [answer, departments.length]);
 
   if (!allowed) return <Shell><CapabilityGate capability="reports.read" feature={feature} /></Shell>;
+  // The chosen department's name for the intro line; empty until the list loads.
   const deptName = dept && departments.find((d) => d.id === dept)?.name;
 
   return (
@@ -47,13 +62,13 @@ export function QuestionPage({ title, helpKey, intro, feature, load, byDepartmen
         <BackButton />
         <div className={styles.header}>
           <div>
-            <h1 className={styles.title}>{typeof title === 'function' ? title(r) : title} <HelpDot k={helpKey} placement="bottom" /></h1>
+            <h1 className={styles.title}>{typeof title === 'function' ? title(answer) : title} <HelpDot k={helpKey} placement="bottom" /></h1>
             <p className={styles.desc}>
               {intro}
-              {r && byDepartment && (r.department_id ? <> {deptName || 'One department'}&rsquo;s.</> : <> Every department.</>)}
+              {answer && byDepartment && (answer.department_id ? <> {deptName || 'One department'}&rsquo;s.</> : <> Every department.</>)}
             </p>
           </div>
-          {r?.can_choose && byDepartment && (
+          {answer?.can_choose && byDepartment && (
             <label className={own.picker}>
               <span>Department</span>
               <select value={dept} onChange={(e) => setDept(e.target.value)}>
@@ -64,14 +79,15 @@ export function QuestionPage({ title, helpKey, intro, feature, load, byDepartmen
           )}
         </div>
         {error && <div className={styles.error} role="alert">{error}</div>}
-        {!r && !error && <p className={styles.note}>Working it out…</p>}
-        {r && <section className={styles.panel}>{children(r)}</section>}
+        {!answer && !error && <p className={styles.note}>Working it out…</p>}
+        {answer && <section className={styles.panel}>{children(answer)}</section>}
       </div>
     </Shell>
   );
 }
 
-// The page's tabs, kept in the address as ?by=.
+// The page's tabs, kept in the address as ?by=. The page owns the value;
+// tabs: [[key, label], ...].
 export function QuestionTabs({ tabs, value, onChange }) {
   return (
     <div className={own.tabs} role="tablist" aria-label="Answer by">

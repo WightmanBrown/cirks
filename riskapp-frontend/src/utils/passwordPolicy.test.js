@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The browser's copy of the password rule.
+// Run this file alone: npx vitest run src/utils/passwordPolicy.test.js
 
 import { passwordProblem, MIN_PASSWORD_CHARS, MAX_PASSWORD_BYTES } from './passwordPolicy';
 

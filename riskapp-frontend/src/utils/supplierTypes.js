@@ -4,6 +4,12 @@
 // The four supplier types (v142, docs/supplier-model.md) and
 // what each is recorded against. The type is a property of the RELATIONSHIP, not
 // the supplier: one supplier can host a SaaS for us and sell us software.
+//
+// Each type: `value` (stored), `label`/`short`/`hint` (words), `system`
+// ('required' or 'none': whether the relationship names a system),
+// `componentTypes` (what kind of component it may name) and `componentRequired`.
+// The relationship form (SupplierRelationshipForm) follows these rules; the
+// database enforces the same ones. Used by the supplier pages and diagrams.
 export const SUPPLIER_TYPES = [
   {
     value: 'onshore', label: 'Onshore contractors',
@@ -35,6 +41,8 @@ const BY_VALUE = Object.fromEntries(SUPPLIER_TYPES.map(t => [t.value, t]));
 export const supplierType = (value) => BY_VALUE[value] || null;
 export const supplierTypeLabel = (value) => BY_VALUE[value]?.label ?? value;
 
+// A relationship's status. 'ended' relationships do not count towards
+// criticality or the assurance finding.
 export const SUPPLIER_STATUSES = [
   { value: 'proposed', label: 'Proposed' },
   { value: 'active',   label: 'Active' },

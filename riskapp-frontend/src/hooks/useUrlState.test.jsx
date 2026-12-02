@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: List settings kept in the address: read with a default, written with
+// the default left out, and a sort kept as one key:dir parameter.
+// Run this file alone: npx vitest run src/hooks/useUrlState.test.jsx
 import { renderHook, act } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { useUrlState, useUrlSortState } from './useUrlState';

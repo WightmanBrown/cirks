@@ -1,6 +1,6 @@
 # riskapp-frontend
 
-React + Vite frontend for the RiskApp Governance Console.
+React + Vite frontend for CIRKS, the Cyber Knowledge Console.
 
 ## Dev setup
 

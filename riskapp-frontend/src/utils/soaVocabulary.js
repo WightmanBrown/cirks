@@ -2,7 +2,11 @@
 // Copyright (C) 2026 Wightman Brown Limited
 
 // Words shared by the SoA register and the objective page, which now edits what
-// the register reports (2026-09-22).
+// the register reports (2026-09-22). Used by StatementOfApplicabilityPage and
+// ObjectiveDecision. Every `value` is a stored database value; only the labels
+// and hints may be reworded.
+
+// Why an objective applies (the SoA's business drivers).
 export const DRIVERS = ['risk', 'legal', 'regulatory', 'contractual', 'business'];
 
 export const IMPLEMENTATION_STATUSES = [

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/DeliveryChip.jsx — used by components/ControlDeployments.jsx,
+// pages/SystemDetailPage.jsx and pages/SecuritySolutionDetailPage.jsx.
+// Props: delivery (the state of the security solution in play for an
+// objective on a system, from the API's control delivery; an unknown state
+// draws nothing) and title (its tooltip). No API calls.
 import styles from './StatusPill.module.css';
 
 // How a control is delivered on a system (v145), as a chip that stands out —

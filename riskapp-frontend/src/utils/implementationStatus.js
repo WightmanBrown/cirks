@@ -8,7 +8,12 @@
 // "implemented" means implemented for the risks we have identified, and the
 // words say so. Partial is never shown bare: it carries its reason. Everything
 // else is STATED by a person, and the words say that too.
+//
+// Input `entry`: one SoA row (GET /soa) with implementation_status,
+// implementation_source ('derived' or stated) and the system counts. Used by
+// StatementOfApplicabilityPage and ObjectiveDecision.
 
+// "1 system" / "4 systems".
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Short qualifier shown after the status word, e.g. "degraded on 4 systems". */
@@ -32,6 +37,9 @@ export function explainImplementation(entry) {
       : ['Stated by hand: a control delivered once has no per-system record to derive it from.'];
   }
   const out = [];
+  // Short local names for the counts: t systems carry a threat it treats (tp
+  // of them have it in place, tu unrecorded); p present, d degraded; e systems
+  // where it is expected, ep of them covered.
   const {
     implementation_status: st, threat_systems: t = 0, threat_systems_present: tp = 0, threat_systems_unknown: tu = 0,
     present_systems: p = 0, degraded_systems: d = 0,

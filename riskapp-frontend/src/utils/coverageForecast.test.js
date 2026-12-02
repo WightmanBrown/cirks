@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The "if the gap were closed" forecast, gap planning and the next-step
+// sentences.
+// Run this file alone: npx vitest run src/utils/coverageForecast.test.js
 import { describe, it, expect } from 'vitest';
 import { coverageForecast, gapPlanning, gapCounts, absentNextSteps } from './coverageForecast';
 

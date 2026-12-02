@@ -21,12 +21,16 @@
 // Signing in is NOT checked against this rule: a password set under an older
 // rule keeps working until it is next changed.
 
+// Exports the two limits, passwordProblem() and assertPassword().
+
 const MIN_PASSWORD_CHARS = 12;
 const MAX_PASSWORD_BYTES = 72;
 
 // The reason a password is refused, or null when it is acceptable.
 function passwordProblem(password) {
   if (typeof password !== 'string' || password === '') return 'A password is required.';
+  // [...password] splits into Unicode characters, so an emoji counts as one,
+  // not as the two UTF-16 units .length would count.
   if ([...password].length < MIN_PASSWORD_CHARS) {
     return `Password must be at least ${MIN_PASSWORD_CHARS} characters.`;
   }

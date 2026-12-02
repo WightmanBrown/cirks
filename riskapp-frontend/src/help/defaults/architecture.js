@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
-// Draft help text — see index.js. Business architecture: systems, information
-// assets, business services, components, departments and suppliers.
+// Draft help text — see index.js.
+//
+// Each entry is  'help.key': { title, body }  — `title` heads the ⓘ popover,
+// `body` is the text. The key must be written literally in a component
+// (as the k prop of a <HelpDot> or a helpKey prop); help/defaults.test.js
+// fails on a draft no component uses, a used key with no draft, or a key
+// defined in two files. The comments name the page each group belongs to.
+//
+// This file: business architecture — systems, information assets, business
+// services, components, departments and suppliers.
 export default {
   // ComponentLibraryPage (People groups, Processes, Technology, Facilities, Policies & documents)
   'people_groups.title': { title: 'People groups', body: 'The people component catalogue: teams and groups of staff that systems and security solutions rely on, such as IT administrators or developers. One shared catalogue for the organisation, with no owning department.' },

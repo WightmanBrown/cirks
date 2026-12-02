@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/Shell.jsx — the frame around every signed-in page: the top bar with
+// the CIRKS brand, the main menu, the help-editing switch, the active role, the
+// Change Role button, the account link and Sign out. Pages wrap their content in
+// <Shell>; almost every page in pages/ does (RunMeetingPage is the deliberate
+// exception: the meeting kiosk is full screen). Also used by ReviewQueue,
+// QuestionPage and CapabilityGate.
+//
+// Props: children — the page content, drawn under the top bar.
+// API calls: none directly. useMenuMode reads and saves the person's menu
+// choice (GET/PUT /users/me/menu-mode); logout() comes from AuthContext.
+// CLAUDE.md: "CIRKS is the user-facing brand only" — the top-bar tag is one of
+// the few places the name appears. The menu decides what is SHOWN, never what
+// is allowed: the API's capability checks are the real authority.
 import { PatternChip } from './PatternChip';
 import { useState, useRef, useEffect } from 'react';
 import { useAuth }                    from '../context/AuthContext';
@@ -9,6 +23,7 @@ import { getRoleHome }                from '../utils/getRoleHome';
 import { useMenuMode }                from '../hooks/useMenuMode';
 import styles from './Shell.module.css';
 
+// The main menu, in the order it appears across the top bar.
 // Each nav item declares a `cap` (RBAC capability key) that gates its visibility,
 // resolved against the caller's capability set (Phase 4). Items without a clean
 // capability mapping fall back to a `roles` array.
@@ -16,6 +31,14 @@ import styles from './Shell.module.css';
 //   0 visible items → group hidden
 //   1 visible item  → rendered as a plain link using that item's label
 //   2+ visible items → rendered as dropdown using the group label
+// Other item fields:
+//   type    'divider' (a line) or 'header' (a small section title); no path.
+//   full    true = left out of the simple menu (v183, the design and library
+//           pages). The page is still reachable from links elsewhere.
+//   pattern which PatternChip icon to draw before the label.
+// roles: null means "every signed-in person".
+// An entry may appear in two groups (System patterns, Standard builds); the
+// count of hidden entries below counts each page once.
 const NAV_GROUPS = [
   { label: 'Dashboard', path: '/dashboard', roles: null },
   { label: 'Knowledge', path: '/knowledge', cap: 'knowledge.query' },
@@ -83,7 +106,7 @@ const NAV_GROUPS = [
   {
     label: 'Setup', dropdown: true,
     items: [
-      // Dept Setup has no single clean capability — kept role-based.
+      // Loading control objectives and standards; gated on controls.import.
       { label: 'Objectives & standards', path: '/setup/control-sets', cap: 'controls.import' },
     ],
   },
@@ -94,7 +117,6 @@ const NAV_GROUPS = [
       { label: 'Risk Appetite',      path: '/admin/risk-appetite', cap: 'risk_appetite.write' },
       { label: 'Account Management', path: '/admin/users',  cap: 'admin.manage' },
       { label: 'Access Control',     path: '/admin/rbac',   cap: 'admin.manage' },
-      { label: 'Data Export',        path: '/admin/export', cap: 'admin.manage' },
       { label: 'Audit Log',          path: '/admin/audit',  cap: 'admin.manage' },
       { label: 'API Keys',           path: '/admin/api-keys', cap: 'admin.manage' },
       { label: 'Help Content',       path: '/admin/help',   cap: 'admin.manage' },
@@ -131,11 +153,16 @@ const NAV_GROUPS = [
 
 // Drop section headers and dividers left with nothing under them (the simple
 // menu can empty a whole section, such as Security Architecture).
+// Exported so Shell.test.jsx can check it directly.
+// A header is dropped when no real entry follows it before the next divider or
+// header; a divider is dropped when it would be first, follow another divider
+// or header, or have nothing after it.
 export function tidyMenu(items) {
   const out = [];
   for (let n = 0; n < items.length; n++) {
     const i = items[n];
     if (i.type) {
+      // Look ahead: where is the next real entry, and the next divider/header?
       const rest = items.slice(n + 1);
       const nextReal = rest.findIndex(x => !x.type);
       const nextStruct = rest.findIndex(x => x.type);
@@ -149,6 +176,9 @@ export function tidyMenu(items) {
 
 // The foot of every dropdown: switch between the simple and the full menu
 // (v183). Says how many entries the full menu adds, so it is never a mystery.
+// Props: menu — { simple, hidden, toggle } built in Shell, or null when the
+// person's menu has no "full only" entries (then there is nothing to switch);
+// onDone — closes the dropdown before the switch is saved.
 function MenuSwitch({ menu, onDone }) {
   if (!menu) return null;
   const text = menu.simple
@@ -166,11 +196,18 @@ function MenuSwitch({ menu, onDone }) {
   );
 }
 
+// One menu group shown as a dropdown button. Keeps only whether it is open.
+// Props: label, items (already filtered and tidied), location and navigate
+// (passed down from Shell rather than re-read), menu (for MenuSwitch).
+// The button is highlighted when the current address starts with any item's
+// path. Navigating passes state.fromMenu so a page can tell a menu visit from
+// a Back/Forward one.
 function DropdownNavItem({ label, items, location, navigate, menu }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const isActive = items.some(i => i.path && location.pathname.startsWith(i.path));
 
+  // Close the dropdown on a click anywhere outside it.
   useEffect(() => {
     function handler(e) {
       if (ref.current && !ref.current.contains(e.target)) setOpen(false);
@@ -209,6 +246,7 @@ function DropdownNavItem({ label, items, location, navigate, menu }) {
   );
 }
 
+// The frame itself. Holds no state of its own beyond what the hooks keep.
 export function Shell({ children }) {
   const { user, logout, hasCapability } = useAuth();
   const { canEditHelp, editMode, setEditMode } = useHelp();
@@ -222,7 +260,11 @@ export function Shell({ children }) {
   // v183: the simple menu leaves out the entries marked `full` (the design and
   // library pages). Still reachable by link; only the menu changes.
   const menuMode = useMenuMode();
+  // Visible = allowed for this person AND not left out by the simple menu.
   const itemVisible = (i) => allowed(i) && !(menuMode.simple && i.full);
+  // The pages the simple menu leaves out that this person could open, counted
+  // once each (a Set of paths, because two pages sit in two groups). None means
+  // the switch would change nothing, so it is not offered.
   const hiddenPaths = new Set(NAV_GROUPS.flatMap(g => g.items || []).filter(i => !i.type && i.full && allowed(i)).map(i => i.path));
   const menu = hiddenPaths.size === 0 ? null : {
     simple: menuMode.simple,
@@ -230,6 +272,8 @@ export function Shell({ children }) {
     toggle: () => menuMode.setMenuMode(menuMode.simple ? 'full' : 'simple'),
   };
 
+  // Draw one entry of NAV_GROUPS: a plain button, a single-item group shown as
+  // a plain button, a dropdown, or nothing when the person can see none of it.
   function renderNavGroup(group) {
     if (!group.dropdown) {
       if (group.cap && !hasCapability(group.cap)) return null;
@@ -249,6 +293,7 @@ export function Shell({ children }) {
     const visible = tidyMenu(group.items.filter(itemVisible));
     if (visible.length === 0) return null;
 
+    // One entry left: show it as a plain link with its own label.
     if (visible.length === 1 && !visible[0].type) {
       const item = visible[0];
       const active = location.pathname.startsWith(item.path);
@@ -293,7 +338,8 @@ export function Shell({ children }) {
         >
           <span className={styles.brandMark}>▲</span>
           <span className={styles.brandName}>CIRKS</span>
-          <span className={styles.brandSub}>Governance Console</span>
+          {/* The console's name beside the CIRKS mark (owner, 2026-12-02: was "Governance Console"). */}
+          <span className={styles.brandSub}>Cyber Knowledge Console</span>
         </div>
 
         <nav className={styles.navLinks}>
@@ -301,6 +347,7 @@ export function Shell({ children }) {
         </nav>
 
         <nav className={styles.nav}>
+          {/* Only those allowed to edit help (HelpContext) see this switch. */}
           {canEditHelp && (
             <button
               className={styles.changeRoleBtn}
@@ -314,6 +361,7 @@ export function Shell({ children }) {
           <span className={styles.badge}>
             {role?.replace(/_/g, ' ').toUpperCase()}
           </span>
+          {/* Only people with more than one role can switch. */}
           {user?.roles?.length > 1 && (
             <button
               className={styles.changeRoleBtn}

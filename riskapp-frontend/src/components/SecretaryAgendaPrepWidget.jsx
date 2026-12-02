@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SecretaryAgendaPrepWidget.jsx — the meeting secretary's "Agenda
+// Prep" dashboard widget (ROLE_WIDGETS in pages/DashboardPage.jsx): the current
+// security working group meeting (planned or closed), how far its agenda is
+// decided, how many attendees have opened their pack, and the next step (run
+// it, write the minutes, or generate an agenda). No props.
+// API: getMeetings() → GET /meetings, then for the current meeting
+// getMeeting(id) → GET /meetings/:id and getAgenda(id) → GET
+// /meetings/:id/agenda.
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getMeetings, getMeeting, getAgenda } from '../api/index';
 import styles from './SecretaryAgendaPrepWidget.module.css';
 import { HelpDot } from './HelpDot';
 
+// A date as "4 Nov 2026", or a dash when there is none.
 function formatDate(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+// How far away the meeting is, in words: "today", "in 3 days", "2 days ago".
+// Both dates are taken at midnight so the time of day does not matter.
 function daysUntil(iso) {
   if (!iso) return null;
   const diff = new Date(iso).setHours(0,0,0,0) - new Date().setHours(0,0,0,0);
@@ -21,6 +33,8 @@ function daysUntil(iso) {
   return `in ${d} day${d !== 1 ? 's' : ''}`;
 }
 
+// Loads once when the dashboard opens. Any failure leaves the widget showing
+// "No active meeting".
 export function SecretaryAgendaPrepWidget() {
   const navigate = useNavigate();
   const [meeting,   setMeeting]   = useState(null);   // the active planned/closed meeting
@@ -32,11 +46,14 @@ export function SecretaryAgendaPrepWidget() {
     async function load() {
       try {
         const listData = await getMeetings();
+        // The first meeting not yet finished. Issued minutes end a meeting, so
+        // those are skipped.
         const active = listData.meetings.find(m => m.state === 'planned' || m.state === 'closed');
         if (!active) { setLoading(false); return; }
 
         const [detail, agendaData] = await Promise.all([
           getMeeting(active.id),
+          // A missing agenda is not an error: it just has no items yet.
           getAgenda(active.id).catch(() => ({ items: [] })),
         ]);
         setMeeting(detail.meeting);
@@ -78,6 +95,8 @@ export function SecretaryAgendaPrepWidget() {
   const when          = daysUntil(meeting.meeting_date);
   const totalItems    = items.length;
   const decidedCount  = items.filter(i => i.decision_text).length;
+  // Only attendees with a CIRKS account can open the pack; named external
+  // attendees are not counted.
   const totalAttendees = attendees.filter(a => a.user_id).length;
   const viewedCount   = attendees.filter(a => a.last_viewed_pack_at).length;
   const presenterCount = attendees.filter(a => a.presenting_agenda_item_id).length;

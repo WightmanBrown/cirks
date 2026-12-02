@@ -8,12 +8,15 @@
 //   2027-03-31                           ISO
 //   31 Mar 2027 · 31 March 2027
 // and always shows how it read the date, so a swapped day and month is visible.
+//
+// Used by components/DateField.jsx. Two-digit years are read as 20xx.
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const pad = (n) => String(n).padStart(2, '0');
 
+// The ISO string for a year, month and day, or null if there is no such date.
 function build(y, m, d) {
   if (y < 100) y += 2000;
   if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1) return null;
@@ -26,12 +29,15 @@ function build(y, m, d) {
 export function parseDateInput(text) {
   const s = String(text ?? '').trim().toLowerCase();
   if (!s) return null;
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  // `m` holds the parts of whichever pattern matched.
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);   // 2027-03-31
   if (m) return build(+m[1], +m[2], +m[3]);
-  m = s.match(/^(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{2}|\d{4})$/);
+  m = s.match(/^(\d{1,2})[/.\-\s](\d{1,2})[/.\-\s](\d{2}|\d{4})$/);   // 31/03/2027, day first
   if (m) return build(+m[3], +m[2], +m[1]);
-  m = s.match(/^(\d{1,2})\s*([a-z]{3,9})\.?,?\s*(\d{2}|\d{4})$/);
+  m = s.match(/^(\d{1,2})\s*([a-z]{3,9})\.?,?\s*(\d{2}|\d{4})$/);   // 31 Mar 2027
   if (m) {
+    // The month word must be the start of a real month name: 'mar' and
+    // 'march' pass, 'marx' does not.
     const month = MONTHS.indexOf(m[2].slice(0, 3));
     if (month < 0 || !'january february march april may june july august september october november december'
       .split(' ')[month].startsWith(m[2])) return null;

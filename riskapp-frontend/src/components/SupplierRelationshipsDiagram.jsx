@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierRelationshipsDiagram.jsx — used by
+// pages/SupplierDetailPage.jsx (Relationships tab) and by
+// components/SupplierAssuranceDiagram.jsx, which reuses assuranceOf. Draws
+// through RelationDiagram, THE box-and-stick diagram (CLAUDE.md). No API
+// calls: the page passes the supplier it fetched (GET /suppliers/:id).
+//
+// Props: supplier (below); level, the supplier's criticality (badge on its
+// box, and marks the systems that set it); active, what the page has chosen:
+// 'all' (the supplier box), 'rel:<relationship id>', 'sys:<system id>' or
+// 'assets' (the "N more" asset box); and click handlers onSupplier,
+// onRelationship(id), onSystem(id), onAsset(id), onAssets. The page turns
+// these clicks into a new `active` and the list under the picture.
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { departmentColour } from '../utils/departmentColour';
@@ -30,17 +43,25 @@ import { supplierTypeLabel } from '../utils/supplierTypes';
 //             assurance_finding; information_assets with system_ids and
 //             relationship_ids)
 
+// Per relationship, at most this many systems are drawn; the rest are counted
+// in one "N more" box. Likewise at most MAX_ASSETS information assets.
 const MAX_SYSTEMS = 4;
 const MAX_ASSETS = 8;
+// An asset's highest rating across C, I and A (0 when unrated).
 const top = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
 // Short type words for a box's tag: the full ones clip it.
 const SHORT = { onshore: 'Onshore', contracted_service: 'Contracted', service_provider: 'SaaS', product: 'Product' };
 const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// Box titles longer than this wrap onto the detail line, so the detail is dropped.
 const fitsOneLine = (t) => (t || '').length <= 24;
+// The impact number as a chip, or nothing when there is no rating.
 const chip = (v) => (v ? <RatingChip value={v} scale="impact" variant="number" /> : null);
 
 // How well a relationship is assured: its objectives met, and the finding.
+// Returns { tone, words, short }: the box colour, a sentence for screen
+// readers and lists, and the short "met 3/5" for the box's tag. A
+// relationship that is not active is greyed out whatever its evidence.
 export function assuranceOf(r) {
   const objs = r.objectives || [];
   const met = objs.filter((o) => o.met).length;
@@ -65,7 +86,16 @@ function reached(r) {
   return { systems: all, more: Math.max(0, (r.systems_touched || 0) - all.length) };
 }
 
+/**
+ * Builds the picture: columns supplier, relationship, system, information
+ * asset. Returns { nodes, links, label } for RelationDiagram, plus what the
+ * page needs to list beneath it: the chosen relationship or system, every
+ * asset the supplier may reach and the assets in scope for the current choice.
+ * Exported for the tests; `today` is a parameter so they can fix the date
+ * used for contract state.
+ */
 export function supplierRelationshipsNodes(supplier, { active = null, level = null, onRelationship = () => {}, onSystem = () => {}, onSupplier = () => {}, onAsset = () => {}, onAssets = () => {}, today = new Date() } = {}) {
+  // Highest impact first, then live before ended, then by name.
   const rels = [...(supplier.relationships || [])].sort((x, y) => (y.max_impact ?? 0) - (x.max_impact ?? 0)
     || Number(x.status !== 'active') - Number(y.status !== 'active')
     || (x.system_name || x.component_name || '').localeCompare(y.system_name || y.component_name || ''));
@@ -77,6 +107,10 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
   const nodes = [];
   const links = [];
 
+  // sysNodes: system id -> the system plus the relationships reaching it;
+  // relSystems: relationship id -> the system ids drawn for it and how many
+  // were left out; moreTotal: how many relationships have some left out
+  // (only tested for > 0, to decide whether the "N more" box is drawn).
   // The systems, each drawn once however many relationships reach it.
   const sysNodes = new Map();
   const sysOrder = [];
@@ -93,6 +127,8 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
     }
     if (hidden) moreTotal += 1;
   }
+  // Each system sits level with the average row of the relationships reaching
+  // it, so the lines between the two columns cross as little as possible.
   const relRow = new Map(rels.map((r, k) => [r.id, k]));
   const centre = (s) => s.rels.reduce((a, id) => a + relRow.get(id), 0) / s.rels.length;
   const systems = sysOrder.map((id) => sysNodes.get(id)).sort((x, y) => centre(x) - centre(y) || x.name.localeCompare(y.name));
@@ -107,14 +143,19 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
   const inScope = chosen ? reachable.filter((a) => (a.relationship_ids || []).includes(chosen.id))
     : chosenSys ? reachable.filter((a) => (a.system_ids || []).includes(chosenSys)) : reachable;
   const picking = !!(chosen || chosenSys);
+  // Nine assets are drawn as nine rather than eight and "1 more".
   const assets = inScope.length <= MAX_ASSETS + 1 ? inScope : inScope.slice(0, MAX_ASSETS);
   const moreAssets = inScope.length - assets.length;
   const aCount = assets.length + (moreAssets ? 1 : 0);
+  // The tallest column; the others are centred against it (the *Base rows).
   const stack = Math.max(rels.length, yCount, aCount, 1);
   const aBase = (stack - aCount) / 2;
   const rBase = (stack - rels.length) / 2;
   const yBase = (stack - yCount) / 2;
   const sysRels = chosenSys ? new Set(sysNodes.get(chosenSys)?.rels || []) : null;
+  // Highlight for a relationship's lines: lit in the contracting department's
+  // colour when it is the chosen one, the accent when it reaches the chosen
+  // system, faded otherwise; no change when nothing is chosen.
   const litFor = (rid) => (chosen ? (rid === chosen.id ? { lit: departmentColour(chosen.department_id) } : { faded: true })
     : sysRels ? (sysRels.has(rid) ? { lit: 'var(--accent)' } : { faded: true }) : {});
 
@@ -161,6 +202,7 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
       onClick: () => onSystem(s.id) });
   });
   if (moreTotal) {
+    // The total of systems left out across all relationships.
     const n = rels.reduce((m, r) => m + relSystems.get(r.id).hidden, 0);
     nodes.push({ id: 'y-more', col: 2, row: yBase + systems.length, tone: 'quiet', ...((chosen && !relSystems.get(chosen.id).hidden) || chosenSys ? { faded: true } : {}),
       tag: 'Systems', title: `${n} more`, detail: 'recording its components' });
@@ -178,6 +220,7 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
       : chosen ? (sysNodes.get(id).rels.includes(chosen.id) ? { lit: chosenLit } : { faded: true }) : {});
     const lineLit = picking ? { lit: chosenLit } : {};
     for (const id of drawn) links.push({ from: `y-${id}`, to: `a-${a.id}`, arrow: false, ...lineFor(id) });
+    // An asset held only in systems that were not drawn hangs off "N more".
     if (!drawn.length && moreTotal) links.push({ from: 'y-more', to: `a-${a.id}`, arrow: false, dashed: true, ...lineLit });
   });
   if (moreAssets) {
@@ -198,6 +241,7 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
     links.push({ from: 'supplier', to: 'r-none', dashed: true });
   }
 
+  // The whole picture in one sentence, for screen readers.
   const label = `${supplier.name} has ${plural(rels.length, 'relationship')}: `
     + rels.map((r) => `${supplierTypeLabel(r.relationship_type)} ${r.component_name ? `through ${r.component_name}` : `for ${r.system_name}`}, `
       + `contracted by ${r.department_name || 'no department'}, ${assuranceOf(r).words}`).join('; ')
@@ -206,6 +250,7 @@ export function supplierRelationshipsNodes(supplier, { active = null, level = nu
   return { nodes, links, label, chosen, chosenSys, reachable, inScope };
 }
 
+// The component: computes the picture and draws it.
 export function SupplierRelationshipsDiagram({ supplier, level, active, onRelationship, onSystem, onSupplier, onAsset, onAssets }) {
   const { nodes, links, label } = supplierRelationshipsNodes(supplier, { active, level, onRelationship, onSystem, onSupplier, onAsset, onAssets });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

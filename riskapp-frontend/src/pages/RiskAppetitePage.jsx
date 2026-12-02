@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/RiskAppetitePage.jsx
+//
+// The organisation's risk appetite, at /admin/risk-appetite: view and change
+// the three numbers (see the comment below), with a preview of what a new
+// threshold would mean.
+// Access: any signed-in user reaches the route; the page needs
+//   risk_appetite.write (SIRO and admin) and shows CapabilityGate without
+//   it. The API guards both reading and saving with the same capability.
+// API: GET /org/risk-appetite (getRiskAppetite) returns { appetite:
+//   { action_threshold, analyst_max, owner_max, set_at, set_by_name, reason },
+//   by_score: [{ score, risks, no_action_required }] } — the active risks
+//   counted per score. PUT /org/risk-appetite (setRiskAppetite) saves; it
+//   answers 400 with a message for a bad value or a missing reason, and 409
+//   with `conflicts` (the risks it names) when the threshold would catch a
+//   risk marked "no action required".
+// Built from: Shell, BackButton, HelpDot, CapabilityGate, and the ChangeForm
+//   below. Styles borrowed from BoardSummaryPage plus its own module.
+
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { getRiskAppetite, setRiskAppetite } from '../api';
@@ -17,12 +35,18 @@ import own from './RiskAppetitePage.module.css';
 // change that would catch a risk marked "no action required" is refused by the
 // server, and the risks it names are listed here.
 
+// Small helpers. day(): a date as "28 November 2026". plural(): "3 risks".
+// atOrAbove(): how many active risks score at or above t.
+// markedAtOrAbove(): how many of those are marked "no action required"; any
+// such risk makes the server refuse a threshold of t.
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const atOrAbove = (byScore, t) => byScore.filter((s) => s.score >= t).reduce((n, s) => n + s.risks, 0);
 const markedAtOrAbove = (byScore, t) => byScore.filter((s) => s.score >= t).reduce((n, s) => n + s.no_action_required, 0);
 
 // What the numbers being typed would break, in words; empty when they are fine.
+// `f` is the form state (strings from the inputs). These are the same three
+// rules the server enforces, checked here so the Save button can be disabled.
 function problems(f) {
   const v = [f.action_threshold, f.analyst_max, f.owner_max].map(Number);
   if (v.some((x) => !Number.isInteger(x) || x < 1 || x > 25)) return ['Each number must be a whole risk score from 1 to 25.'];
@@ -33,6 +57,13 @@ function problems(f) {
   return out;
 }
 
+// The change form, shown in place of the current values while editing.
+// Props: appetite (the current values, used as the starting form), byScore
+// (from the API, for the live preview), onSaved (called after a successful
+// save; the page reloads), onCancel.
+// State: `form` (the three numbers as typed, plus the reason), `busy` (save
+// in flight), `error` (the server's message), `conflicts` (the risks named
+// in a 409 refusal, listed as links so each can be given a treatment).
 function ChangeForm({ appetite, byScore, onSaved, onCancel }) {
   const [form, setForm] = useState({
     action_threshold: appetite.action_threshold, analyst_max: appetite.analyst_max, owner_max: appetite.owner_max, reason: '',
@@ -40,13 +71,20 @@ function ChangeForm({ appetite, byScore, onSaved, onCancel }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [conflicts, setConflicts] = useState(null);
+  // set('owner_max') returns an onChange handler for that field.
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  // Derived on every render from what is typed: the rule breaches (blocks
+  // Save), the proposed threshold, the total active risks, and how many
+  // "no action required" risks it would catch (0 while the numbers are
+  // invalid, so the warning does not show).
   const wrong = problems(form);
   const t = Number(form.action_threshold);
   const total = byScore.reduce((n, s) => n + s.risks, 0);
   const marked = wrong.length ? 0 : markedAtOrAbove(byScore, t);
 
+  // Save. The numbers are sent as numbers; the reason is required by the
+  // form and again by the server.
   async function save(e) {
     e.preventDefault();
     setBusy(true); setError(null); setConflicts(null);
@@ -103,6 +141,8 @@ function ChangeForm({ appetite, byScore, onSaved, onCancel }) {
   );
 }
 
+// The page. State: `data` (the API reply, null until loaded), `error`, and
+// `editing` (the change form is open).
 export function RiskAppetitePage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('risk_appetite.write');
@@ -110,6 +150,7 @@ export function RiskAppetitePage() {
   const [error, setError] = useState(null);
   const [editing, setEditing] = useState(false);
 
+  // Load (or reload after a save). Only fetched when the role may use the page.
   const load = useCallback(() => {
     getRiskAppetite().then(setData).catch((err) => setError(err.response?.data?.error || 'The risk appetite could not be loaded.'));
   }, []);

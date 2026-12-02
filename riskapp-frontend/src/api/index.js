@@ -1,20 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // riskapp-frontend/src/api/index.js
+//
+// Every call the web front end makes to the CIRKS API, one small function per
+// endpoint. Pages and components import from here ('../api') and never build
+// URLs themselves, so this file is the map from a screen to the route that
+// serves it: search for the path (e.g. '/risks/') to find the backend route in
+// riskapp/src/routes/.
+//
+// How every function works:
+//   - It calls the shared axios instance from ./client, which adds the
+//     signed-in user's token and silently renews an expired one (see
+//     client.js). All paths are relative to /api/v1.
+//   - On success it returns the response body (`data`), or one field of it
+//     where the function says so (e.g. getThreats returns `data.threats`).
+//     Functions with no useful answer return nothing.
+//   - On failure it does NOT catch anything. The caller receives an axios
+//     error: `err.response.status` is the HTTP status (400 bad input, 403 the
+//     role may not, 404 not found, 409 refused because of the record's state)
+//     and `err.response.data.error` is the API's message in words. Most pages
+//     show that message, e.g. `err.response?.data?.error || 'Could not …'`.
+//     With no `err.response` at all, the API was not reached (not running, or
+//     the network is down).
+//
+// Who may call what is decided by the API, not here. The role/capability
+// for each route is listed in CLAUDE.md (API surface) and, authoritatively,
+// in riskapp/src/__tests__/integration/rbacMatrix.integration.test.js.
+//
+// The "vNNN" notes refer to schema versions (migration NNNN); their reasons
+// are in docs/schema-history.md.
+import axios from 'axios';
 import client from './client';
+
+// ── Signing in and out ───────────────────────────────────────────────────────
+// Used by context/AuthContext.jsx. totp_code is the six-digit authenticator
+// code (or a recovery code) when the account has two-factor sign-in.
 
 export async function login(email, password, totp_code) {
   const { data } = await client.post('/auth/login', { email, password, totp_code });
   return data;
 }
 
-export async function refresh(refresh_token) {
-  const { data } = await client.post('/auth/refresh', { refresh_token });
-  return data;
-}
-
-export async function logout(refresh_token) {
-  await client.post('/auth/logout', { refresh_token });
+// Signs out the session the cookie names (H-02: the refresh token travels in
+// an HttpOnly cookie, never in a body); the server clears the cookie.
+export async function logout() {
+  await client.post('/auth/logout', {});
 }
 
 export async function switchRole(role) {
@@ -22,6 +52,8 @@ export async function switchRole(role) {
   return data;
 }
 
+// ── Risks: validation queue, register, heat maps ─────────────────────────────
+// Risks waiting for the CISO's validation. filters: { status, department_id }.
 export async function getPendingRisks(filters = {}) {
   const params = {};
   if (filters.status)        params.status        = filters.status;
@@ -51,6 +83,9 @@ export async function getRiskHeatmap() {
   return data;
 }
 
+// The risk register rows (RiskSummaryPage). The API narrows the rows to what
+// the role may see (department roles see their own), so two people can get
+// different lists from the same call.
 export async function getCurrentRisks() {
   const { data } = await client.get('/operations/risk-heatmap/current');
   return data;
@@ -115,6 +150,8 @@ export async function setSystemComponentStatus(systemId, componentId, status) {
   await client.patch(`/systems/${systemId}/components/${componentId}`, { status });
 }
 
+// Changes to one risk. Retiring a risk with a reason is retireRisk() below;
+// archiveRisk is the old DELETE.
 export async function updateRisk(id, body) {
   const { data } = await client.put(`/risks/${id}`, body);
   return data;
@@ -145,6 +182,8 @@ export async function unlinkRiskComponent(riskId, componentId) {
   await client.delete(`/risks/${riskId}/components/${componentId}`);
 }
 
+// ── Threats ──────────────────────────────────────────────────────────────────
+// Returns the array itself (data.threats), not the wrapper object.
 export async function getThreats(q, category) {
   const params = {};
   if (q)        params.q = q;
@@ -209,6 +248,8 @@ export async function archiveThreat(id) {
   await client.delete(`/threats/${id}`);
 }
 
+// ── Security actions (lists and detail) ─────────────────────────────────────
+// filters: { status, mine } — mine=true sends ?mine=1 (only my actions).
 export async function getSecurityActions(filters = {}) {
   const params = {};
   if (filters.status) params.status = filters.status;
@@ -222,6 +263,7 @@ export async function getSecurityActionDetail(id) {
   return data;
 }
 
+// ── SIRO review cycles ───────────────────────────────────────────────────────
 export async function getSiroCyclePending() {
   const { data } = await client.get('/governance/siro/cycles/pending');
   return data;
@@ -252,6 +294,7 @@ export async function getSiroPublishedImpactTables() {
   return data;
 }
 
+// ── Control objectives (the control library) ────────────────────────────────
 export async function getControl(id) {
   const { data } = await client.get(`/controls/${id}`);
   return data;
@@ -278,6 +321,8 @@ export async function createControl(body) {
   return data;
 }
 
+// Upload a CSV/TSV of controls. `file` is a File from an <input type="file">;
+// it is sent as a form upload, not JSON. The answer reports what was loaded.
 export async function importControls(file) {
   const form = new FormData();
   form.append('file', file);
@@ -313,6 +358,8 @@ export async function importControlMappings(file) {
   return data;
 }
 
+// The control library list. filters: { q, framework, type, status,
+// needs_rating }; empty values are left out of the query string.
 export async function getControls(filters = {}) {
   const params = {};
   if (filters.q)            params.q            = filters.q;
@@ -372,6 +419,10 @@ export async function decideSoaBulk(body) {
   const { data } = await client.post('/soa/decisions', body);
   return data;
 }
+// Download a file: the answer is a Blob (raw bytes), not JSON, plus the file
+// name the API suggested in its Content-Disposition header. The page saves it
+// with a temporary object URL. A failed download is also a Blob, so its error
+// message cannot be read as `err.response.data.error`.
 export async function downloadSoaExport(framework = 'all') {
   const { data, headers } = await client.get('/soa/export', { responseType: 'blob', params: { framework } });
   const disposition = headers['content-disposition'] || '';
@@ -412,6 +463,7 @@ export async function downloadSoaVersionExport(versionId) {
   return { blob: data, filename: match ? match[1] : 'statement-of-applicability.csv' };
 }
 
+// ── Links between controls, threats, risks and components ───────────────────
 export async function linkControlThreat(controlId, body) {
   const { data } = await client.post(`/controls/${controlId}/threats`, body);
   return data;
@@ -453,6 +505,9 @@ export async function unlinkControlComponent(controlId, componentId) {
   await client.delete(`/controls/${controlId}/components/${componentId}`);
 }
 
+// ── Components (the PPITF component library) ────────────────────────────────
+// Search returns the API's whole answer; listComponents asks for every
+// component (all=1) and returns just the array.
 export async function searchComponents(q, type) {
   const params = {};
   if (q)    params.q    = q;
@@ -468,6 +523,7 @@ export async function listComponents(type) {
   return data.components || [];
 }
 
+// Returns the component object itself (data.component).
 export async function getComponent(id) {
   const { data } = await client.get(`/components/${id}`);
   return data.component;
@@ -497,6 +553,7 @@ export async function removeComponentIp(componentId, ipId) {
   await client.delete(`/components/${componentId}/ips/${ipId}`);
 }
 
+// ── Knowledge lookup and graph (knowledge.query) ────────────────────────────
 // Knowledge enrichment — resolve an IP/hostname to its system(s) + risk/impact
 export async function enrichKnowledge(q) {
   const { data } = await client.get('/knowledge/enrich', { params: { q } });
@@ -515,6 +572,7 @@ export async function getGraphNeighbors(type, id) {
   return data;
 }
 
+// ── Admin: machine API keys ──────────────────────────────────────────────────
 // Machine API keys (admin) — mint / list / revoke. The plaintext key is only
 // present on the create response.
 export async function getApiKeys() {
@@ -530,7 +588,9 @@ export async function revokeApiKey(id) {
   return data;
 }
 
-// Business Services
+// ── Business services ────────────────────────────────────────────────────────
+// for_dept: a department id, to list the services as that department sees
+// them.
 export async function getBusinessServices({ for_dept } = {}) {
   const params = for_dept ? { for_dept } : {};
   const { data } = await client.get('/services', { params });
@@ -599,7 +659,7 @@ export async function transferService(id, department_id) {
   return data;
 }
 
-// Departments
+// ── Departments ──────────────────────────────────────────────────────────────
 export async function getDepartments() {
   const { data } = await client.get('/departments');
   return data;
@@ -627,7 +687,7 @@ export async function deleteDepartment(id) {
   await client.delete(`/departments/${id}`);
 }
 
-// BIL Reference & Impact Tables
+// ── Impact tables (BIL = business impact level) ─────────────────────────────
 export async function getBilReference() {
   const { data } = await client.get('/bil/reference');
   return data;
@@ -696,7 +756,9 @@ export async function setImpactTableMandatory(tableId, mandatory) {
   return data;
 }
 
-// Dashboard layout (per-user UI preference)
+// ── The signed-in person's own settings and capabilities ───────────────────
+// Dashboard layout (per-user UI preference). Returns data.layout, which is
+// null when the person has never saved one (the role default is then used).
 export async function getDashboardLayout() {
   const { data } = await client.get('/users/me/dashboard-layout');
   return data.layout;
@@ -707,6 +769,7 @@ export async function putDashboardLayout(layout) {
   return data.layout;
 }
 
+// 'business' | 'expert' — hooks/useViewMode.js.
 export async function getViewMode() {
   const { data } = await client.get('/users/me/view-mode');
   return data.view_mode;
@@ -744,8 +807,8 @@ export async function putRolePermissions(role, grants) {
   return data;
 }
 
-export async function patchSodRule(key, enabled) {
-  const { data } = await client.patch(`/admin/rbac/sod-rules/${encodeURIComponent(key)}`, { enabled });
+export async function patchSodRule(key, enabled, reason) {
+  const { data } = await client.patch(`/admin/rbac/sod-rules/${encodeURIComponent(key)}`, { enabled, reason });
   return data;
 }
 
@@ -754,7 +817,6 @@ export async function patchDepartmentIsolation(enabled) {
   return data;
 }
 
-// Account management (admin.manage)
 // ── Two-factor sign-in on the signed-in account (H-05, v166) ─────────────────
 export async function getTotpStatus() {
   const { data } = await client.get('/auth/totp');
@@ -773,13 +835,64 @@ export async function disableTotp(password, code) {
   const { data } = await client.post('/auth/totp/disable', { password, code });
   return data;
 }
+// Ten new recovery codes, replacing the old ones; needs a code from the app (v187).
+export async function newRecoveryCodes(code) {
+  const { data } = await client.post('/auth/totp/recovery-codes', { code });
+  return data;
+}
 
+// The gatekeeper (H-05, v187): while two-factor sign-in is required, a password
+// alone gives a set-up token that opens only these three calls. They bypass the
+// shared client on purpose: it would attach a stored session token and, on a
+// 401, try to renew a session this person does not have yet.
+const gateCall = (token) => axios.create({
+  baseURL: '/api/v1',
+  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+});
+export async function gateTotpStatus(token) {
+  const { data } = await gateCall(token).get('/auth/totp');
+  return data;
+}
+export async function gateSetupTotp(token) {
+  const { data } = await gateCall(token).post('/auth/totp/setup');
+  return data;
+}
+// → { enabled, recovery_codes, session } — the session a full sign-in would give.
+export async function gateConfirmTotp(token, code) {
+  const { data } = await gateCall(token).post('/auth/totp/confirm', { code });
+  return data;
+}
+
+// ── Admin: system settings ───────────────────────────────────────────────────
+// Is a copy of the audit trail leaving the host? (H-21, v189.) Read only.
+export async function getLogShipping() {
+  const { data } = await client.get('/admin/log-shipping');
+  return data;
+}
+
+// Two-factor sign-in required for everyone: the system setting (admin, v187).
+export async function getTwoFactorSetting() {
+  const { data } = await client.get('/admin/two-factor');
+  return data;
+}
+export async function setTwoFactorRequired(required, reason) {
+  const { data } = await client.patch('/admin/two-factor', { required, reason });
+  return data;
+}
+
+// ── Admin: accounts (admin.manage) ───────────────────────────────────────────
+// A new account starts with sign-in locked until resetUserPassword sets a
+// password (v164); the API refuses a password in `payload`.
 export async function createUser(payload) {
   const { data } = await client.post('/admin/users', payload);
   return data;
 }
 export async function resetUserPassword(userId, password) {
   const { data } = await client.post(`/admin/users/${userId}/reset-password`, { password });
+  return data;
+}
+export async function liftSignInHold(userId) {
+  const { data } = await client.post(`/admin/users/${userId}/lift-sign-in-hold`);
   return data;
 }
 export async function resetUserTotp(userId) {
@@ -798,7 +911,7 @@ export async function removeUserRole(userId, role) {
   return data; // { id, additional_roles }
 }
 
-// Information Assets
+// ── Information assets ───────────────────────────────────────────────────────
 // `mine` asks for the caller's OWN assets rather than everything they are
 // permitted to see. The two differ whenever department isolation is off, and the
 // dashboard's possessive widgets want the first (see routes/assets: ?mine=1).
@@ -850,7 +963,8 @@ export async function unlinkAssetImpactTable(assetId, tableId) {
   await client.delete(`/assets/${assetId}/impact-tables/${tableId}`);
 }
 
-// Systems
+// ── Systems ──────────────────────────────────────────────────────────────────
+// `mine` works as for getAssets above.
 export async function getSystems({ mine } = {}) {
   const { data } = await client.get('/systems', { params: mine ? { mine: 1 } : {} });
   return data;
@@ -923,6 +1037,7 @@ export async function getUsers() {
   return data;
 }
 
+// ── A risk's treatment and its security actions ─────────────────────────────
 export async function patchRiskTreatment(riskId, body) {
   const { data } = await client.patch(`/risks/${riskId}/treatment`, body);
   return data;
@@ -1046,7 +1161,7 @@ export async function unlinkActionComponent(riskId, actionId, componentId) {
   await client.delete(`/risks/${riskId}/actions/${actionId}/components/${componentId}`);
 }
 
-// Risk exceptions
+// ── Risk exceptions (accepting a risk until a date) ─────────────────────────
 export async function getRiskExceptions(riskId) {
   const { data } = await client.get(`/risks/${riskId}/exceptions`);
   return data;
@@ -1079,6 +1194,7 @@ export async function getEscalatedExceptions(params = {}) {
   return data;
 }
 
+// ── The organisation ─────────────────────────────────────────────────────────
 // Org setup→operational phase
 export async function getOrgPhase() {
   const { data } = await client.get('/org/phase');
@@ -1100,7 +1216,8 @@ export async function getAdminUsers() {
   const { data } = await client.get('/admin/users');
   return data;
 }
-// Audit-log viewer. params: { entity_type, action, user, q, from, to, limit, offset }
+// Audit-log viewer (AuditLogPage). Blank filters are dropped before sending
+// so the API does not receive `?user=&q=`. params: { entity_type, action, user, q, from, to, limit, offset }
 export async function getAuditLog(params = {}) {
   const clean = Object.fromEntries(
     Object.entries(params).filter(([, v]) => v !== '' && v != null)
@@ -1127,7 +1244,9 @@ export async function getAcceptanceQueue() {
 export async function getActionStats() {
   const { data } = await client.get('/actions/stats');
   return data;
-}export async function getMeetings() {
+}
+// ── SWG meetings (the security working group) ────────────────────────────────
+export async function getMeetings() {
   const { data } = await client.get('/meetings');
   return data;
 }
@@ -1144,24 +1263,12 @@ export async function getPublishedMinutes(id) {
   const { data } = await client.get(`/meetings/${id}/published-minutes`);
   return data;
 }
-// Fetch the .ics through the authenticated client (token is in localStorage, not
-// a cookie, so a plain href download would be unauthenticated). Returns a Blob.
+// Fetch the .ics through the authenticated client (the access token is held in
+// memory and sent as a header, so a plain href download would be
+// unauthenticated). Returns a Blob.
 export async function downloadMeetingIcal(id) {
   const { data } = await client.get(`/meetings/${id}/calendar.ics`, { responseType: 'blob' });
   return data;
-}
-// Admin data export (CSV/TSV/ZIP). Returns { blob, filename } where filename
-// is taken from the server's Content-Disposition header so the ZIP gets its
-// date-stamped name and individual files get the correct extension.
-export async function downloadAdminExport(dataset, format = 'csv') {
-  const { data, headers } = await client.get(`/admin/export/${dataset}`, {
-    params: { format },
-    responseType: 'blob',
-  });
-  const disposition = headers['content-disposition'] || '';
-  const match = disposition.match(/filename="([^"]+)"/);
-  const filename = match ? match[1] : `${dataset}.${format}`;
-  return { blob: data, filename };
 }
 export async function planMeeting(body) {
   const { data } = await client.post('/meetings', body);
@@ -1239,6 +1346,7 @@ export async function getMeetingPack(meetingId) {
   const { data } = await client.get(`/meetings/${meetingId}/pack`);
   return data;
 }
+// Meeting attachments. Downloads come back as a Blob, as for the SoA export.
 export async function listAttachments(meetingId, agendaItemId) {
   const params = agendaItemId ? `?item_id=${agendaItemId}` : '';
   const { data } = await client.get(`/meetings/${meetingId}/attachments${params}`);
@@ -1307,13 +1415,13 @@ export async function getHelpCoverage() {
   return data;
 }
 
-// ── Suppliers (v142): who they are, and what each relationship touches ─────────
+// ── Reports (Insights) and the question pages ───────────────────────────────
 // Reports (v167) — admin, CISO, SIRO
 export async function getBoardSummary() {
   const { data } = await client.get('/reports/board');
   return data;
 }
-// The organisation's risk appetite (v171, risk_appetite.write — SIRO and admin)
+// The organisation's risk appetite (RiskAppetitePage; v171, risk_appetite.write — SIRO and admin)
 export async function getRiskAppetite() {
   const { data } = await client.get('/org/risk-appetite');
   return data;
@@ -1331,6 +1439,8 @@ export async function setTolerance(key, body) {
 export async function clearTolerance(key) {
   await client.delete(`/reports/tolerances/${encodeURIComponent(key)}`);
 }
+// analyst: a user id, or 'team' / empty for the default (the API gives a risk
+// analyst their own report whatever is asked).
 export async function getAnalystReport(analyst) {
   const { data } = await client.get('/reports/analyst', { params: analyst && analyst !== 'team' ? { analyst } : {} });
   return data;
@@ -1434,6 +1544,8 @@ export async function getSiroReport() {
   const { data } = await client.get('/reports/siro');
   return data;
 }
+// ── Suppliers (v142): who they are, and what each relationship touches ─────────
+// Returns the array itself (data.suppliers).
 export async function getSuppliers() {
   const { data } = await client.get('/suppliers');
   return data.suppliers || [];
@@ -1495,6 +1607,9 @@ export async function deleteSupplierEvidence(evidenceId) {
 }
 
 // ── Security solutions (v145 delivery patterns, shared since v147) ───────────
+// "Delivery pattern" is the database's name for a security solution. Most of
+// these return one field of the answer (data.patterns, data.solution, …):
+// the updated list or object, so the page can redraw from it.
 export async function getComponentRecordedOn(componentId) {
   const { data } = await client.get('/controls/solutions/recorded-on', { params: { component_id: componentId } });
   return data.systems;

@@ -14,6 +14,11 @@
 //
 // The same statement serves C, I and A at each level, as in the Misty Isles
 // tables: the level describes the harm, whichever property was lost.
+//
+// Data only. Used by POST /bil/impact-tables/starter (./index.js). Each entry is
+// { name, description, levels: [level 1 ... level 5 wording] }. Changing the
+// wording here affects only tables created after the change; a table is
+// skipped when one with the same name (any case) already exists.
 
 const STARTER_TABLES = [
   {

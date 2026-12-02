@@ -17,14 +17,28 @@ import styles from './RiskGrid.module.css';
 //   onClick                      makes the whole grid one button (a widget link)
 //   label, helpKey, caption      above (with its help dot) and below the grid
 //   size                         'small' | 'normal' | 'large'
+//   ariaLabel                    the accessible name, when label + count will not do
+//   named                        draws the label in its stronger style
+//
+// Note the argument order: countAt takes (impact, likelihood) but onCellClick
+// is called with (likelihood, impact).
+//
+// Used by the risk register (pages/RiskSummaryPage.jsx), the exposure question
+// page, RiskHeatmapWidget, MyRisksWidget, BoardCharts, RiskScoreDiagram,
+// SystemThreatsDiagram, SystemAssetsDiagram and RiskPIG (ProbabilityImpactGrid,
+// on the risk page). No API calls. Band colours come from utils/riskColors.js.
 
 const plural = (n) => `${n} ${n === 1 ? 'risk' : 'risks'}`;
 
+// Draws the 5×5 grid as an accessible table. Keeps no state: everything comes
+// from the props.
 export function RiskGrid({
   countAt, marked, selected, onCellClick, onClick, label, helpKey, caption, size = 'normal', ariaLabel, named = false,
 }) {
   const isMarked = (i, p) => marked && marked.impact === i && marked.likelihood === p;
   const isSelected = (i, p) => selected && selected.impact === i && selected.likelihood === p;
+  // Total risks on a count grid (summing all 25 squares), for the accessible
+  // name; null on a single-risk grid.
   const total = countAt ? [1, 2, 3, 4, 5].reduce((a, i) => a + [1, 2, 3, 4, 5].reduce((b, p) => b + (countAt(i, p) || 0), 0), 0) : null;
 
   const body = (
@@ -37,6 +51,8 @@ export function RiskGrid({
             {[1, 2, 3, 4, 5].map((p) => {
               const n = countAt ? countAt(impact, p) || 0 : 0;
               const here = isMarked(impact, p);
+              // A square is drawn at full colour when it holds a risk; on a
+              // single-risk grid only the marked square is.
               const filled = countAt ? n > 0 : here;
               const score = impact * p;
               const title = countAt
@@ -54,6 +70,7 @@ export function RiskGrid({
             })}
           </div>
         ))}
+        {/* likelihood numbers along the bottom (the first tick is the empty corner) */}
         <div className={styles.row} aria-hidden="true">
           <span className={styles.tick} />
           {[1, 2, 3, 4, 5].map((p) => <span key={p} className={styles.tick}>{p}</span>)}
@@ -69,6 +86,8 @@ export function RiskGrid({
     <span className={styles.caption}>Likelihood →{caption ? ` · ${caption}` : ''}</span>
   </>;
 
+  // With onClick the whole grid is one button (a dashboard widget that opens
+  // the register); otherwise a figure.
   return onClick ? (
     <button type="button" className={`${styles.wrap} ${styles[size]} ${styles.clickable}`} onClick={onClick} aria-label={name}>{content}</button>
   ) : (

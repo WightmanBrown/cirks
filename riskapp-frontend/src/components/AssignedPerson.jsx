@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AssignedPerson.jsx — the Owner / Manager cell on the Systems,
+// Information assets and Business services lists. No API calls; the list
+// endpoints supply the names.
+// Props: name — the stored assignee's name (falsy = nobody assigned);
+// personDepartment — that person's department name; ownerDepartment — the
+// department that owns the row. Both department props are names, compared as
+// text.
 import styles from './AssignedPerson.module.css';
 
 // One table cell naming who is actually assigned.
@@ -26,11 +34,14 @@ import styles from './AssignedPerson.module.css';
 export function AssignedPerson({ name, personDepartment, ownerDepartment }) {
   if (!name) return <span className={styles.unassigned} title="Nobody is assigned">—</span>;
 
+  // Only flag when both departments are known; a missing one is not evidence
+  // of anything.
   const outside = personDepartment && ownerDepartment && personDepartment !== ownerDepartment;
   if (!outside) return <span>{name}</span>;
 
   return (
     <span className={styles.differs} title={`${name} is in ${personDepartment}, not ${ownerDepartment}`}>
+      {/* The dot is for sighted readers; screen readers get the words below instead. */}
       {name}<span className={styles.marker} aria-hidden="true"> ●</span>
       <span className={styles.srOnly}> (in {personDepartment}, not {ownerDepartment})</span>
     </span>

@@ -14,7 +14,8 @@ const get = (path) => request(app).get(`/api/v1${path}`).set({ Authorization: `B
 // files (threatUnlinkWithdrawsItems, controlExclusion) delete them when they
 // finish, so when this file ran after both it found none and failed, depending
 // only on the order the files ran in (2026-11-23). Put back what the seed
-// promises; ON CONFLICT leaves them alone when they are there.
+// promises; ON CONFLICT leaves them alone when they are there. (2026-11-28: those
+// files now leave the seed's links as they found them; this stays as a safety net.)
 beforeAll(async () => {
   await query(`
     INSERT INTO control_threats (control_id, threat_id, created_by) VALUES

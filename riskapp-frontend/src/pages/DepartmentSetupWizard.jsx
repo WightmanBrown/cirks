@@ -1,5 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/DepartmentSetupWizard.jsx — "Set up services": a short walkthrough that
+// gives a department its business services.
+// URL: /departments/:id/services, started from "Set up services" on the
+// department's page (/wizard/department now redirects to /departments).
+// Steps (kept in memory only, so a reload starts again at the first):
+//   1. Service template (optional) — pick one or more ARCHETYPES to see
+//      example services.
+//   2. Services — add examples, adopt services other departments share, add
+//      your own, edit or remove what is there. Every add/edit/remove is saved
+//      at once; there is no final "save".
+//   3. Done — a summary and where to go next.
+// Who: the route is open to any signed-in user (App.jsx); the page shows a
+// CapabilityGate unless the reader has departments.write. The API is the real
+// authority and has its own checks: creating, editing and deleting services
+// need the services capabilities, deleting also needs to be the owning
+// department (or admin), and adopting is limited by role.
+// API: getDepartment (GET /departments/:id, for the name); getBusinessServices
+// and getSharedServices (GET /services and /services/shared, ?for_dept=);
+// createBusinessService (POST /services), updateBusinessService (PUT
+// /services/:id), deleteBusinessService (DELETE /services/:id), adoptService
+// (POST /services/:id/adopt).
+// Built from: Shell, BackButton, CapabilityGate, HelpDot, StepIndicator (below).
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -12,6 +35,9 @@ import styles from './DepartmentSetupWizard.module.css';
 
 // ── Archetype catalogue ──────────────────────────────────────────────────────
 
+// The service templates: each a kind of department with example services
+// (name and description) the user can add with one click. Fixed in the code;
+// nothing here is stored except the services the user actually adds.
 const ARCHETYPES = [
   {
     id: 'it',
@@ -136,12 +162,17 @@ const ARCHETYPES = [
   },
 ];
 
+// Step numbers. They start at 2 because the wizard once had a first step that
+// created the department (now done on the Organisation page); StepIndicator
+// shows them to the user as 1 and 2.
 const STEP_TYPE     = 2;
 const STEP_SERVICES = 3;
 const STEP_DONE     = 4;
 
 // ── Step indicator (wizard steps only: Service Template → Services) ──────────
 
+// The "1 Service Template — 2 Services" progress bar. Prop step: the number
+// shown to the user (1 or 2), not a STEP_ constant. No state.
 function StepIndicator({ step }) {
   const steps = ['Service Template', 'Services'];
   return (
@@ -166,6 +197,13 @@ function StepIndicator({ step }) {
 
 // ── Main wizard ──────────────────────────────────────────────────────────────
 
+// The wizard. No props; the department id comes from the address. State:
+// step (which screen), deptName and loadError (from loading the department),
+// archetypeIds (templates picked), services (this department's services, own
+// and adopted), sharedFromOthers (other departments' shared services not yet
+// adopted), the add-your-own form fields, which item is being added/adopted/
+// edited/deleted (to show "…" on that button), editDraft (the edit form), and
+// error (the last failed save, shown above the list).
 export function DepartmentSetupWizard() {
   const { hasCapability } = useAuth();
   const navigate  = useNavigate();
@@ -194,13 +232,18 @@ export function DepartmentSetupWizard() {
   const [error,           setError]           = useState('');
 
   useEffect(() => {
+    // Load the department's name for the headings. A failure (e.g. an unknown id)
+    // replaces the whole wizard with the error.
     getDepartment(deptId)
-      .then(d => setDeptName(d.name))
+      .then(dept => setDeptName(dept.name))
       .catch(err => setLoadError(err.response?.data?.error || 'Department not found.'));
   }, [deptId]);
 
   // Load existing services + shared services from other depts when entering step 3
   useEffect(() => {
+    // Re-runs each time the user enters the Services step (including after going
+    // Back and Next again), so the list is fresh. A load failure is swallowed: the
+    // list then just looks empty.
     if (step !== STEP_SERVICES || !deptId) return;
     setStep3Loading(true);
     Promise.all([
@@ -215,9 +258,15 @@ export function DepartmentSetupWizard() {
       .finally(() => setStep3Loading(false));
   }, [step, deptId]);
 
+  // The picked templates, in catalogue order, and the names already in the list.
+  // An example (or shared service) counts as added if a service of the SAME NAME
+  // exists, so it cannot be added twice.
   const selectedArchetypes = ARCHETYPES.filter(a => archetypeIds.has(a.id));
   const addedNames         = new Set(services.map(s => s.name));
 
+  // Create one service owned by this department and add it to the list. Returns
+  // true on success so the custom form knows to clear itself; on failure the
+  // API's message is shown.
   async function doAddService({ name, description, is_shared }) {
     setSaving(true);
     setError('');
@@ -235,12 +284,15 @@ export function DepartmentSetupWizard() {
     }
   }
 
+  // Add a template example as-is (not shared).
   async function handleAddExample(example) {
     setAddingName(example.name);
     await doAddService({ name: example.name, description: example.description, is_shared: false });
     setAddingName(null);
   }
 
+  // Adopt another department's shared service: it joins this department's list
+  // (marked adopted) and leaves the "From your organisation" list.
   async function handleAdopt(svc) {
     setAdoptingId(svc.id);
     setError('');
@@ -255,12 +307,14 @@ export function DepartmentSetupWizard() {
     }
   }
 
+  // Open the inline edit form for one of this department's own services.
   function startEdit(svc) {
     setEditingId(svc.id);
     setEditDraft({ name: svc.name, description: svc.description || '', is_shared: svc.is_shared || false });
     setError('');
   }
 
+  // Save the edit and merge the API's updated row into the list.
   async function handleSaveEdit(id) {
     if (!editDraft.name?.trim()) return;
     setSaving(true);
@@ -280,6 +334,9 @@ export function DepartmentSetupWizard() {
     }
   }
 
+  // Remove a service from the list. This deletes the service itself (DELETE
+  // /services/:id), with no confirmation; for an ADOPTED service that is the
+  // other department's service, not just the adoption.
   async function handleDelete(id) {
     setDeletingId(id);
     setError('');
@@ -294,6 +351,7 @@ export function DepartmentSetupWizard() {
     }
   }
 
+  // The "Add your own service" form: create, then clear and close the form.
   async function handleAddCustom(e) {
     e.preventDefault();
     if (!newName.trim()) return;
@@ -361,6 +419,8 @@ export function DepartmentSetupWizard() {
               <button
                 className={styles.btnPrimary}
                 onClick={() => {
+                  // Remembers the picked templates per department in this browser. Nothing
+                  // reads this key back at present.
                   localStorage.setItem(`dept_archetypes_${deptId}`, JSON.stringify([...archetypeIds]));
                   setStep(STEP_SERVICES);
                 }}

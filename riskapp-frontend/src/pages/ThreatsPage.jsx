@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/ThreatsPage.jsx
+ *
+ * The threat catalogue: every threat CIRKS knows about (e.g. "ransomware",
+ * "fire"), with its category, source, reference code, likelihood hint and how
+ * many active risks use it. Clicking a row unfolds a summary card under it
+ * (ThreatSummaryCard) with an "Open" link to the threat's own page
+ * (ThreatDetailPage, /threats/:id). "+ New Threat" opens a create form.
+ *
+ * URL: /threats. Address parameters:
+ *   ?selected=<threat id>  the row that is unfolded (so a dashboard link or
+ *                          Back can reopen it)
+ *   ?sort=…                the column sort (useUrlSortState)
+ *
+ * Who: any signed-in user reaches the route (App.jsx); the API answers the
+ * list for threats.read (every role except meeting secretary). Creating and
+ * editing need threats.write on the server (admin, ciso, risk_analyst,
+ * security_consultant). The page decides whether to show the write buttons from
+ * the ROLE (CAN_WRITE below), not the capability — see the note there.
+ *
+ * API: getThreats (GET /threats), getThreat (GET /threats/:id),
+ *      createThreat (POST /threats), updateThreat (PUT /threats/:id),
+ *      archiveThreat (DELETE /threats/:id — a soft archive).
+ *
+ * Built from: Shell, BackButton, HelpDot, SortableTh, RatingChip,
+ * ThreatSummaryCard; hooks useViewMode (business/expert view),
+ * useScrollRestore, useTableSort + useUrlSortState.
+ */
 import { useState, useEffect, useMemo, useCallback, Fragment, useRef } from 'react';
 import { useAuth }                        from '../context/AuthContext';
 import { useSearchParams }                from 'react-router-dom';
@@ -16,20 +44,26 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
 import { useUrlSortState } from '../hooks/useUrlState';
 
+// Roles shown the New / Save / Archive buttons. This mirrors which roles hold
+// threats.write by default; it is a hard-coded copy, so if an admin changes the
+// grants on /admin/rbac the buttons will not follow (the API still decides).
 const CAN_WRITE = new Set(['ciso', 'risk_analyst', 'security_consultant', 'admin']);
 
+// The threat_category values the API accepts, with the words shown for them.
 const CATEGORIES = [
   { value: 'accidental',    label: 'Accidental' },
   { value: 'deliberate',    label: 'Deliberate' },
   { value: 'environmental', label: 'Environmental' },
 ];
 
+// Where a threat comes from (the API's `source` field).
 const SOURCES = [
   { value: 'internal', label: 'Internal' },
   { value: 'external', label: 'External' },
   { value: 'natural',  label: 'Natural' },
 ];
 
+// category value → display word, for the table and for sorting by category.
 const CATEGORY_LABEL = Object.fromEntries(CATEGORIES.map(c => [c.value, c.label]));
 
 // Column key → value, for sorting the catalogue by a header (useTableSort). The
@@ -43,6 +77,8 @@ export const THREAT_ACCESSORS = {
   risks:    (t) => t.usage_count,
 };
 
+// The blank create form. Likelihood hints start at 3 (the middle of 1–5);
+// default_baseline_probability is '' in the form and sent as null when empty.
 function emptyForm() {
   return {
     name: '',
@@ -60,6 +96,8 @@ function emptyForm() {
 
 // ── Threat form modal (used for both create and edit) ───────────────────────
 
+// The small "1d / 3d" switch on the likelihood hint. 1d = one slider that sets
+// C, I and A together; 3d = a slider for each. Props: mode ('1d'|'3d'), onChange.
 function ProbModeToggle({ mode, onChange }) {
   return (
     <span className={styles.probModeToggle}>
@@ -73,15 +111,31 @@ function ProbModeToggle({ mode, onChange }) {
   );
 }
 
+// The create/edit dialog. Props:
+//   initial   — starting form values (emptyForm() when creating)
+//   threatId  — set when editing; the dialog then fetches the full threat and
+//               replaces `initial` with it
+//   canWrite  — false shows every field disabled with no Save button
+//   onClose   — close without saving
+//   onSaved   — called after a successful create, save or archive (the page
+//               closes the dialog and reloads the list)
+// State: form (the field values), saving / archiving (a request in flight,
+// which disables the buttons), error (shown above the buttons), detail (the
+// full read in edit mode: usage count and who last set the likelihoods),
+// probMode (1d/3d slider view, display only).
+// Note: the page only ever opens this for creating (no threatId); editing is
+// done on the threat's own page. The edit branch is kept for that use.
 function ThreatFormModal({ initial, onClose, onSaved, canWrite, threatId }) {
   const isEdit = !!threatId;
   const [form, setForm]       = useState(initial);
   const [saving, setSaving]   = useState(false);
-  const [archiving, setArch]  = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [error, setError]     = useState('');
   const [detail, setDetail]   = useState(null);  // full read for edit mode
   const [probMode, setProbMode] = useState('1d');
 
+  // Edit mode: load the threat once (and again if a different id is passed).
+  // A failed load shows the API's message in the dialog.
   useEffect(() => {
     if (!isEdit) return;
     getThreat(threatId).then(d => {
@@ -101,8 +155,11 @@ function ThreatFormModal({ initial, onClose, onSaved, canWrite, threatId }) {
     }).catch(err => setError(err.response?.data?.error || 'Could not load threat.'));
   }, [isEdit, threatId]);
 
+  // Change one form field.
   function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
 
+  // Save: the name is the only field checked here; everything else is checked
+  // by the API, whose error text is shown if it refuses.
   async function handleSubmit(e) {
     e.preventDefault();
     if (!form.name.trim()) { setError('Name is required.'); return; }
@@ -126,18 +183,21 @@ function ThreatFormModal({ initial, onClose, onSaved, canWrite, threatId }) {
     }
   }
 
+  // Archive (the API's DELETE is a soft archive). The button is disabled while
+  // any active risk uses the threat; the API refuses it too.
   async function handleArchive() {
     if (!window.confirm(`Archive "${form.name}"? It will no longer appear in the catalogue.`)) return;
-    setArch(true); setError('');
+    setArchiving(true); setError('');
     try {
       await archiveThreat(threatId);
       onSaved();
     } catch (err) {
       setError(err.response?.data?.error || 'Archive failed.');
-      setArch(false);
+      setArchiving(false);
     }
   }
 
+  // Active risks using this threat (only known in edit mode).
   const usage = detail?.usage_count ?? 0;
   const disabled = saving || archiving || !canWrite;
 
@@ -322,6 +382,11 @@ function ThreatFormModal({ initial, onClose, onSaved, canWrite, threatId }) {
 
 // ── Page ────────────────────────────────────────────────────────────────────
 
+// The page. State: threats (the whole catalogue, from the API), loading,
+// error, search (free text), categoryFilter ('' = all), creating (the New
+// Threat dialog is open), selectedDetail (the full read of the unfolded row,
+// which carries more than the list row). The unfolded row itself lives in the
+// address (?selected=) rather than in state.
 export function ThreatsPage() {
   const { user } = useAuth();
   const canWrite = CAN_WRITE.has(user?.role);
@@ -342,6 +407,9 @@ export function ThreatsPage() {
   const [creating,       setCreating]      = useState(false);
   const [selectedDetail, setSelectedDetail] = useState(null);
 
+  // Click a row: unfold it, or fold it if it is already open. Writes
+  // ?selected= with replace, so unfolding rows does not fill the Back history.
+  // Note it edits the searchParams object in place before passing it back.
   function toggleSelect(id) {
     if (selectedId === id) {
       setSelectedDetail(null);
@@ -354,6 +422,10 @@ export function ThreatsPage() {
     }
   }
 
+  // When a row is unfolded (by click or by arriving with ?selected=), once the
+  // list has drawn: scroll the summary into view and fetch the full threat for
+  // the card. Until it arrives the card shows the list row. A failed fetch is
+  // ignored: the card keeps the list row's data.
   useEffect(() => {
     if (!selectedId || loading) return;
     if (summaryRowRef.current) {
@@ -362,6 +434,7 @@ export function ThreatsPage() {
     getThreat(selectedId).then(setSelectedDetail).catch(() => {});
   }, [selectedId, loading]);
 
+  // Fetch the catalogue. Also called after the create dialog saves.
   const load = useCallback(() => {
     setLoading(true); setError('');
     getThreats()
@@ -372,6 +445,8 @@ export function ThreatsPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  // The rows after the category chip and the search box (name, description,
+  // reference code; case-insensitive).
   const filtered = useMemo(() => {
     let list = threats;
     if (categoryFilter) list = list.filter(t => t.threat_category === categoryFilter);
@@ -456,6 +531,7 @@ export function ThreatsPage() {
                   <tbody>
                     {sorted.map(t => {
                       const isSelected = selectedId === t.id;
+                      // Business view shows one likelihood: the highest of C, I and A.
                       const prob1d = Math.max(t.probability_c, t.probability_i, t.probability_a);
                       return (
                         <Fragment key={t.id}>

@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SecuritySolutionsPage.jsx
+//
+// The security solutions library, at /security-solutions (see the comment
+// below for what a security solution is). Search, filter by how complete
+// each is against its pattern, narrow to one pattern; rows unfold to a
+// summary card linking to /security-solutions/:id.
+// Access: any signed-in user reaches the route; the API needs controls.read
+//   to list. "+ New security solution" (to /security-solutions/new) shows
+//   only with controls.write, which the API needs to create one.
+// API: GET /controls/solutions (listSecuritySolutions), and
+//   GET /controls/solution-patterns (getSolutionPatterns) for the group
+//   headings; if the patterns fail to load, every solution falls into "No
+//   pattern stated".
+// Address (query string) keys: ?selected= (the unfolded row), ?pattern=
+//   (show one pattern only; SecuritySolutionPatternsPage links here with it),
+//   ?fit= (the completeness filter), and the sort. The search box is not kept
+//   in the address.
+// Built from: Shell, BackButton, SecuritySolutionSummaryCard, PatternChip,
+//   PatternFitChips, SortableTh, HelpDot. Table styles shared with ThreatsPage.
+
 import { useState, useEffect, useMemo, useRef, Fragment } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { listSecuritySolutions, getSolutionPatterns } from '../api';
@@ -23,6 +43,8 @@ import { useUrlSortState } from '../hooks/useUrlState';
 // An objective's page lists the solutions that can deliver it; this page lists
 // each solution once with every objective it delivers. Rows unfold to the
 // summary card (?selected=), which links to the solution's own page.
+// The completeness filter buttons; `key` is the ?fit= value and matches
+// pattern_fit.state from the API ('' = all).
 const FILTERS = [
   { key: '', label: 'All' },
   { key: 'incomplete', label: 'Missing a required part' },
@@ -32,6 +54,7 @@ const FILTERS = [
 // How far a solution falls short of its pattern: each required part missing or not
 // in place counts 1, a degraded part a half, so complete sorts first and degraded
 // sits between. No pattern, or checked per supplier: null (sorts last).
+// Exported, though only used in this file.
 export function patternShortfall(fit) {
   if (!fit || fit.state === 'no_pattern' || fit.state === 'per_supplier') return null;
   return (fit.slots || []).reduce((n, sl) =>
@@ -39,7 +62,7 @@ export function patternShortfall(fit) {
 }
 
 // Column key → value, for sorting by a header (useTableSort). One sort applies
-// within every pattern group.
+// within every pattern group. Exported for SecuritySolutionsPage.sort.test.jsx.
 export const SOLUTION_ACCESSORS = {
   name:     (s) => s.name,
   delivers: (s) => s.objectives.length,
@@ -47,6 +70,9 @@ export const SOLUTION_ACCESSORS = {
   in_place: (s) => s.systems_in_place,
 };
 
+// The page. State: `solutions` (null until loaded), `patterns` (for the
+// group headings), `error`, `search` (the search box). The unfolded row and
+// the filters are read from the address, not kept in state.
 export function SecuritySolutionsPage() {
   const { hasCapability } = useAuth();
   const canEdit = hasCapability('controls.write');
@@ -62,15 +88,20 @@ export function SecuritySolutionsPage() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
 
+  // Load both lists once. Only a failure of the solutions list is shown.
   useEffect(() => {
     listSecuritySolutions().then(setSolutions).catch(() => setError('Could not load the security solutions.'));
     getSolutionPatterns().then(setPatterns).catch(() => setPatterns([]));
   }, []);
 
+  // When a row is unfolded (or the page opens with ?selected=), bring its
+  // summary card into view once the list is there.
   useEffect(() => {
     if (selectedId && solutions) summaryRowRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [selectedId, solutions]);
 
+  // Set or clear one address key, leaving the others. `replace` keeps these
+  // clicks out of the browser history, so Back leaves the page.
   const setParam = (key, value) => setSearchParams((prev) => {
     const p = new URLSearchParams(prev);
     if (value) p.set(key, value); else p.delete(key);
@@ -78,6 +109,9 @@ export function SecuritySolutionsPage() {
   }, { replace: true });
   const toggle = (id) => setParam('selected', selectedId === id ? '' : id);
 
+  // The solutions after the pattern filter, the completeness filter and the
+  // search (which matches the name, any objective's reference or title, or
+  // any part's component name), in name order.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...(solutions || [])].sort((a, b) => a.name.localeCompare(b.name))
@@ -102,6 +136,7 @@ export function SecuritySolutionsPage() {
     return out.filter(g => g.rows.length);
   }, [patterns, sorted]);
 
+  // The numbers on the filter buttons, over every solution (not the filtered).
   const counts = useMemo(() => ({
     incomplete: (solutions || []).filter(s => s.pattern_fit?.state === 'incomplete').length,
     complete: (solutions || []).filter(s => s.pattern_fit?.state === 'complete').length,
@@ -225,6 +260,7 @@ export function SecuritySolutionsPage() {
 }
 
 // The required slot most often missing in a group, when any is.
+// Returns { label, n } or null. Exported, though only used in this file.
 export function commonestGap(rows) {
   const n = {};
   for (const s of rows) for (const slot of s.pattern_fit?.slots || []) if (slot.state === 'missing') n[slot.label] = (n[slot.label] || 0) + 1;

@@ -10,6 +10,13 @@
 // picker that meets one must still be able to name it rather than printing the
 // raw enum. soc_integration is a MACHINE identity — only an API key ever holds
 // it (v111), and it answers enrichment questions and nothing else.
+//
+// Not quite the only source: utils/actionNarrative.js keeps its own, longer
+// role names ("Information Asset Owner" rather than "IAO") for the action's
+// audit narrative.
+//
+// The keys are the stored role values. Used by the person pickers and every
+// page that names an owner or attendee.
 
 export const ROLE_LABELS = {
   admin:                     'Admin',

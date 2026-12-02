@@ -20,15 +20,32 @@
 //        that answer risks in more than one.
 //
 // Derived on read; nothing stored.
+//
+// Exports:
+//   computeCiso()     the whole report, for GET /reports/ciso
+//   agreementState()  the "has the business agreed?" rule, shared with
+//                     decisions.js and riskAnswer.js so a risk reads the same
+//   costFor()         cost of a solution on n systems, shared with systems.js
+//   FIX_ROWS_SQL, MINUTED_SQL, OWNER_ACTS_SQL, IN_HAND_SQL   SQL reused by
+//                     decisions.js, riskAnswer.js, systems.js and analyst.js
+// Reads risks, systems, controls, control_threats, system_controls,
+// risk_control_probability, meetings and agenda items, exceptions, security
+// actions, delivery patterns (security solutions), business services, and the
+// views v_department_risk_owner, v_control_reference, v_system_solutions_in_use.
+// Writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
 
-const TOP_FIXES = 25;
-const TOP_SHARED = 15;
+const TOP_FIXES = 25;   // at most this many ranked fixes are returned
+const TOP_SHARED = 15;  // and this many shared systems / threats / joint fixes
 
 // When the business recorded its view of a risk: a decision minuted against the
 // risk itself, or against a security action raised for it. Newest first.
+// No parameters. One row per risk (DISTINCT ON keeps the newest meeting).
+// x is every (risk, thing a decision could be minuted against): the risk
+// itself, plus each security action linked to it. department_present: an
+// IAO or IAM of the risk's department attended that meeting.
 const MINUTED_SQL = `
   SELECT DISTINCT ON (x.risk_id)
          x.risk_id, m.id AS meeting_id, m.meeting_date, m.minutes_issued_at,
@@ -49,6 +66,9 @@ const MINUTED_SQL = `
 
 // The risk owner's own act: an acceptance in force, or an accepted action, by
 // one of the people v_department_risk_owner names for the risk's department.
+// No parameters. acceptance / accepted_action are JSON objects or NULL.
+// The accepted action is not filtered by status, so an action the owner
+// accepted and that was later cancelled or rejected still counts as their act.
 const OWNER_ACTS_SQL = `
   SELECT r.id AS risk_id,
          (SELECT json_build_object('kind', 'acceptance', 'at', e.accepted_at, 'by', u.full_name)
@@ -66,6 +86,7 @@ const OWNER_ACTS_SQL = `
    WHERE r.is_active`;
 
 // What is in hand for a risk: an accepted open action, or an acceptance in force.
+// No parameters; one row per active risk, `action` and `acceptance` JSON or NULL.
 const IN_HAND_SQL = `
   SELECT r.id AS risk_id,
          (SELECT json_build_object('action_id', a.id, 'title', a.title, 'accepted_at', a.accepted_at, 'by', u.full_name)
@@ -85,6 +106,9 @@ const IN_HAND_SQL = `
 // judged residual, never above today's probability), NULL where nobody has
 // judged it. Gains are per objective and do not add across objectives: the
 // register takes the lowest probability over deployed controls.
+// $1 = minimum risk score (the action threshold here; 0 or 1 when reused for
+// one risk or one system). Only objectives that have a system_controls row on
+// the system are considered: one never recorded there is not a fix here.
 const FIX_ROWS_SQL = `
   SELECT c.id AS control_id, c.title, vr.framework_ref, c.delivery,
          r.id AS risk_id, r.risk_score AS score, r.system_id, s.department_id,
@@ -114,6 +138,7 @@ const SOLUTIONS_SQL = `
 const IN_USE_SQL = `SELECT system_id, control_id, pattern_id FROM v_system_solutions_in_use`;
 
 // Systems used by business services of more than one department.
+// departments: JSON array of { id, name }.
 const SHARED_SYSTEMS_SQL = `
   SELECT s.id AS system_id, s.name AS system_name, s.department_id AS owning_department_id,
          json_agg(DISTINCT jsonb_build_object('id', d.id, 'name', d.name)) AS departments,
@@ -126,6 +151,11 @@ const SHARED_SYSTEMS_SQL = `
   HAVING count(DISTINCT b.department_id) > 1`;
 
 // The cost of putting a solution in place on n systems — null when not known.
+//   solution  a delivery_patterns row with cost_one_off, cost_annual, cost_basis
+//   systems   how many systems need it
+// Returns { one_off, annual, basis } (either cost may be null) or null when the
+// solution has no cost basis. 'per_system' multiplies by `systems`;
+// 'organisation' is paid once.
 function costFor(solution, systems) {
   if (!solution || !solution.cost_basis) return null;
   const times = solution.cost_basis === 'per_system' ? systems : 1;
@@ -139,11 +169,21 @@ function costFor(solution, systems) {
 // agreed → decided, not agreed → not decided. Agreement without a decision
 // still reads as agreed: the business has spoken, the register lags. Shared with
 // the risk answer (riskAnswer.js), so a risk reads the same in both.
+//   validated           the CISO has validated the risk
+//   treatment_decision  the risk's treatment (null when none)
+//   minuted             the MINUTED_SQL row for the risk, or undefined
+//   ownerAct            the owner's acceptance or accepted action, or null
+// Returns 'agreed' | 'decided_not_agreed' | 'not_decided'.
 function agreementState({ validated, treatment_decision, minuted, ownerAct }) {
   if (minuted || ownerAct) return 'agreed';
   return validated && treatment_decision ? 'decided_not_agreed' : 'not_decided';
 }
 
+// Builds the CISO report. No inputs. Returns { generated_at, thresholds,
+// headline, agreement (C2), investment (C1), shared (C5) }. Throws on a
+// database error, or a TypeError when org_config has no row.
+// Runs three rounds of queries: config and risks first (the threshold is
+// needed by FIX_ROWS_SQL), then the rest in parallel, then validation state.
 async function computeCiso() {
   const [{ rows: [cfg] }, { rows: risks }] = await Promise.all([
     query('SELECT mandatory_action_score FROM org_config LIMIT 1'),
@@ -158,12 +198,16 @@ async function computeCiso() {
   const { rows: validation } = await query(
     `SELECT id, validation_status, validated_at FROM risks WHERE is_active`);
 
+  // Index a result set by its risk id (column risk_id, or id for the plain
+  // risks query).
   const byId = (rows) => new Map(rows.map((r) => [r.risk_id ?? r.id, r]));
   const minutedBy = byId(minuted), ownerBy = byId(ownerActs), handBy = byId(inHand), validBy = byId(validation);
   const high = risks.filter((r) => r.score >= action);
   const riskById = new Map(risks.map((r) => [r.id, r]));
 
   // ── C2: what the business has agreed ─────────────────────────────────────
+  // v = validation state, m = latest minuted decision, o = owner's acts,
+  // h = what is in hand; each may be undefined.
   const agreement = high.map((r) => {
     const v = validBy.get(r.id);
     const m = minutedBy.get(r.id);
@@ -189,14 +233,19 @@ async function computeCiso() {
   const agreedIds = new Set(agreement.filter((a) => a.state === 'agreed').map((a) => a.risk_id));
 
   // ── C1: where the money goes furthest ────────────────────────────────────
+  // control_id -> every library solution that delivers it.
   const libraryFor = new Map();
   for (const s of solutions) {
     if (!libraryFor.has(s.control_id)) libraryFor.set(s.control_id, []);
     libraryFor.get(s.control_id).push(s);
   }
   const solutionById = new Map(solutions.map((s) => [s.id, s]));
+  // "system|control" -> the solution in use for that objective on that system.
   const inUseAt = new Map(inUse.map((u) => [`${u.system_id}|${u.control_id}`, u.pattern_id]));
 
+  // One entry per objective: the risks it would lower, the systems and
+  // departments involved, the candidate solutions, and how many systems have
+  // no solution that could deliver it (unsolved).
   const fixes = new Map();
   for (const row of fixRows) {
     if (!fixes.has(row.control_id)) {
@@ -248,6 +297,7 @@ async function computeCiso() {
         : f.unsolved ? 'no security solution delivers it on every system'
         : sols.length > 1 ? 'no cost is estimated for any of the solutions that could deliver it'
         : 'no cost is estimated for its solution',
+      // Risk points removed per 1,000 of one-off cost (a zero cost gives null).
       points_per_thousand: cost && cost.one_off ? Math.round((points / (cost.one_off / 1000)) * 100) / 100 : null,
     };
   }).sort((a, b) => b.points_removed - a.points_removed || b.risks - a.risks || a.title.localeCompare(b.title));
@@ -306,6 +356,8 @@ async function computeCiso() {
       costed: investment.filter((f) => f.cost).length,
       // Ranked: the fixes with a judged gain. Those whose effect nobody has
       // judged are counted, not ranked — a zero there means "not known".
+      // Note: `unjudged` also counts fixes that WERE judged and remove nothing
+      // (residual equal to today), since both read points_removed === 0.
       fixes: investment.filter((f) => f.points_removed > 0).slice(0, TOP_FIXES),
       unjudged: investment.filter((f) => f.points_removed === 0).length,
     },

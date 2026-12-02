@@ -14,12 +14,24 @@ import styles from './DateField.module.css';
 // { target: { value } } with the date as YYYY-MM-DD (or '' when empty), so every
 // caller's handler is unchanged. While the text cannot be read the field reports
 // '' to the caller and marks itself invalid, so a form cannot submit it.
+//
+// Used by most forms with a date: ComponentModal, DocumentLifecycle,
+// ExceptionFormModal, FindingAcceptForm, RiskCreateModal, the supplier forms,
+// and the plan-meeting, API keys, audit log and risk pages. No API calls; the
+// parsing rules are in utils/dateInput.js.
+//
+// State: `text` is what the person typed (kept separately from `value` so a
+// half-typed date is not thrown away); `touched` turns on the error message
+// once they have left the field or used the calendar.
 export function DateField({ value = '', onChange, min, max, required, disabled, className, id, placeholder = 'DD/MM/YYYY', ...rest }) {
   const [text, setText] = useState(() => formatForTyping(value));
   const [touched, setTouched] = useState(false);
   const inputRef = useRef(null);
   const pickerRef = useRef(null);
 
+  // The typed text read as YYYY-MM-DD (null when unreadable), and the problem
+  // with it, if any. ISO dates compare correctly as strings, so min/max
+  // checks are plain comparisons.
   const iso = parseDateInput(text);
   const problem = !text.trim() ? (required ? 'Enter a date.' : null)
     : !iso ? 'Not a date CIRKS can read. Type it as day/month/year, e.g. 31/03/2027.'
@@ -39,14 +51,18 @@ export function DateField({ value = '', onChange, min, max, required, disabled, 
     inputRef.current?.setCustomValidity(problem && (text.trim() || touched) ? problem : '');
   }, [problem, text, touched]);
 
+  // Report a value to the caller in the shape an <input>'s onChange gives.
   const emit = (v) => onChange?.({ target: { value: v } });
 
+  // Typing: keep the text as typed, and pass on the date it reads as ('' while
+  // it does not read as one).
   function type(e) {
     const t = e.target.value;
     setText(t);
     emit(parseDateInput(t) || '');
   }
 
+  // A date chosen in the calendar: rewrite the text in the typing format.
   function pick(e) {
     const v = e.target.value;
     setText(formatForTyping(v));
@@ -54,6 +70,8 @@ export function DateField({ value = '', onChange, min, max, required, disabled, 
     emit(v);
   }
 
+  // Open the hidden native date input's calendar. showPicker() is missing or
+  // refused in some browsers; focusing and clicking it is the fallback.
   function openPicker() {
     const p = pickerRef.current;
     if (!p) return;
@@ -81,9 +99,11 @@ export function DateField({ value = '', onChange, min, max, required, disabled, 
         />
         <button type="button" className={styles.calendar} onClick={openPicker} disabled={disabled}
                 aria-label="Choose from a calendar" title="Choose from a calendar">📅</button>
+        {/* the real date input, hidden: it only supplies the calendar */}
         <input ref={pickerRef} type="date" className={styles.hiddenPicker} tabIndex={-1} aria-hidden="true"
                value={iso || ''} min={min} max={max} onChange={pick} disabled={disabled} />
       </span>
+      {/* below the field: the problem once touched, else how the date was read */}
       {touched && problem ? <span className={styles.problem} role="alert">{problem}</span>
         : iso ? <span className={styles.read}>{describeDate(iso)}</span> : null}
     </span>

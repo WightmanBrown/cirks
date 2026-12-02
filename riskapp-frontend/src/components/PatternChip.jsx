@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/PatternChip.jsx — the small chip naming what kind of pattern
+// something is. Used widely: the menu (Shell), findings (FindingReason),
+// security solution and standard build pages, the system page and wizards.
+// Props: kind ('template' | 'solution' | 'pattern'; anything else draws
+// nothing) and iconOnly (the icon alone, still named for screen readers).
+// 'template' was the system profile, retired in v178; the menu now uses it
+// for the System patterns entries, so its words still say "System profile".
 import styles from './PatternChip.module.css';
 
 // One chip wherever a pattern appears, so the three kinds are recognised at a
@@ -8,6 +16,8 @@ import styles from './PatternChip.module.css';
 //   template — a hub with empty slots to fill          (blue)
 //   solution — three parts, each connected to the rest (green)
 //   pattern  — one build fanning out to its components (violet)
+// label: the chip's words; full: its tooltip and accessible name;
+// glyph: the 16 x 16 SVG drawing (CSS classes colour nodes and empty slots).
 const KINDS = {
   template: {
     label: 'Profile', full: 'System profile',

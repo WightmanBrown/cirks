@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ServiceRisksDiagram.jsx — the picture on a business service's
+// Risks tab (pages/BusinessServiceDetailPage.jsx). serviceSystemsOf is also
+// used by that page's list and by ServiceSystemsDiagram, so the systems are in
+// the same order everywhere. No API calls. CLAUDE.md: RelationDiagram is THE
+// box-and-stick diagram; this only supplies its boxes and lines.
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { bandStripe } from './SystemRisksDiagram';
@@ -23,18 +29,23 @@ import { departmentColour } from '../utils/departmentColour';
 //            effective_c/i/a, linked_systems, linked_information_assets,
 //            risk_paths: one row per risk × asset the service holds in its system)
 
-const MAX_RISKS = 8;
-const MAX_ASSETS = 6;
+const MAX_RISKS = 8;    // risks drawn for the chosen system before "N more"
+const MAX_ASSETS = 6;   // assets drawn before "N more"
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// An asset's highest rating; unrated dimensions count as 0.
 const top = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
 
 // The service's systems, worst risk first, each with its risks and the
 // service's assets in it.
+// Returns each linked system with `risks` (one per risk, worst first),
+// `assets` (the service's assets in that system, highest rated first) and
+// `worst` (its worst risk score, or null). Systems with no risk sort last.
 export function serviceSystemsOf(service) {
   const paths = service.risk_paths || [];
   const assets = new Map((service.linked_information_assets || []).map((a) => [a.id, a]));
   return (service.linked_systems || []).map((s) => {
     const mine = paths.filter((p) => p.system_id === s.id);
+    // risk_paths has a row per risk × asset; keep one row per risk.
     const risks = [...new Map(mine.map((p) => [p.risk_id, p])).values()]
       .sort((x, y) => (y.risk_score ?? 0) - (x.risk_score ?? 0) || x.threat_name.localeCompare(y.threat_name));
     const held = [...new Set(mine.map((p) => p.asset_id).filter(Boolean))].map((id) => assets.get(id)).filter(Boolean)
@@ -43,8 +54,16 @@ export function serviceSystemsOf(service) {
   }).sort((x, y) => (y.worst ?? -1) - (x.worst ?? -1) || x.name.localeCompare(y.name));
 }
 
+// The boxes and lines, in four columns: the service (0), its systems (1), the
+// chosen system's risks (2) and the service's assets in that system (3).
+//   selectedId     — the chosen system; an id not in the list falls back to the first
+//   onSelect(systemId, listAll?) — a system box, or "N more" risks (listAll true)
+//   onService()    — the service box; onRisk(riskId); onAsset(assetId)
+// Returns { nodes, links, label, systems, chosen }.
 export function serviceRisksNodes(service, selectedId, { onSelect = () => {}, onService = () => {}, onRisk = () => {}, onAsset = () => {} } = {}) {
   const systems = serviceSystemsOf(service);
+  // The owning department, which the service's colour and the "another
+  // department's system" note compare against.
   const owner = service.owner_department_id || service.department_id;
   const ownerName = service.owner_department_name || service.department_name;
   // Numbers in the boxes, whatever the view: a band word does not leave the
@@ -60,14 +79,15 @@ export function serviceRisksNodes(service, selectedId, { onSelect = () => {}, on
   const moreRisks = chosen ? chosen.risks.length - risks.length : 0;
   const assets = chosen ? chosen.assets.slice(0, MAX_ASSETS) : [];
   const moreAssets = chosen ? chosen.assets.length - assets.length : 0;
+  // Boxes in the risk and asset columns (counting a "more" or "none" box).
   const rCount = Math.max(risks.length + (moreRisks ? 1 : 0), 1);
   const aCount = Math.max(assets.length + (moreAssets ? 1 : 0), 1);
   // The chosen system's layer, lined up with it where it can be.
   const stack = Math.max(rCount, aCount);
-  const base = Math.max(0, sel - (stack - 1) / 2);
+  const base = Math.max(0, sel - (stack - 1) / 2);   // the layer's top row, never above row 0
   const mid = base + (stack - 1) / 2;
-  const rBase = mid - (rCount - 1) / 2;
-  const aBase = mid - (aCount - 1) / 2;
+  const rBase = mid - (rCount - 1) / 2;   // first risk row, centred on the layer
+  const aBase = mid - (aCount - 1) / 2;   // first asset row, likewise
 
   nodes.push({ id: 'service', col: 0, row: Math.max(0, (systems.length - 1) / 2), stripe: departmentColour(owner),
     tag: 'Service', title: service.name, detail: service.name.length <= 24 ? ownerName : null,
@@ -101,6 +121,7 @@ export function serviceRisksNodes(service, selectedId, { onSelect = () => {}, on
       ariaLabel: `${r.threat_name} on ${chosen.name}: risk ${r.risk_score}. Open it.`,
       onClick: () => onRisk(r.risk_id) });
     links.push({ from: `s-${chosen.id}`, to: `r-${r.risk_id}` });
+    // Every risk on the system threatens every asset the service holds there.
     for (const a of assets) links.push({ from: `r-${r.risk_id}`, to: `a-${a.id}` });
     if (!assets.length) links.push({ from: `r-${r.risk_id}`, to: 'a-none', dashed: true });
   });
@@ -115,6 +136,7 @@ export function serviceRisksNodes(service, selectedId, { onSelect = () => {}, on
     links.push({ from: `s-${chosen.id}`, to: 'r-none', dashed: true });
   }
 
+  // Assets are drawn only when there is a risk to harm them.
   if (chosen.risks.length) {
     assets.forEach((a, k) => {
       nodes.push({ id: `a-${a.id}`, col: 3, row: aBase + k, kind: 'asset', stripe: departmentColour(a.department_id),
@@ -141,6 +163,8 @@ export function serviceRisksNodes(service, selectedId, { onSelect = () => {}, on
   return { nodes, links, label, systems, chosen };
 }
 
+// The picture itself; props as for serviceRisksNodes (`selected` is the
+// chosen system's id, held by the page).
 export function ServiceRisksDiagram({ service, selected, onSelect, onService, onRisk, onAsset }) {
   const { nodes, links, label } = serviceRisksNodes(service, selected, { onSelect, onService, onRisk, onAsset });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

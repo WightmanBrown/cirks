@@ -5,11 +5,28 @@
 const { query } = require('../../db/pool');
 const { normaliseReference, referenceConflict } = require('./referenceCode');
 
+// The values of the control_type enum in the database.
 const VALID_TYPES = new Set(['preventive', 'detective', 'corrective', 'deterrent']);
 
+// POST /controls — create a control objective.
+//
 // Creates a CIRKS-native control. Standard mappings (ISO/CIS/NIST references) are
 // attached separately via control_mappings — a native control belongs to no single
 // framework.
+//
+// Guard: controls.write (default roles: admin, ciso, risk_analyst), in index.js.
+// Writes one controls row. No audit_log row is written, and the insert is not
+// under withActor.
+//
+// Body: { title (required), control_type (required, one of VALID_TYPES),
+//         description?, reference_code? }
+// Responses:
+//   201 { control: { id, title, control_type, status, applicability, applies_in,
+//                    reference_code, created_at } } — a new objective has no SoA
+//       entry, so status and applicability are always 'not_decided'
+//   400 no title, bad control_type, or a reference_code that is not text or too long
+//   409 reference_code already used by another objective
+// Unlike PATCH /controls/:id, the title is NOT checked for uniqueness here.
 async function createControl(req, res, next) {
   const {
     title,

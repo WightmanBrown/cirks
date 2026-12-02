@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ArchitecturePages.jsx — two pages of the security architecture:
+//   SecurityPatternTriggersPage (/security-pattern-triggers) — the rules
+//     "a system with any of these components, or following this system
+//     pattern, must have this security solution";
+//   ArchitecturePatternsPage (/architecture-patterns) — "Standard builds",
+//     named sets of components copied onto a system in one step.
+// Also exports ComponentPicker and ComponentChips, which SystemPatternsPage uses.
+//
+// Access: App.jsx lets in any signed-in user (the menu entry is shown only
+// with controls.read). Editing is decided in-page by useArchitecture(cap):
+// controls.write for the triggers, architecture.write for the builds; without
+// it the page is read-only with a ReadOnlyBadge. The API checks the same
+// capabilities and is the real authority.
+//
+// API: getArchitecture (GET /architecture → { rules, builds, documents, … }),
+// createArchitectureItem / updateArchitectureItem / deleteArchitectureItem
+// (POST/PATCH/DELETE /architecture/{rules|builds}[/:id]),
+// addArchitectureComponent / removeArchitectureComponent
+// (…/:id/{triggers|components}[/:componentId]), addRulePatternTrigger /
+// removeRulePatternTrigger (/architecture/rules/:id/patterns[/:code]); and,
+// for editors only, listSecuritySolutions (GET /controls/solutions) and
+// listComponents (GET /components) to fill the pickers.
+//
+// Built from Shell, BackButton, ReadOnlyBadge, PatternChip, TypeBadge and
+// HelpDot, plus the local Frame, DocumentSelect and BuildPattern.
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -31,21 +57,27 @@ import { HelpDot } from '../components/HelpDot';
 // trigger implies a solution, and an implied objective's status follows its
 // solution (v152), so triggers and applied patterns can change risk scores.
 
+// plural(2, 'system') → '2 systems'.
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // A component picker grouped by type, leaving out the ones already chosen.
+// Props: components (the library), exclude (a Set of ids already chosen),
+// label (accessible name), placeholder (the empty option), onPick(id) — may be
+// async; the choice is cleared once it settles, whether or not it succeeded.
+// State: value — the component chosen but not yet added.
+// Exported: used by SystemPatternsPage too.
 export function ComponentPicker({ components, exclude, label, placeholder, onPick }) {
   const [value, setValue] = useState('');
-  const groups = useMemo(() => COMPONENT_TYPES.map(t => ({
-    type: t, items: components.filter(c => c.component_type === t && !exclude.has(c.id)),
-  })).filter(g => g.items.length), [components, exclude]);
+  const groups = useMemo(() => COMPONENT_TYPES.map(type => ({
+    type, items: components.filter(comp => comp.component_type === type && !exclude.has(comp.id)),
+  })).filter(group => group.items.length), [components, exclude]);
   return (
     <span className={shared.create}>
       <select className={shared.input} value={value} aria-label={label} onChange={e => setValue(e.target.value)}>
         <option value="">{placeholder}</option>
-        {groups.map(g => (
-          <optgroup key={g.type} label={componentTypeLabel(g.type)}>
-            {g.items.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {groups.map(group => (
+          <optgroup key={group.type} label={componentTypeLabel(group.type)}>
+            {group.items.map(comp => <option key={comp.id} value={comp.id}>{comp.name}</option>)}
           </optgroup>
         ))}
       </select>
@@ -56,18 +88,22 @@ export function ComponentPicker({ components, exclude, label, placeholder, onPic
 }
 
 // Components as removable chips, each linking to its page.
+// Props: items (components; a `systems` count is shown when present),
+// canEdit (shows the × buttons), onRemove(id), empty (text when there are
+// none), removeLabel (the × button's accessible name, e.g. "Remove trigger").
+// Exported: used by SystemPatternsPage too.
 export function ComponentChips({ items, canEdit, onRemove, empty, removeLabel }) {
   if (!items.length) return <span className={shared.muted}>{empty}</span>;
   return (
     <ul className={styles.chips}>
-      {items.map(c => (
-        <li key={c.id} className={styles.chip}>
-          <Link to={`/components/${c.id}`}>{c.name}</Link>
-          <TypeBadge type={c.component_type} variant="text" />
-          {c.systems != null && <span className={styles.kind} title="Active systems recording it">· {plural(c.systems, 'system')}</span>}
+      {items.map(comp => (
+        <li key={comp.id} className={styles.chip}>
+          <Link to={`/components/${comp.id}`}>{comp.name}</Link>
+          <TypeBadge type={comp.component_type} variant="text" />
+          {comp.systems != null && <span className={styles.kind} title="Active systems recording it">· {plural(comp.systems, 'system')}</span>}
           {canEdit && (
-            <button className={styles.x} aria-label={`${removeLabel} ${c.name}`} title={`${removeLabel} ${c.name}`}
-              onClick={() => onRemove(c.id)}>×</button>
+            <button className={styles.x} aria-label={`${removeLabel} ${comp.name}`} title={`${removeLabel} ${comp.name}`}
+              onClick={() => onRemove(comp.id)}>×</button>
           )}
         </li>
       ))}
@@ -75,12 +111,14 @@ export function ComponentChips({ items, canEdit, onRemove, empty, removeLabel })
   );
 }
 
+// The policy, standard or procedure a new rule cites. onChange receives the
+// document id (not the event). Unpublished documents are offered but marked.
 function DocumentSelect({ documents, value, onChange, label }) {
   return (
     <select className={shared.input} value={value} aria-label={label} onChange={e => onChange(e.target.value)}>
       <option value="">From which document?</option>
-      {documents.map(d => (
-        <option key={d.id} value={d.id}>{d.name} ({d.document_kind}{d.status !== 'operational' ? ', not published' : ''})</option>
+      {documents.map(doc => (
+        <option key={doc.id} value={doc.id}>{doc.name} ({doc.document_kind}{doc.status !== 'operational' ? ', not published' : ''})</option>
       ))}
     </select>
   );
@@ -97,6 +135,13 @@ const PAGES = [
 ];
 
 // What each page loads, and the shared refresh-after-change.
+// Returns { canEdit, cap, lib, solutions, components, error, run, docs,
+// noDocs, confirmRemove }. lib is the GET /architecture response (null until
+// loaded). solutions (only those built from parts) and components feed the
+// pickers and are fetched only for someone who can edit; a failure there
+// leaves the picker empty with no message.
+// run(fn): perform one change, then reload lib; returns true on success, or
+// false after putting the API's message in `error` (shown by Frame).
 // `cap`: the template and the patterns are an architect's work (architecture.write,
 // v155); the rules that require a security solution stay with controls.write.
 function useArchitecture(cap = 'controls.write') {
@@ -111,10 +156,11 @@ function useArchitecture(cap = 'controls.write') {
     try { setLib(await getArchitecture()); setError(''); }
     catch { setError('Could not load the security architecture.'); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load]); // load never changes, so this runs once
+  // Re-runs if the user gains or loses the edit capability (e.g. a role switch).
   useEffect(() => {
     if (!canEdit) return;
-    listSecuritySolutions().then(s => setSolutions(s.filter(x => x.kind === 'parts'))).catch(() => setSolutions([]));
+    listSecuritySolutions().then(list => setSolutions(list.filter(sol => sol.kind === 'parts'))).catch(() => setSolutions([]));
     listComponents().then(setComponents).catch(() => setComponents([]));
   }, [canEdit]);
 
@@ -128,8 +174,14 @@ function useArchitecture(cap = 'controls.write') {
            confirmRemove: (what, effect) => window.confirm(`Remove ${what}? ${effect}`) };
 }
 
-function Frame({ title, comment, children, a, needsDocs, helpKey, helpPlacement = 'bottom' }) {
-  const here = PAGES.find(p => p.label === title);
+// The page frame both pages share: title, the "part of the security
+// architecture" links to the sibling pages, the read-only badge, the error
+// banner, and — for pages that cite documents (needsDocs) — a warning when no
+// document exists to cite. Children render only once the library has loaded.
+// Props: title (also used to find this page in PAGES), comment, arch (the
+// useArchitecture result), needsDocs, helpKey, helpPlacement.
+function Frame({ title, comment, children, arch, needsDocs, helpKey, helpPlacement = 'bottom' }) {
+  const here = PAGES.find(page => page.label === title);
   return (
     <Shell>
       <div className={shared.page}>
@@ -141,8 +193,8 @@ function Frame({ title, comment, children, a, needsDocs, helpKey, helpPlacement 
             <details className={styles.more}>
               <summary>
                 Part of the security architecture, with{' '}
-                {PAGES.filter(p => p !== here).map((p, i) => (
-                  <span key={p.path}>{i > 0 && ' and '}<Link to={p.path}>{p.label}</Link></span>
+                {PAGES.filter(page => page !== here).map((page, i) => (
+                  <span key={page.path}>{i > 0 && ' and '}<Link to={page.path}>{page.label}</Link></span>
                 ))}
               </summary>
               <p className={shared.note}>
@@ -152,34 +204,46 @@ function Frame({ title, comment, children, a, needsDocs, helpKey, helpPlacement 
               </p>
             </details>
           </div>
-          {!a.canEdit && <ReadOnlyBadge reason={`Editing this needs the ${a.cap} capability (CISO, risk analyst, admin).`} />}
+          {/* The roles named are those holding controls.write; architecture.write
+              is also held by the Security Architect role. */}
+          {!arch.canEdit && <ReadOnlyBadge reason={`Editing this needs the ${arch.cap} capability (CISO, risk analyst, admin).`} />}
         </div>
-        {a.error && <div className={shared.error} role="alert">{a.error}</div>}
-        {needsDocs && a.canEdit && a.noDocs && (
+        {arch.error && <div className={shared.error} role="alert">{arch.error}</div>}
+        {needsDocs && arch.canEdit && arch.noDocs && (
           <div className={shared.error} role="status">
             These must cite a policy, standard or procedure. There are none yet —
             add one in <Link to="/policies-documents">Policies &amp; documents</Link> first.
           </div>
         )}
-        {a.lib && children}
+        {arch.lib && children}
       </div>
     </Shell>
   );
 }
 
 // The system patterns (src/lib/systemPatterns.js), by code, for the trigger chips.
+// A copy of the API's names: a pattern added there must be added here too.
 const SYSTEM_PATTERN_NAMES = {
   S1: 'Application on premises', S2: 'Software as a service (SaaS)', S3: 'Dedicated equipment and operational technology',
   S4: 'End-user device', S5: 'Network infrastructure', S6: 'Document record',
   S7: 'Application on cloud infrastructure (IaaS)', S8: 'Application on a cloud platform (PaaS)',
 };
 
+/**
+ * Security pattern triggers page. No props. Each rule card shows the solution
+ * it requires, the document that requires it, the components and the system
+ * patterns that trigger it, and (for an editor) pickers to add more. A new
+ * rule needs a solution and a document; the form is hidden while no
+ * document exists.
+ * State: draftRule — the new-rule form { pattern_id (the solution), standard_id
+ * (the document) }.
+ */
 export function SecurityPatternTriggersPage() {
-  const a = useArchitecture();
-  const { canEdit, lib, solutions, components, run, docs, noDocs, confirmRemove } = a;
+  const arch = useArchitecture();
+  const { canEdit, lib, solutions, components, run, docs, noDocs, confirmRemove } = arch;
   const [draftRule, setDraftRule]   = useState({ pattern_id: '', standard_id: '' });
   return (
-    <Frame title="Security pattern triggers" a={a} needsDocs helpKey="security_architecture.triggers">
+    <Frame title="Security pattern triggers" arch={arch} needsDocs helpKey="security_architecture.triggers">
       {lib && (<>
           <section className={shared.section}>
             <h2 className={shared.sectionTitle}>Triggers <span className={shared.count}>{lib.rules.length}</span> <HelpDot k="security_architecture.rules" placement="bottom" /></h2>
@@ -190,52 +254,53 @@ export function SecurityPatternTriggersPage() {
               control objective on a system, the system shows a conflict and someone chooses.
             </p>
             {lib.rules.length === 0 && <p className={shared.muted}>No rules yet.</p>}
-            {lib.rules.map(r => {
-              const triggerIds = new Set(r.triggers.map(t => t.id));
+            {lib.rules.map(rule => {
+              const triggerIds = new Set(rule.triggers.map(trig => trig.id));
               return (
-                <article key={r.id} className={styles.card}>
+                <article key={rule.id} className={styles.card}>
                   <header className={styles.cardHead}>
                     <div>
-                      <div className={styles.titleRow}><h3 className={styles.cardTitle}><Link to={`/security-solutions/${r.pattern_id}`}>{r.pattern_name}</Link> <HelpDot k="security_architecture.rule_card" placement="bottom" /></h3><PatternChip kind="solution" /></div>
+                      <div className={styles.titleRow}><h3 className={styles.cardTitle}><Link to={`/security-solutions/${rule.pattern_id}`}>{rule.pattern_name}</Link> <HelpDot k="security_architecture.rule_card" placement="bottom" /></h3><PatternChip kind="solution" /></div>
                       <span className={shared.note}>
-                        Required by {r.standard_name} · applies to {plural(r.systems, 'system')} today
-                        {r.notes && <> · {r.notes}</>}
+                        Required by {rule.standard_name} · applies to {plural(rule.systems, 'system')} today
+                        {rule.notes && <> · {rule.notes}</>}
                       </span>
                     </div>
                     {canEdit && (
-                      <button className={shared.linkBtn} onClick={() => confirmRemove(`the rule requiring "${r.pattern_name}"`, `This solution will no longer be implied on the ${plural(r.systems, 'system')} the rule applies to.`)
-                        && run(() => deleteArchitectureItem('rules', r.id))}>Remove rule</button>
+                      <button className={shared.linkBtn} onClick={() => confirmRemove(`the rule requiring "${rule.pattern_name}"`, `This solution will no longer be implied on the ${plural(rule.systems, 'system')} the rule applies to.`)
+                        && run(() => deleteArchitectureItem('rules', rule.id))}>Remove rule</button>
                     )}
                   </header>
                   <div className={styles.row}>
                     <span className={styles.label}>Triggered by any of</span>
-                    <ComponentChips items={r.triggers} canEdit={canEdit} empty="No triggers — this rule applies to no system yet."
-                      removeLabel="Remove trigger" onRemove={(cid) => run(() => removeArchitectureComponent('rules', r.id, 'triggers', cid))} />
+                    <ComponentChips items={rule.triggers} canEdit={canEdit} empty="No triggers — this rule applies to no system yet."
+                      removeLabel="Remove trigger" onRemove={(cid) => run(() => removeArchitectureComponent('rules', rule.id, 'triggers', cid))} />
                   </div>
                   {canEdit && (
-                    <ComponentPicker components={components} exclude={triggerIds} label={`Trigger to add to the ${r.pattern_name} rule`}
-                      placeholder="Add a trigger…" onPick={(cid) => run(() => addArchitectureComponent('rules', r.id, 'triggers', cid))} />
+                    <ComponentPicker components={components} exclude={triggerIds} label={`Trigger to add to the ${rule.pattern_name} rule`}
+                      placeholder="Add a trigger…" onPick={(cid) => run(() => addArchitectureComponent('rules', rule.id, 'triggers', cid))} />
                   )}
                   <div className={styles.row}>
                     <span className={styles.label}>Or every system following <HelpDot k="security_architecture.pattern_triggers" /></span>
-                    {(r.pattern_triggers || []).length === 0 && !canEdit && <span className={shared.muted}>no system pattern</span>}
+                    {(rule.pattern_triggers || []).length === 0 && !canEdit && <span className={shared.muted}>no system pattern</span>}
                     <ul className={styles.chips}>
-                      {(r.pattern_triggers || []).map(code => (
+                      {(rule.pattern_triggers || []).map(code => (
                         <li key={code} className={styles.chip}>
                           <Link to={`/system-patterns#${code}`}>{code} · {SYSTEM_PATTERN_NAMES[code]}</Link>
                           {canEdit && (
                             <button className={styles.x} aria-label={`Remove trigger ${code}`} title={`Remove trigger ${code}`}
-                              onClick={() => run(() => removeRulePatternTrigger(r.id, code))}>×</button>
+                              onClick={() => run(() => removeRulePatternTrigger(rule.id, code))}>×</button>
                           )}
                         </li>
                       ))}
                     </ul>
                     {canEdit && (
-                      <select className={shared.input} value="" aria-label={`System pattern to add as a trigger of the ${r.pattern_name} rule`}
-                        onChange={e => e.target.value && run(() => addRulePatternTrigger(r.id, e.target.value))}>
+                      // Always shows the placeholder: choosing a pattern adds it at once.
+                      <select className={shared.input} value="" aria-label={`System pattern to add as a trigger of the ${rule.pattern_name} rule`}
+                        onChange={e => e.target.value && run(() => addRulePatternTrigger(rule.id, e.target.value))}>
                         <option value="">Add a system pattern…</option>
-                        {Object.entries(SYSTEM_PATTERN_NAMES).filter(([c]) => !(r.pattern_triggers || []).includes(c))
-                          .map(([c, n]) => <option key={c} value={c}>{c} · {n}</option>)}
+                        {Object.entries(SYSTEM_PATTERN_NAMES).filter(([code]) => !(rule.pattern_triggers || []).includes(code))
+                          .map(([code, name]) => <option key={code} value={code}>{code} · {name}</option>)}
                       </select>
                     )}
                   </div>
@@ -245,12 +310,12 @@ export function SecurityPatternTriggersPage() {
             {canEdit && !noDocs && (
               <div className={shared.create}>
                 <select className={shared.input} value={draftRule.pattern_id} aria-label="Security solution the new rule requires"
-                  onChange={e => setDraftRule(d => ({ ...d, pattern_id: e.target.value }))}>
+                  onChange={e => setDraftRule(draft => ({ ...draft, pattern_id: e.target.value }))}>
                   <option value="">Which security solution?</option>
-                  {solutions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  {solutions.map(sol => <option key={sol.id} value={sol.id}>{sol.name}</option>)}
                 </select>
                 <DocumentSelect documents={docs} value={draftRule.standard_id} label="Document the new rule comes from"
-                  onChange={v => setDraftRule(d => ({ ...d, standard_id: v }))} />
+                  onChange={docId => setDraftRule(draft => ({ ...draft, standard_id: docId }))} />
                 <button className={shared.primary} disabled={!draftRule.pattern_id || !draftRule.standard_id}
                   onClick={async () => { if (await run(() => createArchitectureItem('rules', draftRule))) setDraftRule({ pattern_id: '', standard_id: '' }); }}>
                   Create rule
@@ -270,6 +335,9 @@ const PATTERN_ORDER = ['S1', 'S7', 'S8', 'S2', 'S3', 'S4', 'S5', 'S6'];
 // "… follows S1 · Application on premises" on a standard build's header line
 // (v182). No pattern is allowed, with a warning; an architect chooses or changes
 // it in place.
+// Props: build, canEdit, onChange(code or '') — saves the choice ('' clears it).
+// State: editing — the select is open after "change". An editor sees the
+// select straight away while the build has no pattern.
 function BuildPattern({ build, canEdit, onChange }) {
   const [editing, setEditing] = useState(false);
   const code = build.system_pattern;
@@ -282,7 +350,7 @@ function BuildPattern({ build, canEdit, onChange }) {
           onChange={async (e) => { await onChange(e.target.value); setEditing(false); }}
           onBlur={() => setEditing(false)}>
           <option value="">no pattern yet: choose one</option>
-          {PATTERN_ORDER.map(c => <option key={c} value={c}>{c} · {SYSTEM_PATTERN_NAMES[c]}</option>)}
+          {PATTERN_ORDER.map(patternCode => <option key={patternCode} value={patternCode}>{patternCode} · {SYSTEM_PATTERN_NAMES[patternCode]}</option>)}
         </select>
       </span>
     );
@@ -298,14 +366,22 @@ function BuildPattern({ build, canEdit, onChange }) {
   );
 }
 
+/**
+ * Standard builds page. No props. (The function name is older than the page's
+ * title; App.jsx imports it by this name.) Each build card shows its name, the
+ * system pattern it follows, and its components; an editor can rename it,
+ * change its pattern, add or remove components, remove it, or create one.
+ * State: draftBuild / draftPattern — the new-build form; renaming — { id, name }
+ * while one build's name is being edited (one at a time).
+ */
 export function ArchitecturePatternsPage() {
-  const a = useArchitecture('architecture.write');
-  const { canEdit, lib, components, run } = a;
+  const arch = useArchitecture('architecture.write');
+  const { canEdit, lib, components, run } = arch;
   const [draftBuild, setDraftBuild] = useState('');
   const [draftPattern, setDraftPattern] = useState('');
   const [renaming, setRenaming] = useState(null);   // { id, name } while a pattern's name is being edited
   return (
-    <Frame title="Standard builds" a={a} helpKey="security_architecture.patterns">
+    <Frame title="Standard builds" arch={arch} helpKey="security_architecture.patterns">
       {lib && (<>
           <section className={shared.section}>
             <p className={styles.keyMessage}>
@@ -332,50 +408,50 @@ export function ArchitecturePatternsPage() {
               </p>
             </details>
             {lib.builds.length === 0 && <p className={shared.muted}>No standard builds yet.</p>}
-            {lib.builds.map(b => {
-              const ids = new Set(b.components.map(c => c.id));
+            {lib.builds.map(build => {
+              const ids = new Set(build.components.map(comp => comp.id));
               return (
-                <article key={b.id} className={styles.card}>
+                <article key={build.id} className={styles.card}>
                   <header className={styles.cardHead}>
-                    {renaming?.id === b.id ? (
+                    {renaming?.id === build.id ? (
                       <form className={styles.row}
                         onSubmit={async (e) => {
                           e.preventDefault();
-                          if (await run(() => updateArchitectureItem('builds', b.id, { name: renaming.name }))) setRenaming(null);
+                          if (await run(() => updateArchitectureItem('builds', build.id, { name: renaming.name }))) setRenaming(null);
                         }}>
-                        <input className={shared.input} value={renaming.name} autoFocus aria-label={`New name for ${b.name}`}
-                          onChange={e => setRenaming(r => ({ ...r, name: e.target.value }))}
+                        <input className={shared.input} value={renaming.name} autoFocus aria-label={`New name for ${build.name}`}
+                          onChange={e => setRenaming(prev => ({ ...prev, name: e.target.value }))}
                           onKeyDown={e => e.key === 'Escape' && setRenaming(null)} />
                         <button className={shared.primary} type="submit"
-                          disabled={!renaming.name.trim() || renaming.name.trim() === b.name}>Save name</button>
+                          disabled={!renaming.name.trim() || renaming.name.trim() === build.name}>Save name</button>
                         <button className={shared.linkBtn} type="button" onClick={() => setRenaming(null)}>Cancel</button>
                       </form>
                     ) : (
                       <div>
                         <div className={styles.titleRow}>
-                          <h3 className={styles.cardTitle}>{b.name} <HelpDot k="security_architecture.build_card" placement="bottom" /></h3>
+                          <h3 className={styles.cardTitle}>{build.name} <HelpDot k="security_architecture.build_card" placement="bottom" /></h3>
                           <PatternChip kind="pattern" />
-                          <BuildPattern build={b} canEdit={canEdit}
-                            onChange={(code) => run(() => updateArchitectureItem('builds', b.id, { system_pattern: code || null }))} />
+                          <BuildPattern build={build} canEdit={canEdit}
+                            onChange={(code) => run(() => updateArchitectureItem('builds', build.id, { system_pattern: code || null }))} />
                         </div>
-                        {b.notes && <span className={shared.note}>{b.notes}</span>}
+                        {build.notes && <span className={shared.note}>{build.notes}</span>}
                       </div>
                     )}
-                    {canEdit && renaming?.id !== b.id && (
+                    {canEdit && renaming?.id !== build.id && (
                       <div className={styles.row}>
-                        <button className={shared.linkBtn} aria-label={`Rename ${b.name}`}
-                          onClick={() => setRenaming({ id: b.id, name: b.name })}>Rename standard build</button>
+                        <button className={shared.linkBtn} aria-label={`Rename ${build.name}`}
+                          onClick={() => setRenaming({ id: build.id, name: build.name })}>Rename standard build</button>
                         <button className={shared.linkBtn}
-                          onClick={() => window.confirm(`Remove the standard build "${b.name}"? Systems it was applied to keep their components.`)
-                            && run(() => deleteArchitectureItem('builds', b.id))}>Remove standard build</button>
+                          onClick={() => window.confirm(`Remove the standard build "${build.name}"? Systems it was applied to keep their components.`)
+                            && run(() => deleteArchitectureItem('builds', build.id))}>Remove standard build</button>
                       </div>
                     )}
                   </header>
-                  <ComponentChips items={b.components} canEdit={canEdit} empty="No components yet."
-                    removeLabel="Remove component" onRemove={(cid) => run(() => removeArchitectureComponent('builds', b.id, 'components', cid))} />
+                  <ComponentChips items={build.components} canEdit={canEdit} empty="No components yet."
+                    removeLabel="Remove component" onRemove={(cid) => run(() => removeArchitectureComponent('builds', build.id, 'components', cid))} />
                   {canEdit && (
-                    <ComponentPicker components={components} exclude={ids} label={`Component to add to ${b.name}`}
-                      placeholder="Add a component…" onPick={(cid) => run(() => addArchitectureComponent('builds', b.id, 'components', cid))} />
+                    <ComponentPicker components={components} exclude={ids} label={`Component to add to ${build.name}`}
+                      placeholder="Add a component…" onPick={(cid) => run(() => addArchitectureComponent('builds', build.id, 'components', cid))} />
                   )}
                 </article>
               );

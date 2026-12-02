@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The sentences explaining an objective's implementation status.
+// Run this file alone: npx vitest run src/utils/implementationStatus.test.js
 import { explainImplementation, partialQualifier } from './implementationStatus';
 
 const derived = (o) => ({ implementation_source: 'derived', threat_systems: 9, threat_systems_present: 7,

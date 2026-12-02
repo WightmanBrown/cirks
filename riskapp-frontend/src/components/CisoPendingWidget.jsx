@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/CisoPendingWidget.jsx — a "Pending Validations" dashboard tile:
+// how many risks wait for the CISO to validate, the whole tile a link to
+// /risks/pending. NOTHING imports it at present: it is not in ROLE_WIDGETS in
+// pages/DashboardPage.jsx. Its stylesheet is still used by CisoCiaWidget, so
+// keep CisoPendingWidget.module.css if this file is ever removed.
+// Props: none. API calls: getPendingRisks() (GET /governance/risks/pending,
+// CISO only); only its `count` is read.
 import { useEffect, useState } from 'react';
 import { useNavigate }         from 'react-router-dom';
 import { getPendingRisks }     from '../api';
 import styles                  from './CisoPendingWidget.module.css';
 import { HelpDot }              from './HelpDot';
 
+// State: the count, loading, and an error message that includes the HTTP
+// status when there is one (a 403 for anyone but the CISO).
 export function CisoPendingWidget() {
   const [count,   setCount]   = useState(null);
   const [loading, setLoading] = useState(true);

@@ -4,7 +4,11 @@
 
 /**
  * Maps a role string to the default landing route for that role.
- * Used by App.jsx (root redirect) and ProtectedRoute.jsx (mismatch redirect).
+ * Used by RoleHomeRedirect (the bare address /), ProtectedRoute (where a
+ * refused page sends people), SelectRolePage (after choosing a role) and Shell.
+ *
+ * Every role currently lands on /dashboard, which shows that role's widgets;
+ * the switch is kept so one role can be given a different home later.
  *
  * Add new roles here as slices are built — do not duplicate this logic elsewhere.
  */

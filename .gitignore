@@ -4,11 +4,10 @@ __pycache__/
 *.pyc
 # Every .env variant at any depth, including hand-made backups
 # (.env.bak-<timestamp>) — which is exactly what a careful person creates
-# before editing a deployment's config. The narrow `.env` rule missed them, and
-# two sat untracked in the CIRKS-test repo root holding real JWT secrets and the
-# database password. Slash-less patterns match at every level, so this one rule
-# also covers riskapp-frontend/ and filesnode/, neither of which has a
-# .gitignore of its own.
+# before editing a deployment's config, and which holds the same secrets as the
+# file it copies. A narrow `.env` rule misses them. Slash-less patterns match at
+# every level, so this one rule also covers riskapp-frontend/ and filesnode/,
+# neither of which has a .gitignore of its own.
 .env*
 !.env*.example
 
@@ -41,3 +40,6 @@ project_stanley.tgz
 # TLS certs/keys provided by the operator (bring-your-own-cert mode)
 deploy/certs/*
 !deploy/certs/.gitkeep
+# The log shipper's CA and client certificate (H-21)
+deploy/log-certs/*
+!deploy/log-certs/README.md

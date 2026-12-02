@@ -5,7 +5,9 @@
 // Phase 6: separation-of-duties triggers (v65). Each rule has an org-wide toggle
 // in sod_rules (default off). These tests run each enforcement transactionally —
 // enable the rule, attempt a violating + a non-violating operation, then ROLLBACK
-// so nothing (including the toggle) leaks to other suites. Default-off behaviour is
+// so nothing (including the toggle) leaks to other suites. Since v186 every rule
+// ships ON (and the fixture seeds them on), so the other suites run under them;
+// the earlier note follows for history: Default-off behaviour is
 // covered by every other suite staying green.
 
 const { pool } = require('./helpers');
@@ -69,9 +71,9 @@ describe('SoD rule: exception.accept (acceptor ≠ risk owner)', () => {
       await expect(insertException(c, CISO)).resolves.toBeDefined();
     });
   });
-  test('allows the owner when the rule is disabled (default)', async () => {
+  test('allows the owner when an admin has switched the rule off', async () => {
     await inTxn(async (c) => {
-      // rule left at its seeded default (false)
+      await c.query("UPDATE sod_rules SET enabled = FALSE WHERE key = 'exception.accept'");
       await expect(insertException(c, OWNER)).resolves.toBeDefined();
     });
   });

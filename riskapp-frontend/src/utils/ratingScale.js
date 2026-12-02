@@ -9,6 +9,9 @@
 // Words are deliberately distinct between scales: impact uses severity words,
 // probability uses expected frequency, and no impact/probability word reuses a
 // risk-band word (so "Critical" never means two things at once).
+//
+// Used by the rating and maturity chips, the risk answer and the relation
+// diagrams, and by supplierCriticality.js. No API calls.
 
 // Impact severity, value 1–5 (index 0 → value 1).
 export const IMPACT_WORDS = ['Minimal', 'Minor', 'Moderate', 'Major', 'Severe'];
@@ -48,6 +51,8 @@ export const RISK_BANDS = [
   { level: 'catastrophic', label: 'Catastrophic', min: 25 },
 ];
 
+// The word for a 1–5 value (rounded), or null when the value is missing or
+// outside the scale.
 function word1to5(words, v) {
   if (v == null || Number.isNaN(v)) return null;
   const i = Math.round(v);
@@ -126,6 +131,7 @@ export function bandRange(level) {
 }
 
 // Word for a 1–25 risk score (highest band whose `min` the score reaches).
+// A score below 1 (0, or a negative) gets null, as for a missing one.
 export function riskWord(score) {
   if (score == null || Number.isNaN(score)) return null;
   let label = null;

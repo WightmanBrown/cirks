@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierCriticality.jsx — the "Criticality" box at the top of a
+// supplier's page: the supplier's criticality as a rating chip and, in words,
+// the reasons (which system sets it, how the supplier reaches it, on which
+// dimension). Criticality is derived on the server from the systems each live
+// relationship touches (v142); utils/supplierCriticality.js turns the
+// relationships into the level and sentences.
+// Used by: pages/SupplierDetailPage.jsx. No API calls.
+// Props:
+//   supplierName  — used in the sentences.
+//   relationships — the supplier's relationships from GET /suppliers/:id; each
+//                   needs status and max_impact.
+//   isExpert      — expert view shows the number, business view the word.
 import { HelpDot } from './HelpDot';
 import { RatingChip } from './RatingChip';
 import { criticalityNarrative } from '../utils/supplierCriticality';
@@ -21,6 +34,7 @@ export function SupplierCriticality({ supplierName, relationships, isExpert }) {
           None yet: no live relationship with this supplier touches a system that holds rated information.
         </p>
       ) : (
+        // One sentence per relationship that reaches the top level.
         reasons.map(r => <p key={r.relationship.id} className={styles.summary}>{r.text}</p>)
       )}
       <p className={styles.explain}>

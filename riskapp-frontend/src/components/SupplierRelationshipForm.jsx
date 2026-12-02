@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierRelationshipForm.jsx — the form for recording or editing
+// one relationship with a supplier, on pages/SupplierDetailPage.jsx.
+//
+// Props: initial — the relationship being edited, or null for a new one;
+// onSubmit(body) — saves it (the page calls the API; a thrown error's message
+// is shown here); onCancel — optional Cancel button; submitLabel.
+// API calls (for the pickers only): getSystems (GET /systems), getDepartments
+// (GET /departments), listComponents (GET /components).
+// The body's field names are the API's (POST /suppliers/:id/relationships,
+// PATCH /suppliers/relationships/:rid).
 import { useEffect, useMemo, useState } from 'react';
 import { getSystems, getDepartments, listComponents } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -8,7 +19,10 @@ import { COMPONENT_TYPE_LABEL } from '../utils/componentTypes';
 import styles from './SupplierRelationshipForm.module.css';
 import { DateField } from './DateField';
 
+// Roles that record relationships only for their own department when
+// department isolation is on (CLAUDE.md "DEPT_SCOPED pattern").
 const DEPT_SCOPED = new Set(['information_asset_owner', 'information_asset_manager']);
+// Every field the form sends, blank. Also the list of keys put in the body.
 const EMPTY = {
   relationship_type: '', department_id: '', system_id: '', component_id: '', status: '',
   description: '', contract_ref: '', contract_url: '', contract_start: '', contract_end: '',
@@ -18,6 +32,9 @@ const EMPTY = {
 // recorded against — a system, a component of a given component type, or both — so the
 // form offers only the pickers that type takes, and the database refuses the
 // rest. Status has no default: whether it is live is a fact to state.
+// State: the form's values, the three picker lists, the error and busy flags.
+// seatBound: the person can only record for their own department, so the
+// department is preset, locked, and left for the server to fill in.
 export function SupplierRelationshipForm({ initial = null, onSubmit, onCancel, submitLabel = 'Save' }) {
   const { user, departmentIsolation } = useAuth();
   const seatBound = departmentIsolation && DEPT_SCOPED.has(user?.role);
@@ -29,6 +46,8 @@ export function SupplierRelationshipForm({ initial = null, onSubmit, onCancel, s
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Load the picker lists once. Each copes with either a bare array or one
+  // wrapped in an object; a failed load leaves that picker empty.
   useEffect(() => {
     getSystems().then(d => setSystems((Array.isArray(d) ? d : d?.systems || []).filter(s => s.is_active !== false)))
       .catch(() => setSystems([]));
@@ -36,7 +55,10 @@ export function SupplierRelationshipForm({ initial = null, onSubmit, onCancel, s
     listComponents().then(setComponents).catch(() => setComponents([]));
   }, []);
 
+  // The chosen type's rules (utils/supplierTypes.js): whether it needs a
+  // system, which component types it takes and whether one is required.
   const type = supplierType(form.relationship_type);
+  // Only components of a type this supplier type takes, by name.
   const componentChoices = useMemo(() => {
     if (!type || !type.componentTypes.length) return [];
     return components.filter(c => type.componentTypes.includes(c.component_type))
@@ -44,6 +66,7 @@ export function SupplierRelationshipForm({ initial = null, onSubmit, onCancel, s
   }, [components, type]);
   const sortedSystems = useMemo(() => [...systems].sort((a, b) => a.name.localeCompare(b.name)), [systems]);
 
+  // set('field') returns an onChange handler for that field.
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
   function changeType(e) {
     const next = supplierType(e.target.value);
@@ -53,6 +76,8 @@ export function SupplierRelationshipForm({ initial = null, onSubmit, onCancel, s
       component_id: next && !next.componentTypes.length ? '' : f.component_id }));
   }
 
+  // Check the required choices here so the person gets a plain message, then
+  // send every field, blank ones as null.
   async function submit(e) {
     e.preventDefault();
     if (!form.relationship_type) return setError('Choose the supplier type.');

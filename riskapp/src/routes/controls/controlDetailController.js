@@ -6,7 +6,27 @@ const { query } = require('../../db/pool');
 const { APPLICABILITY_COLUMNS } = require('./applicability');
 const { CIRKS_NAME, cirksReasonFor } = require('../../lib/cirksDelivers');
 
+// GET /controls/:id — everything the control objective page shows, in one
+// response: the objective, its threats, its SoA decision, a "how well is it met"
+// read-out, where it is deployed and why, its security solutions, and whether
+// CIRKS itself could deliver it.
+//
+// Guard: controls.read (default roles: admin, ciso, risk_analyst,
+// security_consultant, IAM, IAO, soc_analyst, security_architect). Not
+// department-scoped: every role that can open it sees every system. Read-only.
+//
+// Responses: 200 { control, threats, soa, readout, deployments,
+// delivery_patterns, delivery_by_system, cirks }; 404 no control with that id.
+//
+// Table aliases used below: c = controls, vcr = v_control_reference,
+// se = soa_entries, vci = v_control_implementation, syc = system_controls (or,
+// in the risks query, v_control_presence), ct = control_threats, r = risks,
+// p = v_control_presence, rcp = risk_control_probability.
+
 // CIRKS itself can deliver this objective: the reason, and whether it is chosen.
+// Returns null when lib/cirksDelivers.js does not list the objective; otherwise
+// { ref, reason, chosen } where chosen = a solution named "CIRKS" already
+// delivers it (matched by name, ignoring case).
 function cirksSuggestion(standardRefs, patterns, referenceCode) {
   const why = cirksReasonFor(standardRefs, referenceCode);
   return why && { ...why, chosen: patterns.some((p) => p.name.toLowerCase() === CIRKS_NAME.toLowerCase()) };
@@ -16,7 +36,10 @@ async function getControl(req, res, next) {
   const { id } = req.params;
 
   try {
+    // Eight independent read queries, run in parallel. Each result is named for
+    // what it holds; the comments above each query say what it is for.
     const [controlResult, threatsResult, soaResult, deployResult, risksResult, scopeResult, whereResult, reachResult] = await Promise.all([
+      // The objective itself, with names for the people ids and its standard references.
       query(
         `SELECT
            c.id,
@@ -53,6 +76,7 @@ async function getControl(req, res, next) {
          WHERE c.id = $1`,
         [id]
       ),
+      // The threats it counters (the control_threats catalogue).
       query(
         `SELECT
            ct.id,
@@ -86,7 +110,9 @@ async function getControl(req, res, next) {
          WHERE se.control_id = $1`,
         [id]
       ),
-      // Where the control is deployed, by per-system status.
+      // Where the control is deployed, by per-system status: one row per status
+      // with a count. Recorded rows only (system_controls), not organisation or
+      // group reach.
       query(
         `SELECT status::text AS status, COUNT(*)::int AS n
          FROM system_controls WHERE control_id = $1 GROUP BY status`,
@@ -94,6 +120,8 @@ async function getControl(req, res, next) {
       ),
       // Active risks it treats: deployed on the risk's system (not excluded there)
       // AND linked to the risk's threat — the same intersection as the coverage panel.
+      // v_control_presence is the control's presence on each system however it
+      // gets there (recorded, organisation-wide or via a group).
       query(
         `SELECT COUNT(DISTINCT r.id)::int AS risks, COUNT(DISTINCT r.system_id)::int AS systems
          FROM v_control_presence syc
@@ -191,7 +219,8 @@ async function getControl(req, res, next) {
     // framework/framework_label/framework_ref: from v_control_reference (v162).
 
     // A read-out of how well the objective is being met, for anyone who opens it.
-    const byStatus = Object.fromEntries((deployResult?.rows || []).map(r => [r.status, r.n]));
+    // byStatus: { operational: 3, missing: 2, ... } — systems per recorded status.
+    const byStatus = Object.fromEntries((deployResult?.rows || []).map(statusRow => [statusRow.status, statusRow.n]));
     const readout = {
       deployed_systems: Object.entries(byStatus)
         .filter(([s]) => s !== 'not_applicable').reduce((n, [, c]) => n + c, 0),
@@ -207,6 +236,8 @@ async function getControl(req, res, next) {
       groups:            reachResult?.rows?.[0]?.groups ?? [],
       systems_with_risks_treated: risksResult?.rows?.[0]?.systems ?? 0,
     };
+    // No SoA entry yet: answer with an explicit "not decided" shape so the page
+    // need not handle a missing object.
     const soaRow = soaResult?.rows?.[0] || null;
     const scopes = scopeResult?.rows?.[0]?.scopes || [];
     const soa = soaRow
@@ -216,14 +247,16 @@ async function getControl(req, res, next) {
 
     // Where it is, and why — each system with the threats it counters there and
     // the risks that follow. No threats = a baseline deployment (v131).
-    const deployments = (whereResult?.rows || []).map(r => ({
-      ...r,
-      threats: r.threats || [],
-      risks: r.risks || [],
-      reason: (r.threats || []).length ? 'risk' : 'baseline',
+    const deployments = (whereResult?.rows || []).map(deployment => ({
+      ...deployment,
+      threats: deployment.threats || [],
+      risks: deployment.risks || [],
+      reason: (deployment.threats || []).length ? 'risk' : 'baseline',
     }));
 
     // v145: the valid ways it is delivered, and how each system is delivered.
+    // Required here rather than at the top of the file (Node caches it, so this
+    // costs nothing after the first call).
     const { patternsFor, deliveryFor } = require('./deliveryPatternsController');
     const [deliveryPatterns, deliveryBySystem] = await Promise.all([patternsFor(id), deliveryFor(id)]);
 

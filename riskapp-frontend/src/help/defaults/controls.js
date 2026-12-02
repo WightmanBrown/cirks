@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // Draft help text — see index.js.
+//
+// Each entry is  'help.key': { title, body }  — `title` heads the ⓘ popover,
+// `body` is the text. The key must be written literally in a component
+// (as the k prop of a <HelpDot> or a helpKey prop); help/defaults.test.js
+// fails on a draft no component uses, a used key with no draft, or a key
+// defined in two files. The comments name the page each group belongs to.
 export default {
   // ControlLibraryPage
   'controls.library': { title: 'Control Library', body: 'Every control objective your organisation may adopt: the CIRKS control objectives, with your own added beside them. Nothing here is done until it is adopted in the Statement of Applicability. Select a row to open the objective.' },

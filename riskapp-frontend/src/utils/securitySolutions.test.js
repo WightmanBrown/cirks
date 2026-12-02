@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Summarising a control's security solutions on one system.
+// Run this file alone: npx vitest run src/utils/securitySolutions.test.js
 import { solutionSummary, solutionStateLabel } from './securitySolutions';
 
 const sol = (name, o = {}) => ({ id: name, name, kind: 'parts', in_use: false, in_play: false, state: 'incomplete', ...o });

@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SortableTh.jsx — used by almost every sortable table: the list
+// pages, report pages and the question parts. No API calls, no state: the sort
+// lives in useTableSort (or useUrlSortState, to keep it in the address).
+// CLAUDE.md "Help points": every column header carries an ⓘ, given here by the
+// help key prop; help/defaults.test.js finds those keys only when written
+// literally at the call site.
 import { HelpDot } from './HelpDot';
 import styles from './SortableTh.module.css';
 
@@ -10,6 +17,7 @@ import styles from './SortableTh.module.css';
 // so it inherits the table's existing header styling; className is merged through.
 // `helpKey` adds an ⓘ after the label — outside the sort button, so opening help
 // does not sort; `helpLabel` names it for a screen reader when the title alone would not.
+// Any other prop (colSpan, style, …) is passed to the <th>.
 export function SortableTh({ column, sortKey, sortDir, onSort, children, className = '', helpKey, helpPlacement = 'bottom', helpLabel, ...rest }) {
   const active = sortKey === column;
   return (

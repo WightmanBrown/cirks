@@ -43,11 +43,26 @@
 // USER needs table ownership, which both the local replica and the deployed
 // `cirks` role have; `session_replication_role` would need superuser and is not
 // portable here).
+//
+// Who runs it: whoever looks after a training or demo instance, by hand or on
+// a timer, as the database OWNER (docker compose run --rm tools ... connects as the
+// owner; the app's own role could not ALTER TABLE). Never on a real
+// installation: it rewrites every date, audit_log included.
+// Reads/writes: every date / timestamp column of every table in the public
+// schema except EXCLUDED_TABLES, in one transaction (all shift or none).
+// Dates held as TEXT (e.g. metric_snapshots.period, "2026-11") are not
+// date columns and are NOT shifted, so they fall out of step with the rest.
+// ALTER TABLE takes an exclusive lock on each table until COMMIT, so the
+// running app's requests wait for the duration.
+// Exit status 1 with "[rebase] FAILED: ..." when the anchor meetings are
+// missing, --position is out of range, or any statement fails (rolled back).
 
 require('dotenv').config();
 const { pool, query } = require('../src/db/pool');
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
+// Unknown flags are ignored. A --position that is not a number gives NaN,
+// which main() rejects.
 function parseArgs(argv) {
   const out = { position: 0.5 };
   for (let i = 2; i < argv.length; i++) {
@@ -71,7 +86,7 @@ CIRKS demo-date rebaser — slide the training dataset so "today" sits between m
   -h, --help          this message
 
 Run it from the app container:
-  docker compose exec app node riskapp/db/rebase-demo-dates.js
+  docker compose run --rm tools node riskapp/db/rebase-demo-dates.js
 `;
 
 // Tables deliberately NOT shifted.
@@ -91,11 +106,16 @@ const log = (m) => console.log(m);
 // ── Anchor resolution ────────────────────────────────────────────────────────
 // The two meetings that define "between meetings". Both must exist: without them
 // there is no cycle to sit inside and a shift would be arbitrary.
+// Returns { prev_date, next_date, cycle_days, anchor_date, today, shift_days }:
+// shift_days is how many days every date must move so the anchor (the point
+// `position` of the way from the last issued meeting to the next planned one)
+// lands on today. Throws when either meeting is missing.
 async function resolveAnchor(position) {
   const { rows: prev } = await query(`
     SELECT meeting_date FROM working_group_meetings
      WHERE minutes_issued_at IS NOT NULL
      ORDER BY meeting_date DESC LIMIT 1`);
+  // "Next" = the earliest meeting planned and not yet closed, past or future.
   const { rows: next } = await query(`
     SELECT meeting_date FROM working_group_meetings
      WHERE closed_at IS NULL AND planned_at IS NOT NULL
@@ -126,6 +146,11 @@ async function resolveAnchor(position) {
 }
 
 // ── Column discovery ─────────────────────────────────────────────────────────
+// Every date/timestamp column of every ordinary table (views are left out:
+// they follow their tables; generated columns are left out: they recompute).
+// Returns Map(table → [{ table_name, column_name, data_type }]). Found from
+// the catalogue each run, so a column added by a later migration is included
+// without editing this file.
 async function shiftableColumns() {
   const { rows } = await query(`
     SELECT c.table_name, c.column_name, c.data_type
@@ -150,6 +175,8 @@ async function shiftableColumns() {
 
 // A date column takes plain integer-day arithmetic; a timestamp takes an
 // interval. Mixing them up silently promotes a date to a timestamp.
+// Returns one `"col" = "col" + <shift>` piece of the SET list; $1 is the
+// number of days. NULL + anything stays NULL, so empty dates stay empty.
 function shiftExpr(col) {
   return col.data_type === 'date'
     ? `"${col.column_name}" = "${col.column_name}" + $1::int`
@@ -157,6 +184,8 @@ function shiftExpr(col) {
 }
 
 // ── Reporting ────────────────────────────────────────────────────────────────
+// Print the meetings (date, state, days from today) and the active exceptions
+// (expiry, days left): the dates a trainer notices. Run before and after.
 async function snapshot(label) {
   const { rows } = await query(`
     SELECT 'meetings: ' || string_agg(
@@ -186,15 +215,15 @@ async function main() {
 
   log(`CIRKS demo-date rebase${opts.dryRun ? '   [DRY RUN — no writes]' : ''}`);
 
-  const a = await resolveAnchor(opts.position);
-  const shift = Number(a.shift_days);
+  const anchor = await resolveAnchor(opts.position);
+  const shift = Number(anchor.shift_days);
 
   log('');
-  log(`   last issued meeting   ${a.prev_date}`);
-  log(`   next planned meeting  ${a.next_date}`);
-  log(`   cycle length          ${a.cycle_days} days`);
-  log(`   anchor (position ${opts.position})   ${a.anchor_date}`);
-  log(`   today                 ${a.today}`);
+  log(`   last issued meeting   ${anchor.prev_date}`);
+  log(`   next planned meeting  ${anchor.next_date}`);
+  log(`   cycle length          ${anchor.cycle_days} days`);
+  log(`   anchor (position ${opts.position})   ${anchor.anchor_date}`);
+  log(`   today                 ${anchor.today}`);
   log(`   shift                 ${shift >= 0 ? '+' : ''}${shift} days`);
   log('');
 
@@ -207,7 +236,7 @@ async function main() {
   }
 
   const byTable = await shiftableColumns();
-  const totalCols = [...byTable.values()].reduce((n, cs) => n + cs.length, 0);
+  const totalCols = [...byTable.values()].reduce((n, columns) => n + columns.length, 0);
   log('');
   log(`   ${totalCols} date/timestamp columns across ${byTable.size} tables`);
 
@@ -227,6 +256,9 @@ async function main() {
       await client.query(`ALTER TABLE "${table}" DISABLE TRIGGER USER`);
     }
 
+    // One UPDATE per table, moving all its date columns at once, on rows with
+    // at least one date set. Table and column names come from the catalogue
+    // and are double-quoted; the shift is a bound parameter.
     for (const [table, cols] of byTable) {
       const sets = cols.map(shiftExpr).join(', ');
       const notNull = cols.map(c => `"${c.column_name}" IS NOT NULL`).join(' OR ');
@@ -241,6 +273,8 @@ async function main() {
 
     await client.query('COMMIT');
   } catch (err) {
+    // The ROLLBACK also undoes the DISABLE TRIGGER statements (DDL is
+    // transactional in PostgreSQL), so no table is left with triggers off.
     await client.query('ROLLBACK');
     throw err;
   } finally {

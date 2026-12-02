@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Which deployed control sets a risk's probability, and the degraded one-rung
+// penalty.
+// Run this file alone: npx vitest run src/utils/coverageDriver.test.js
 import { describe, it, expect } from 'vitest';
 import {
   effectiveContribution, coverageDrivers, driverDims, isDeployed, penalisedDims,

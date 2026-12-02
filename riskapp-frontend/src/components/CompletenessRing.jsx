@@ -9,7 +9,16 @@ import styles from './CompletenessRing.module.css';
 // them) and in the ring's accessible label and tooltip.
 //
 // `labels` names the three states for this use, e.g. { partial: 'expired' }.
+//
+// THE way to show how complete a set is (CLAUDE.md, CompletenessRing): reuse
+// it rather than drawing another. Used by the supplier list and detail pages,
+// the board, CISO, department, systems, system, analyst, audit-readiness and
+// record-current reports, and the coverage/decisions question pages.
+// No API calls. Props: complete, partial, missing (counts), size (px),
+// labels, showCounts, of (what is counted, e.g. 'objectives', for the
+// accessible label).
 
+// Drawing order round the ring (clockwise from the top) and each state's colour token.
 const DEFAULT_LABELS = { complete: 'complete', partial: 'partial', missing: 'missing' };
 const ORDER = ['complete', 'partial', 'missing'];
 const TOKEN = { complete: 'var(--green)', partial: 'var(--amber)', missing: 'var(--red)' };
@@ -17,8 +26,10 @@ const TOKEN = { complete: 'var(--green)', partial: 'var(--amber)', missing: 'var
 // A gap of the surface colour between segments, in degrees of arc.
 const GAP_DEG = 6;
 
+// The SVG path of a circular arc from startDeg to endDeg (0 = 12 o'clock,
+// clockwise). `large` tells SVG to take the long way round past 180 degrees.
 function arcPath(cx, cy, r, startDeg, endDeg) {
-  const rad = (d) => ((d - 90) * Math.PI) / 180;
+  const rad = (d) => ((d - 90) * Math.PI) / 180;  // SVG's 0 degrees is 3 o'clock; shift to 12
   const x1 = cx + r * Math.cos(rad(startDeg));
   const y1 = cy + r * Math.sin(rad(startDeg));
   const x2 = cx + r * Math.cos(rad(endDeg));
@@ -27,6 +38,8 @@ function arcPath(cx, cy, r, startDeg, endDeg) {
   return `M ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2}`;
 }
 
+// The counts in words, e.g. "3 met, 1 expired"; states with none are left out.
+// Exported so a caller that hides the counts (showCounts false) can say them.
 export function completenessSummary(counts, labels = DEFAULT_LABELS) {
   return ORDER
     .filter((k) => counts[k] > 0)
@@ -41,8 +54,8 @@ export function CompletenessRing({
   const labels = { ...DEFAULT_LABELS, ...labelsIn };
   const counts = { complete, partial, missing };
   const total = complete + partial + missing;
-  const stroke = Math.max(4, Math.round(size * 0.16));
-  const r = (size - stroke) / 2;
+  const stroke = Math.max(4, Math.round(size * 0.16));  // ring thickness, never thinner than 4px
+  const r = (size - stroke) / 2;  // radius to the middle of the stroke, so it fits inside the box
   const c = size / 2;
   // Rounded down: 100% only when every one is complete.
   const pct = total ? Math.floor((complete / total) * 100) : null;
@@ -50,6 +63,9 @@ export function CompletenessRing({
     ? `${pct}% complete${of ? ` of ${total} ${of}` : ''}: ${completenessSummary(counts, labels)}`
     : `Nothing to measure${of ? ` (no ${of})` : ''}`;
 
+  // One segment per state present. A single state is drawn as a whole circle:
+  // an arc from 0 to 360 degrees has the same start and end point, which SVG
+  // draws as nothing.
   const segments = [];
   const present = ORDER.filter((k) => counts[k] > 0);
   if (present.length === 1) {
@@ -80,6 +96,7 @@ export function CompletenessRing({
           ? <circle key={s.key} data-state={s.key} cx={c} cy={c} r={r} fill="none" stroke={TOKEN[s.key]} strokeWidth={stroke} />
           : <path key={s.key} data-state={s.key} d={s.d} fill="none" stroke={TOKEN[s.key]} strokeWidth={stroke} strokeLinecap="butt" />
         ))}
+        {/* The percentage only where it can be read; slightly smaller for "100%". */}
         {size >= 32 && (
           <text x={c} y={c} className={styles.centre} textAnchor="middle" dominantBaseline="central"
                 style={{ fontSize: Math.max(8, Math.round(size * (pct === 100 ? 0.21 : 0.26))) }}>

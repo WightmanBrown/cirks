@@ -17,7 +17,7 @@ agreed with the owner on 2026-09-30. This directory turns the story into data.
 see `docs/INSTALL.md`):
 
 ```bash
-docker compose exec app node riskapp/db/dataset/misty-isles/install.js
+docker compose run --rm tools node riskapp/db/dataset/misty-isles/install.js
 ```
 
 `install.js` asks for the administrator's password (no default), runs every step

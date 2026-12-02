@@ -2,6 +2,64 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// routes/systems/index.js — the Systems register (mounted at /api/v1/systems).
+//
+// A "system" is anything that holds or processes information assets: an
+// application, a supplier-run service, a device estate. Its C/I/A impact is
+// never typed in; triggers on system_assets / information_assets recompute
+// systems.impact_c/i/a as the MAX of the assets linked to it
+// (recompute_system_impact). So linking or unlinking an asset here silently
+// changes the system's impact, and with it every risk score on the system.
+//
+// Routes in this file:
+//   GET    /                              list (dept-scoped for IAM/IAO when isolation is on; ?mine=1)
+//   POST   /                              create
+//   GET    /:id                           one system with everything its page shows
+//   PUT    /:id                           edit name/description/owner/manager/flags
+//   DELETE /:id                           retire (soft delete: is_active = FALSE)
+//   POST   /:id/components                record a component on the system
+//   DELETE /:id/components/:cid           remove a recorded component
+//   PATCH  /:id/components/:cid           set a recorded component's per-system status
+//   GET    /:id/controls                  control objectives recorded on the system
+//   GET    /:id/controls/organisation     objectives that reach it from the organisation / a scope
+//   POST   /:id/controls                  record a control objective on the system
+//   DELETE /:id/controls/:cid             remove a control objective from the system
+//   PATCH  /:id/controls/:cid             set status, or exclude with a reason
+//   POST   /:id/information-assets        link an information asset
+//   DELETE /:id/information-assets/:aid   unlink an information asset
+//   GET    /:id/available-information-assets   picker: assets that could be linked
+// plus the routes added by ./security.js (security architecture) and
+// ./pattern.js (system pattern and component slots), registered at the bottom.
+//
+// Tables read: systems, departments, users, system_assets, information_assets,
+//   system_components, control_components, control_component_links,
+//   system_controls, controls, system_threats, threats, risks, soa_entries,
+//   control_threats, security_actions, exceptions, org_config and several
+//   views (v_system_risk_grid, v_component_presence, v_system_control_delivery,
+//   v_system_component_findings, v_system_wanted_objectives,
+//   v_system_solutions_in_use, v_control_presence, v_control_status,
+//   v_control_reference).
+// Tables written: systems, system_components, system_controls, system_assets.
+//
+// Who can use it (shipped defaults; an admin can change them in RBAC):
+//   systems.read   — admin, ciso, risk_analyst, security_consultant,
+//                    meeting_secretary, soc_analyst, security_architect, IAM, IAO
+//   systems.write  — admin, ciso, risk_analyst, security_consultant, IAM
+//   systems.delete — admin, ciso
+// IAM and IAO are department-scoped when department isolation is on: the list
+// shows only their department's (and shared) systems, and writes go through
+// assertWriteScope ("seat" check: the system must belong to the caller's
+// current department, else 403 'Outside your department.').
+//
+// Things that happen behind your back:
+//   - settleAfterWrite (below) re-runs settle_system_security() after every
+//     successful write, which may change system_controls.status and write
+//     audit_log rows explaining why.
+//   - PUT /:id runs inside withActor so the v106 accountability trigger can
+//     record who changed the owner/manager. The other writes here do not, so
+//     any trigger audit row they cause has no actor.
+//   - GET /:id also calls settle_system_security(id) before reading — a GET
+//     that can write.
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { requireCapability, isDepartmentIsolationEnabled } = require('../../auth/permissions');
@@ -12,18 +70,27 @@ const { departmentIao, departmentIam } = require('../../lib/departmentRoles');
 
 const router = Router();
 router.use(authenticate);
+// Every write (POST/PUT/PATCH/DELETE) that succeeds then runs
+// settle_system_security() for the whole register before the response is sent.
+// See middleware/settleAfterWrite.js.
 // v152: a write here can change what a security solution delivers.
 router.use(require('../../middleware/settleAfterWrite'));
 
+// Route guards. Each is Express middleware that answers 403 unless the
+// caller's current role holds the capability.
 const canView   = requireCapability('systems.read');
 const canCreate = requireCapability('systems.write');
 const canAdmin  = requireCapability('systems.delete');
 
+// Roles confined to their own department when department isolation is on.
+// (Both IAM and IAO; the same set as DEPT_SCOPED_ROLES in auth/scoping.js.)
 // information_asset_owner is dept-scoped: they see only their department's systems.
 const DEPT_SCOPED = new Set(['information_asset_manager', 'information_asset_owner']);
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+// The caller's department from their user profile, or null if they have none.
+// Used for scoping; never trust a department id from the request for that.
 async function getUserDept(userId) {
   const { rows } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
   return rows[0]?.department_id ?? null;
@@ -31,6 +98,14 @@ async function getUserDept(userId) {
 
 // ── GET /systems ──────────────────────────────────────────────────────────────
 
+// List every active system the caller may see, with summary columns for the
+// Systems page: department, owner/manager, IAO/IAM names, threat backlog
+// counts, the caller's own stake (viewer_asset_count), asset and component
+// counts and the worst current risk score.
+// Query: ?mine=1 (or ?mine=true) — only the caller's department's systems
+//   plus shared ones, whatever the isolation setting.
+// Returns: 200 with an array of rows (empty if the caller has no department
+//   and scoping applies).
 router.get('/', canView, async (req, res, next) => {
   try {
     const { role, id: userId } = req.user;
@@ -38,6 +113,7 @@ router.get('/', canView, async (req, res, next) => {
     // needed for viewer_asset_count (below) whether or not isolation is on.
     // $1 is therefore always the viewer's department, possibly NULL.
     const deptId = await getUserDept(userId);
+    // params[0] is $1 in the SQL below; nothing else is ever pushed.
     const params = [deptId];
     let deptFilter = '';
 
@@ -54,6 +130,8 @@ router.get('/', canView, async (req, res, next) => {
     if (mineOnly || (isDepartmentIsolationEnabled() && DEPT_SCOPED.has(role))) {
       // No department means you own nothing, which is not the same as all.
       if (!deptId) return res.json([]);
+      // Own department's systems, plus any system flagged shared (other
+      // departments may keep their assets in a shared system).
       deptFilter = 'AND (s.department_id = $1 OR s.is_shared = TRUE)';
     }
 
@@ -117,6 +195,8 @@ router.get('/', canView, async (req, res, next) => {
            JOIN information_assets via ON via.id = vsa.asset_id AND via.is_active
           WHERE vsa.system_id = s.id
             AND (via.department_id = $1 OR via.is_shared)) AS viewer_asset_count,
+        -- The two counts below come from the LEFT JOINs to system_assets and
+        -- system_components. Both joins multiply rows, so DISTINCT is needed.
         COUNT(DISTINCT sa.asset_id)::int     AS information_asset_count,
         COUNT(DISTINCT sc.component_id)::int AS component_count,
         rg.max_risk_score
@@ -126,6 +206,8 @@ router.get('/', canView, async (req, res, next) => {
       LEFT JOIN users m       ON m.id = s.managed_by_user_id
       LEFT JOIN system_assets sa ON sa.system_id = s.id
       LEFT JOIN system_components sc ON sc.system_id = s.id
+      -- Worst current score on the system, from the risk grid view (one row
+      -- per risk). LATERAL lets the subquery refer to s.id for each system.
       LEFT JOIN LATERAL (
         SELECT MAX(g.risk_score) AS max_risk_score
         FROM v_system_risk_grid g
@@ -143,6 +225,15 @@ router.get('/', canView, async (req, res, next) => {
 
 // ── POST /systems ─────────────────────────────────────────────────────────────
 
+// Create a system.
+// Body: name (required), description, department_id, owner_user_id,
+//   managed_by_user_id, is_shared, is_security_system, system_pattern (S1–S8).
+// department_id falls back to the caller's own department; owner and
+//   manager fall back to the department's IAO and IAM (lib/departmentRoles).
+// Returns: 201 { id }.
+// Errors: 400 bad system_pattern, missing name, or no department to put it in.
+// Note: no seat check is made, so an IAM can name another department's
+    // department_id and create a system there.
 router.post('/', canCreate, async (req, res, next) => {
   try {
     const { name, description, department_id, owner_user_id, managed_by_user_id, is_shared, is_security_system, system_pattern } = req.body;
@@ -158,6 +249,8 @@ router.post('/', canCreate, async (req, res, next) => {
     let effectiveDeptId = department_id || (await getUserDept(userId));
     if (!effectiveDeptId) return res.status(400).json({ error: 'department_id is required and your account has no department assigned.' });
 
+    // Booleans are stored as true only when the caller sent exactly true, so
+    // a missing or "true"-string value becomes false.
     const { rows } = await query(
       `INSERT INTO systems (name, description, department_id, owner_user_id, managed_by_user_id, is_shared, is_security_system, system_pattern)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -171,6 +264,16 @@ router.post('/', canCreate, async (req, res, next) => {
 
 // ── GET /systems/:id ──────────────────────────────────────────────────────────
 
+// One system with everything the system page needs, in one response:
+// the system row, components (recorded and implied), components its
+// objectives need but nobody recorded, how each objective is delivered,
+// the component-record finding, linked assets, threats with assessment
+// state, the top risk, all risks, risk counts and the pattern fit.
+// Params: id (system UUID).
+// Returns: 200 with one object (see res.json at the end for the keys).
+// Errors: 404 'System not found.'
+// Note: returns retired (is_active = FALSE) systems too, and applies no
+// department read scope.
 router.get('/:id', canView, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -196,6 +299,9 @@ router.get('/:id', canView, async (req, res, next) => {
     if (!rows.length) return res.status(404).json({ error: 'System not found.' });
     const system = rows[0];
 
+    // Components present on this system. v_component_presence lists both the
+    // ones recorded in system_components and the organisation-wide ones a
+    // control on this system implies (sc is that view, not system_components).
     // PPITF components grouped by type
     const { rows: components } = await query(`
       SELECT
@@ -213,6 +319,8 @@ router.get('/:id', canView, async (req, res, next) => {
         -- v177: the system pattern slot a person has said it fills here.
         (SELECT x.slot_key FROM system_components x
           WHERE x.system_id = $1 AND x.component_id = cc.id) AS slot_key,
+        -- via_control: some objective recorded on this system lists this
+        -- component in the catalogue as one of the things that deliver it.
         EXISTS (
           SELECT 1 FROM system_controls syc
           JOIN control_component_links ccl ON ccl.control_id = syc.control_id
@@ -246,6 +354,9 @@ router.get('/:id', canView, async (req, res, next) => {
     // solutions keeps the library-list rule.
     const { rows: expectedComponents } = await query(`
       WITH wanted AS (
+        -- First half: objectives on this system that have NO security solution
+        -- (the older rule) — every per-system component linked to the objective
+        -- in the catalogue is wanted.
         SELECT ccl.component_id, c.title AS required_by
           FROM system_controls syc
           JOIN controls c ON c.id = syc.control_id
@@ -258,6 +369,9 @@ router.get('/:id', canView, async (req, res, next) => {
            AND cc.instantiation IS DISTINCT FROM 'organisational'
            AND NOT EXISTS (SELECT 1 FROM delivery_pattern_objectives o WHERE o.control_id = syc.control_id)
         UNION ALL
+        -- Second half: objectives that DO have a security solution — only the
+        -- on-system parts of the solution in use on this system are wanted.
+        -- required_by reads "objective — solution".
         SELECT pp.component_id, c.title || ' — ' || p.name
           FROM v_system_solutions_in_use u
           JOIN controls c ON c.id = u.control_id
@@ -270,6 +384,7 @@ router.get('/:id', canView, async (req, res, next) => {
              ARRAY_AGG(DISTINCT w.required_by ORDER BY w.required_by) AS required_by
         FROM wanted w
         JOIN control_components cc ON cc.id = w.component_id
+       -- Keep only the wanted components nobody has recorded on this system.
        WHERE NOT EXISTS (SELECT 1 FROM system_components x WHERE x.system_id = $1 AND x.component_id = cc.id)
        GROUP BY cc.id, cc.name, cc.description, cc.component_type, cc.status
        ORDER BY cc.component_type, cc.name
@@ -277,6 +392,7 @@ router.get('/:id', canView, async (req, res, next) => {
 
     // v145: how each per-system control is actually delivered here — the best
     // delivery pattern in play — beside its hand-set status. Report only.
+    // delivery IS NOT NULL drops objectives with no solution to report on.
     const { rows: controlDelivery } = await query(`
       SELECT d.control_id, d.marked_status, d.pattern_id, d.pattern_name, d.pattern_kind, d.delivery,
              d.degraded_parts, d.missing_parts, d.disagreement
@@ -291,6 +407,9 @@ router.get('/:id', canView, async (req, res, next) => {
     // each status set from its solution. Catches what no write announces, such
     // as a supplier's evidence expiring.
     await query('SELECT settle_system_security($1)', [req.params.id]);
+    // One row (or none) from the finding view: what is missing from this
+    // system's component record and why, plus any action or acceptance that
+    // already answers it. The "rows: [componentFinding]" takes the first row.
     const { rows: [componentFinding] } = await query(`
       SELECT f.missing_count, f.missing_component_names, f.needed_count,
              f.missing_membership_names, f.unrecorded_objective_names, f.pattern_not_stated,
@@ -304,10 +423,13 @@ router.get('/:id', canView, async (req, res, next) => {
                                        ORDER BY wc.title), '[]')
                 FROM v_system_wanted_objectives w JOIN controls wc ON wc.id = w.control_id
                WHERE w.system_id = f.system_id AND w.state = 'conflict') AS conflict_objectives,
+             -- The open action raised from this finding, if any. The four statuses
+             -- listed are the finished ones; anything else is still in hand.
              (SELECT json_build_object('id', a.id, 'status', a.status, 'title', a.title)
                 FROM security_actions a
                WHERE a.origin = 'component_record' AND a.subject_id = f.system_id
                  AND a.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')) AS action,
+             -- The live acceptance of this finding, if any.
              (SELECT json_build_object('id', e.id, 'expires_at', e.expires_at,
                                        'justification', e.justification, 'accepted_by_name', eu.full_name)
                 FROM exceptions e LEFT JOIN users eu ON eu.id = e.accepted_by
@@ -317,6 +439,7 @@ router.get('/:id', canView, async (req, res, next) => {
     `, [req.params.id]);
 
     // Linked information assets
+    // Information assets linked to the system; retired assets are left out.
     const { rows: informationAssets } = await query(`
       SELECT
         ia.id, ia.name, ia.description,
@@ -339,6 +462,7 @@ router.get('/:id', canView, async (req, res, next) => {
     // identified-but-unassessed threat silently looks like finished work.
     const { rows: threats } = await query(`
       SELECT t.id, t.name, t.description, t.threat_category, t.source AS threat_source,
+             -- Threat likelihood shown on the list = the worst of its C/I/A likelihoods.
              GREATEST(t.probability_c, t.probability_i, t.probability_a) AS threat_likelihood,
              st.added_at,
              r.id                AS risk_id,
@@ -354,15 +478,20 @@ router.get('/:id', canView, async (req, res, next) => {
              CASE WHEN r.id IS NULL THEN NULL
                   WHEN r.risk_c >= GREATEST(r.risk_i, r.risk_a) THEN s.impact_c
                   WHEN r.risk_i >= r.risk_a THEN s.impact_i ELSE s.impact_a END AS grid_impact
+      -- One row per threat identified against the system; the LEFT JOIN brings
+      -- in its active risk if one has been raised (at most one per pair).
       FROM system_threats st
       JOIN threats t ON t.id = st.threat_id
       JOIN systems s ON s.id = st.system_id
       LEFT JOIN risks r
              ON r.system_id = st.system_id AND r.threat_id = st.threat_id AND r.is_active
       WHERE st.system_id = $1
+      -- Unassessed threats first (false sorts before true), then by name.
       ORDER BY (r.id IS NOT NULL), t.name
     `, [req.params.id]);
 
+    // topRiskRows and riskPaths read the same rows; topRiskRows keeps only the
+    // first and also carries the threat description.
     // Highest-scoring active risk attached to this system
     const { rows: topRiskRows } = await query(`
       SELECT
@@ -396,6 +525,8 @@ router.get('/:id', canView, async (req, res, next) => {
     // Risk counts split by validation status so the Risks tab can route the
     // user to the view that actually contains data, and so the UI can warn
     // when some risks live in the other view.
+    // One row of three counts. 'returned' risks count as pending because they
+    // are still waiting on the analyst, not validated.
     const { rows: riskCountRows } = await query(
       `SELECT
          COUNT(*) FILTER (WHERE validation_status = 'validated')::int                 AS validated,
@@ -407,6 +538,7 @@ router.get('/:id', canView, async (req, res, next) => {
     );
 
     // v177: how the system measures up to its pattern (report only).
+    // pattern.systemFits takes a list of ids and returns a Map id → fit.
     const fits = await require('./pattern').systemFits([req.params.id]);
 
     res.json({
@@ -429,6 +561,16 @@ router.get('/:id', canView, async (req, res, next) => {
 
 // ── PUT /systems/:id ──────────────────────────────────────────────────────────
 
+// Edit a system's details.
+// Body: name (required), description, owner_user_id, managed_by_user_id,
+//   is_shared, is_security_system.
+// Returns: 204.
+// Errors: 400 missing name; 403/404 from assertWriteScope; 404 if the system
+//   does not exist or is retired; 409 security_system_relied_on when the
+//   caller tries to clear is_security_system on a system a security solution
+//   still places a part on (raised by a trigger, recognised by its hint).
+// Note: owner_user_id and managed_by_user_id are NOT preserved when absent —
+//   leaving one out clears it (unlike is_shared / is_security_system).
 router.put('/:id', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -471,6 +613,10 @@ router.put('/:id', canCreate, async (req, res, next) => {
 
 // ── DELETE /systems/:id ───────────────────────────────────────────────────────
 
+// Retire a system (soft delete — the row stays; is_active = FALSE hides it
+// from lists). Risks, links and history are kept.
+// Returns: 204. Errors: 403/404 from assertWriteScope, 404 not found.
+// Not run under withActor, so any trigger audit row has no actor.
 router.delete('/:id', canAdmin, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -485,29 +631,37 @@ router.delete('/:id', canAdmin, async (req, res, next) => {
 
 // ── POST /systems/:id/components ──────────────────────────────────────────────
 
+// Record a component (from the component library) on this system.
+// Body: component_id (required), role (free text, optional).
+// Returns: 201 { component: { id, name, component_type } }. Also 201 if it
+//   was already recorded (ON CONFLICT DO NOTHING leaves the old row).
+// Errors: 400 no component_id; 404 component not found; 403/404 seat check.
 router.post('/:id/components', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
     const { component_id, role } = req.body;
     if (!component_id) return res.status(400).json({ error: 'component_id is required.' });
 
-    const { rows: cc } = await query(
+    const { rows: componentRows } = await query(
       'SELECT id, name, component_type FROM control_components WHERE id = $1',
       [component_id]
     );
-    if (!cc.length) return res.status(404).json({ error: 'Component not found.' });
+    if (!componentRows.length) return res.status(404).json({ error: 'Component not found.' });
 
     await query(
       `INSERT INTO system_components (system_id, component_id, role, added_by)
        VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
       [req.params.id, component_id, role?.trim() || null, req.user.id]
     );
-    res.status(201).json({ component: cc[0] });
+    res.status(201).json({ component: componentRows[0] });
   } catch (err) { next(err); }
 });
 
 // ── DELETE /systems/:id/components/:cid ───────────────────────────────────────
 
+// Remove a component recorded on this system. Returns 204 whether or not it
+// was there. An organisation-wide component implied by a control cannot be
+// removed this way: it was never a row in system_components.
 router.delete('/:id/components/:cid', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -520,6 +674,9 @@ router.delete('/:id/components/:cid', canCreate, async (req, res, next) => {
 });
 
 // ── GET /systems/:id/controls ─────────────────────────────────────────────────
+// Returns: 200 array of objectives with their organisation-wide status
+// (objective_status), framework reference, maturity (controls.effectiveness),
+// delivery mode and the per-system status and provenance.
 // The system's control posture (control-maturity model): controls deployed on
 // this system + their maturity. Independent of any risk/threat.
 router.get('/:id/controls', canView, async (req, res, next) => {
@@ -545,9 +702,13 @@ router.get('/:id/controls', canView, async (req, res, next) => {
 // Applicability gives it; and the objectives a threat identified here calls for
 // that the SoA rules not applicable. Shown on the Control objectives tab only on
 // request, since it is much the same on every system.
+// Returns: 200 { reach: [...], not_applicable: [...] }.
 router.get('/:id/controls/organisation', canView, async (req, res, next) => {
   try {
     const [{ rows: reach }, { rows: notApplicable }] = await Promise.all([
+      // reach: objectives present on this system because they are delivered once
+      // for the whole organisation or for a scope (group) the system belongs to,
+      // with the SoA's implementation status.
       query(`
         SELECT c.id, c.title, vr.framework_ref, p.via, p.status, se.implementation_status
           FROM v_control_presence p
@@ -556,6 +717,9 @@ router.get('/:id/controls/organisation', canView, async (req, res, next) => {
           LEFT JOIN v_control_reference vr ON vr.control_id = c.id
          WHERE p.system_id = $1 AND p.via IN ('organisation', 'group')
          ORDER BY c.title`, [req.params.id]),
+      // not_applicable: objectives that counter a threat identified on this
+      // system but which the SoA has ruled not applicable — worth seeing, since
+      // the threat is real and the control is switched off.
       query(`
         SELECT DISTINCT c.id, c.title, vr.framework_ref, se.justification
           FROM system_threats st
@@ -571,13 +735,20 @@ router.get('/:id/controls/organisation', canView, async (req, res, next) => {
 });
 
 // ── POST /systems/:id/controls ────────────────────────────────────────────────
-// Add a control to this system, or (re)rate its maturity (1–5, optional).
+// Record a control objective on this system.
+// Body: control_id (required).
+// Re-posting an objective already there only touches updated_at.
+// Returns: 201 (no body).
+// Errors: 400 no control_id; 404 when the control or system does not exist
+//   (Postgres foreign-key error 23503); 403/404 from the seat check.
 router.post('/:id/controls', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
     const { control_id } = req.body;
     if (!control_id) return res.status(400).json({ error: 'control_id is required.' });
     await query(
+      // provenance 'recorded' = a person put it here (as opposed to being implied
+      // by a security solution and recorded by settle_system_security).
       `INSERT INTO system_controls (system_id, control_id, provenance, created_by)
        VALUES ($1, $2, 'recorded', $3)
        ON CONFLICT (system_id, control_id) DO UPDATE SET updated_at = now()`,
@@ -594,6 +765,9 @@ router.post('/:id/controls', canCreate, async (req, res, next) => {
 });
 
 // ── DELETE /systems/:id/controls/:cid ─────────────────────────────────────────
+// Remove a control objective from this system. Returns 204 whether or not it
+// was there. If a security solution implies the objective here,
+// settle_system_security (run after this write) will record it again.
 router.delete('/:id/controls/:cid', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -605,6 +779,7 @@ router.delete('/:id/controls/:cid', canCreate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// These are the values of the Postgres enum system_element_status.
 // Per-system status of a deployed control / component (per-system control &
 // component status model — docs/per-system-control-status.md). The status is a
 // per-system fact ("how is this doing on THIS system"), distinct from the
@@ -617,6 +792,14 @@ const SYSTEM_ELEMENT_STATUSES = ['operational', 'degraded', 'missing', 'unknown'
 // (0118). The DB enforces the pairing either way; rejecting it here turns a
 // constraint violation into the 400 it actually is. Re-including clears the
 // reason, because a stale justification on a live control reads as current.
+// Set the per-system status of a control objective, or exclude it.
+// Params: id (system), cid (control). Body: status, exclusion_reason.
+// Returns: 204.
+// Errors: 400 bad status, or not_applicable without a reason;
+//   409 status_follows_solution — the objective is delivered per system so
+//   its status is derived and cannot be typed (message says what to change);
+//   404 the objective is not recorded on this system; 403/404 seat check.
+// The v118 trigger audits an exclusion (and lifting one).
 router.patch('/:id/controls/:cid', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -631,21 +814,25 @@ router.patch('/:id/controls/:cid', canCreate, async (req, res, next) => {
     // person's: excluding it here (with a reason), and lifting an exclusion —
     // after which the status is derived again, whatever value was sent.
     if (!excluding) {
-      const { rows: [d] } = await query(`
+      // Only for objectives delivered per system (c.delivery = 'system'); for any
+      // other objective no row comes back and the hand-set status is allowed.
+      const { rows: [deliveryRow] } = await query(`
         SELECT sc.status::text AS status, v.pattern_name, v.delivery
           FROM system_controls sc
           JOIN controls c ON c.id = sc.control_id AND c.delivery = 'system'
           LEFT JOIN v_system_control_delivery v
             ON v.system_id = sc.system_id AND v.control_id = sc.control_id
          WHERE sc.system_id = $1 AND sc.control_id = $2`, [req.params.id, req.params.cid]);
-      if (d && d.status !== 'not_applicable') {
+      // An excluded objective may be brought back (lifted) with any status;
+      // settle_system_security then derives the real one.
+      if (deliveryRow && deliveryRow.status !== 'not_applicable') {
         return res.status(409).json({
           code: 'status_follows_solution',
-          error: !d.delivery
+          error: !deliveryRow.delivery
             ? 'No security solution delivers this control objective, so it is missing on every system that records it. Give it a security solution (Security solutions), or mark it not applicable here with a reason.'
-            : d.delivery === 'no_pattern_in_place'
+            : deliveryRow.delivery === 'no_pattern_in_place'
             ? 'This control objective\'s status on this system follows its security solution, and none of the solutions that deliver it is in place here. Record the parts of one on the system, or choose one, to change it.'
-            : `This control objective's status on this system follows its security solution, "${d.pattern_name}". Change the state of that solution's parts to change it.`,
+            : `This control objective's status on this system follows its security solution, "${deliveryRow.pattern_name}". Change the state of that solution's parts to change it.`,
         });
       }
     }
@@ -655,6 +842,8 @@ router.patch('/:id/controls/:cid', canCreate, async (req, res, next) => {
       return res.status(400).json({
         error: 'exclusion_reason is required when a control is marked not applicable.' });
     }
+    // $4 is the reason when excluding, NULL otherwise; NULL clears the reason,
+    // who excluded it and when.
     const { rowCount } = await query(
       `UPDATE system_controls
           SET status = $1::system_element_status,
@@ -671,8 +860,15 @@ router.patch('/:id/controls/:cid', canCreate, async (req, res, next) => {
 });
 
 // ── PATCH /systems/:id/components/:cid  { status } ────────────────────────────
+// A component has no 'not_applicable' (see the comment inside the handler).
 const COMPONENT_STATUSES = SYSTEM_ELEMENT_STATUSES.filter(s => s !== 'not_applicable');
 
+// Set the status of a component on this system.
+// Params: id (system), cid (component). Body: status (not 'not_applicable').
+// Returns: 204.
+// Errors: 400 bad status; 409 for a component that exists once for the
+//   organisation (its status lives on the component itself); 404 the
+//   component is not recorded on this system; 403/404 seat check.
 router.patch('/:id/components/:cid', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
@@ -685,9 +881,9 @@ router.patch('/:id/components/:cid', canCreate, async (req, res, next) => {
     }
     // An organisational component has ONE state, on the catalogue (v137); a
     // per-system value would be a second answer that disagrees with the first.
-    const { rows: inst } = await query(
+    const { rows: componentRows } = await query(
       `SELECT instantiation FROM control_components WHERE id = $1`, [req.params.cid]);
-    if (inst[0]?.instantiation === 'organisational') {
+    if (componentRows[0]?.instantiation === 'organisational') {
       return res.status(409).json({
         error: 'This component exists once for the organisation — set its status on the component, not per system.' });
     }
@@ -703,6 +899,18 @@ router.patch('/:id/components/:cid', canCreate, async (req, res, next) => {
 
 // ── POST /systems/:id/information-assets ──────────────────────────────────────
 
+// Link an information asset to this system. The asset's C/I/A then feeds
+// the system's impact (trigger recompute_system_impact), so this can change
+// every risk score on the system.
+// Body: asset_id (required).
+// Returns: 204 (also when already linked).
+// Errors: 400 no asset_id; for IAM/IAO under isolation: 403 'No department
+//   assigned.', 404 system not found, 403 'Outside your department.' (not
+//   theirs and not shared), 403 asset not accessible; otherwise 403/404 from
+//   assertWriteScope.
+// IAM/IAO get their own check here instead of assertWriteScope, because a
+// shared system owned by another department is still writable for them —
+// but only with their own department's assets.
 router.post('/:id/information-assets', canCreate, async (req, res, next) => {
   try {
     const { asset_id } = req.body;
@@ -749,6 +957,11 @@ router.post('/:id/information-assets', canCreate, async (req, res, next) => {
 
 // ── DELETE /systems/:id/information-assets/:aid ───────────────────────────────
 
+// Unlink an information asset from this system (the system's impact is
+// recomputed by trigger). Params: id (system), aid (asset).
+// Returns: 204, whether or not it was linked.
+// Errors: as POST above; on a shared system owned by another department an
+//   IAM/IAO may only remove their own department's assets.
 router.delete('/:id/information-assets/:aid', canCreate, async (req, res, next) => {
   try {
     if (isDepartmentIsolationEnabled() && DEPT_SCOPED.has(req.user.role)) {
@@ -792,11 +1005,16 @@ router.delete('/:id/information-assets/:aid', canCreate, async (req, res, next) 
 // Returns information assets linkable to this system: own dept + shared,
 // excluding already-linked ones. Used by the picker.
 
+// Guard is systems.write (canCreate), since only someone who can link needs
+// the picker.
+// Returns: 200 array of assets { id, name, description, C/I/A, is_shared,
+//   department_name }, not already linked to this system.
 router.get('/:id/available-information-assets', canCreate, async (req, res, next) => {
   try {
     const { role, id: userId } = req.user;
 
     let deptFilter = '';
+    // $1 = system id; $2 (when scoping) = the caller's department.
     const params = [req.params.id];
 
     if (isDepartmentIsolationEnabled() && DEPT_SCOPED.has(role)) {

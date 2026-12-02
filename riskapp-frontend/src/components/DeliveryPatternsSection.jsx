@@ -13,17 +13,33 @@ import { SolutionPartForm } from './SolutionPartForm';
 import styles from './DeliveryPatternsSection.module.css';
 
 // The security solutions that deliver a control objective (v145 delivery
-// patterns; shared across objectives since v147), and how each system the
-// objective is deployed on is actually delivered. Report only: the status someone
-// set on each system is shown beside what the solutions say, never changed by them.
+// patterns; shared across objectives since v147): each with its parts, the
+// other objectives it delivers, and the forms to add or remove a solution or a
+// part. (This comment used to say the section was report only and never moved a
+// system's status; since v152 an objective's status on a system follows its
+// solution, as the explanation the section shows says.)
+//
+// Used by pages/ControlDetailPage.jsx. "Delivery pattern" is the old internal
+// name for a security solution; the API and props keep it.
+// Props: controlId; patterns — the objective's `delivery_patterns` from GET
+// /controls/:id; canEdit (controls.write); onChanged(result) — called with each
+// API answer so the page can refresh.
+// API: createDeliveryPattern, deleteDeliveryPattern, chooseCirksForControl,
+// addDeliveryPatternPart, removeDeliveryPatternPart (the /controls/:id/patterns
+// routes), and, while editing, listComponents() → GET /components and
+// listSecuritySolutions() → GET /controls/solutions for the pickers.
+//
 // `cirks`: CIRKS itself can deliver this objective ({ ref, reason, chosen }), from
 // GET /controls/:id. Offered, never assumed: choosing it is a person's act.
 export function DeliveryPatternsSection({ controlId, patterns, canEdit, onChanged, cirks = null }) {
   const [error, setError] = useState('');
+  // Which add form is open, and the fields of those forms.
   const [adding, setAdding] = useState(null); // null | 'existing' | 'new'
   const [existingId, setExistingId] = useState('');
   const [name, setName] = useState('');
   const [kind, setKind] = useState('parts');
+  // null until loaded: the component list for the part picker, and the whole
+  // security solutions library for "Add an existing".
   const [components, setComponents] = useState(null);
   const [library, setLibrary] = useState(null);
 
@@ -41,15 +57,20 @@ export function DeliveryPatternsSection({ controlId, patterns, canEdit, onChange
     listSecuritySolutions().then(setLibrary).catch(() => setLibrary([]));
   }, [canEdit, patterns]);
 
+  // Every change goes through run(): clear the error, make the call, hand the
+  // answer to the page; on failure show the API's reason.
   const run = async (fn) => {
     setError('');
     try { onChanged(await fn()); }
     catch (err) { setError(err?.response?.data?.error || 'That change was not saved.'); }
   };
 
+  // Solutions not yet on this objective can be added. Only one "provided by
+  // the supplier" solution may exist, so that choice is hidden once there is one.
   const here = new Set(patterns.map(p => p.id));
   const available = (library || []).filter(p => !here.has(p.id));
   const librarySupplier = (library || []).some(p => p.kind === 'supplier');
+  // Close an add form and clear its fields.
   const close = () => { setAdding(null); setExistingId(''); setName(''); setKind('parts'); };
 
   return (
@@ -159,12 +180,16 @@ export function DeliveryPatternsSection({ controlId, patterns, canEdit, onChange
   );
 }
 
+// One security solution on the objective: its name (linking to its own page),
+// the other objectives it delivers, its parts and, when editing, the part form.
+// Props are passed down from DeliveryPatternsSection.
 function PatternCard({ controlId, pattern: p, canEdit, components, onScopeStated, run, setError }) {
   const others = (p.objectives || []).filter(o => o.id !== controlId);
   const shared = others.length > 0;
   // A change to a shared solution reaches every objective it delivers, so the
   // warning sits on the act itself, not only in the card's header.
   const sharedWarning = shared ? `This changes "${p.name}" for all ${others.length + 1} objectives it delivers.` : '';
+  // Asks for confirmation only when the change reaches other objectives.
   const confirmShared = (what) => !shared || window.confirm(`${what}\n\n${sharedWarning}`);
 
   return (

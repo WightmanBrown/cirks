@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
-
+//
+// components/ControlDeployments.jsx — on a control objective's page
+// (pages/ControlDetailPage.jsx, two places), the list of systems it is on,
+// each with how it is delivered there and why it is there. No API calls: the
+// page passes the rows from GET /controls/:id.
+//
+// Props: deployments — one row per system (system_id, system_name,
+// department_name, status, via, reason 'risk' or baseline, threats, risks with
+// the worst first, exclusion_reason); deliveryBySystem — the control's
+// delivery_by_system rows (security solution in play, missing and degraded
+// parts, any disagreement with the stored status); isExpert — show the worst
+// risk's numbers.
 import { Link } from 'react-router-dom';
 import { DeliveryChip } from './DeliveryChip';
 import { PatternChip } from './PatternChip';
@@ -26,10 +37,14 @@ import styles from './ControlDeployments.module.css';
 // state, v145) and why it is there at all. They were two panels listing the same
 // systems.
 
+// How the objective reaches a system when it is not deployed on it directly.
 const VIA_LABEL = { organisation: 'organisation-wide', group: 'for a group' };
 
+// Default export (the page imports it that way). Draws nothing when the
+// objective is on no system.
 export default function ControlDeployments({ deployments = [], deliveryBySystem = [], isExpert = true }) {
   if (!deployments.length) return null;
+  // delivery_by_system looked up by system id.
   const delivery = new Map(deliveryBySystem.map(d => [d.system_id, d]));
 
   // The ones doing work first: most risks, then worst risk, then name.
@@ -37,6 +52,7 @@ export default function ControlDeployments({ deployments = [], deliveryBySystem 
     b.risks.length - a.risks.length
     || (b.risks[0]?.score ?? 0) - (a.risks[0]?.score ?? 0)
     || a.system_name.localeCompare(b.system_name));
+  // How many systems it is on because of a threat there (the rest are baseline).
   const treating = rows.filter(r => r.reason === 'risk').length;
 
   return (
@@ -57,6 +73,8 @@ export default function ControlDeployments({ deployments = [], deliveryBySystem 
               {d.via !== 'deployed' && <span className={styles.via}>{VIA_LABEL[d.via] || d.via}</span>}
             </div>
 
+            {/* How it is delivered here. A solution's name and missing parts are
+                shown only when one is actually in place. */}
             {delivery.get(d.system_id) && (() => {
               const v = delivery.get(d.system_id);
               const inPlace = v.pattern_name && v.delivery !== 'no_pattern_in_place';

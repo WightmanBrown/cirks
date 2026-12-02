@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/RiskControlsDiagram.jsx — the risk page's "Why this score?"
+// picture. Used by pages/RiskDetailPage.jsx (which also borrows partState for
+// its detailed rows). Draws through RelationDiagram, THE box-and-stick diagram
+// (CLAUDE.md: do not draw another diagram style), and shows component types
+// with TypeBadge (never as plain text). No API calls: the page passes in the
+// objectives it already fetched, grouped by state.
+//
+// Props of RiskControlsDiagram: groups, open, selected, threat, inherent (all
+// described below), plus onSelect(objectiveId | null) when an objective box is
+// chosen and onToggle(key) when a fold (solution parts, other ways, flat
+// components) is opened or closed. The page keeps `open` and `selected`; this
+// file only draws them.
 import { RelationDiagram, BOX_W } from './RelationDiagram';
 import { TypeBadge } from './ComponentPill';
 import { componentStatusLabel, COMPONENT_TYPE_LABEL } from '../utils/componentTypes';
@@ -36,9 +49,12 @@ import { coverageDrivers, effectiveContribution } from '../utils/coverageDriver'
 //             risk below it (the best effect) are drawn heavy and green, and
 //             each objective's line carries the likelihood it brings
 
+// Box colour and the word used in screen-reader labels for each group key.
 const GROUP_TONE = { operational: 'good', impaired: 'warn', missing: 'bad', excluded: 'quiet' };
 const GROUP_WORD = { operational: 'operational', impaired: 'needs improvement', missing: 'missing', excluded: 'not applicable here' };
 const SOLUTION_TONE = { complete: 'good', degraded: 'warn', incomplete: 'bad' };
+// Layout sizes. Heights are pixels; *_STEP values are fractions of a row,
+// which is how far the next box moves down the picture.
 const HEAD_H = 28;
 const HEAD_STEP = 0.75;   // a heading takes three quarters of a row
 const ALT_H = 44;         // "N other ways" is a low box tucked under the solution
@@ -47,10 +63,15 @@ const ALT_STEP = 0.6;
 // ways, which runs half a column gap before the solutions' column.
 const CROSS = 24;
 const CROSS_COL = (BOX_W + 64 / 2 - CROSS / 2) / (BOX_W + 64);
+// A group heading spans the objective, solution and part columns (64 is the
+// gap between columns RelationDiagram uses).
 const WIDE = 3 * BOX_W + 2 * 64;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// 'operating_system' -> 'operating system'; null stays null.
 const slotWord = (k) => (k ? k.replace(/_/g, ' ') : null);
 
+// Keys for the page's `open` set. Exported so the page and the tests build
+// exactly the same strings.
 export const solKey = (oid, sid) => `sol:${oid}:${sid}`;
 export const altKey = (oid) => `alt:${oid}`;
 export const flatKey = (oid) => `flat:${oid}`;
@@ -65,6 +86,8 @@ export function partState(p) {
   return { tone, words: componentStatusLabel(p.component_type, s || 'unknown').toLowerCase() };
 }
 
+// Where a part lives, when it is not simply on this system: on a named
+// security system, or once for the whole organisation. Null otherwise.
 function partWhere(p) {
   if (p.part_location === 'service' && p.security_system) return `on ${p.security_system.name}`;
   if (p.part_location === 'organisation' || p.delivered_via === 'organisation') return 'once for the organisation';
@@ -84,6 +107,8 @@ export function solutionsShown(c, open) {
   return { shown: othersOpen ? [...inUse, ...others] : inUse, others, othersOpen };
 }
 
+// Confidentiality, integrity, availability, always in that order.
+// tripleWords({c:3,i:2,a:4}) -> 'C3 I2 A4'.
 const DIMS = ['c', 'i', 'a'];
 const tripleWords = (v) => DIMS.map((d) => `${d.toUpperCase()}${v[d]}`).join(' ');
 
@@ -103,12 +128,22 @@ export function bestEffect(controls, inherent) {
   return best;
 }
 
+/**
+ * Turns the grouped objectives into RelationDiagram nodes and links, plus one
+ * sentence (`label`) describing the whole picture for screen readers.
+ * Columns: [threat], objective, solution, part, "Best likelihood". Rows are
+ * counted as they are laid out: `row` is where the next box goes, and every
+ * objective takes as many rows as its unfolded solutions and parts need
+ * (`block`). Exported so the tests can check the layout without rendering.
+ */
 export function riskControlsNodes(groups, { open = new Set(), selected = null, inherent = { c: 5, i: 5, a: 5 }, threat = null, onSelect = () => {}, onToggle = () => {} } = {}) {
   const best = bestEffect(groups.flatMap((g) => g.rows), inherent);
   // With the threat, the picture reads as How bad is it? does: the threat on the
   // left fans out to its objectives, its own likelihood on its line.
+  // With a threat every column moves one to the right.
   const off = threat ? 1 : 0;
   const own = Math.max(inherent.c ?? 0, inherent.i ?? 0, inherent.a ?? 0) || null;
+  // The threat's own likelihood: the worst of C, I and A, or null if none set.
   let threatRow = null;
   // Where each best-effect objective's path leaves its block on the right (its
   // solution, or that solution's first part when unfolded), to run on into the
@@ -117,9 +152,12 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
   const nodes = [];
   const links = [];
   let row = 0;
+  // One phrase per objective, joined into the screen-reader label at the end.
   const sayAll = [];
 
   groups.forEach((g, gi) => {
+    // An empty group is left out, except "operational", whose empty state
+    // ("nothing in place") is itself worth saying.
     if (!g.rows.length && g.key !== 'operational') return;
     if (gi > 0 && nodes.length) row += 0.25;
     nodes.push({ id: `h-${g.key}`, col: off, row, w: WIDE, h: HEAD_H,
@@ -142,13 +180,18 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
       // "N other ways" (or the box folding them up) sits straight under the last
       // solution box, beside any parts unfolded from it.
       const solRows = heights.reduce((a, b) => a + b, 0);
+      // The row just below the last solution box (not its unfolded parts).
       const lastBoxEnd = shown.length ? solRows - heights[heights.length - 1] + 1 : 0;
       const block = Math.max(1, others.length && !othersOpen ? Math.max(solRows, lastBoxEnd + ALT_STEP) : solRows + flatH);
       const sel = selected === c.id;
       const lit = selected ? (sel ? { lit: 'var(--accent)' } : { faded: true }) : {};
+      // While one objective is chosen, its boxes and lines are lit and every
+      // other objective's are faded.
       // The value it carries: what it counts as now (a degraded one a rung
       // worse), or what it would bring the likelihood to once in place.
       const eff = effectiveContribution(c, inherent);
+      // `counts`: the objective is in place, so it counts towards the likelihood
+      // now. Otherwise `value` is the judged figure it would bring once in place.
       const counts = eff !== null;
       const value = counts ? eff : { c: c.probability_c, i: c.probability_i, a: c.probability_a };
       const p = counts ? Math.max(eff.c, eff.i, eff.a) : collapse(c);
@@ -181,6 +224,7 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
         // straight and carries the threat's own likelihood; the others branch off.
         const first = threatRow === null;
         if (first) threatRow = row;
+        // A dashed line: this objective does not count yet.
         links.push({ from: 'threat', to: oid, arrow: false, dashed: !counts, ...(g.key === 'excluded' ? { faded: true } : {}),
           ...strong, ...lit,
           ...(first && own ? { label: <span title={`The threat on its own: ${tripleWords(inherent)}`}><RatingChip value={own} scale="probability" variant="number" /></span> } : {}) });
@@ -206,6 +250,7 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
           ariaLabel: `Security solution ${s.name} for ${c.title}: ${state}.${canOpen ? ` ${unfolded ? 'Hide' : 'Show'} its ${plural(parts.length, 'part')}.` : ''}`,
           onClick: canOpen ? () => onToggle(key) : undefined });
         const path = s.in_use ? strong : {};
+        // Only the first (in-use) solution's path runs on to "Best likelihood".
         if (k === 0 && isBest) exits.push({ id: unfolded && parts.length ? `p-${c.id}-${s.id}-${parts[0].id}` : id, row: r, lit, chip });
         links.push({ from: oid, to: id, dashed: !s.in_use, ...path, ...lit, ...(k === 0 ? { label: chip } : {}) });
         if (unfolded) {
@@ -244,6 +289,8 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
           onClick: () => onToggle(altKey(c.id)) });
       }
 
+      // The objective has no security solution at all: one red box, which can
+      // unfold the components recorded against the objective.
       if (flat) {
         const id = `n-${c.id}`;
         const comps = c.components || [];
@@ -287,9 +334,12 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
   // risk's current likelihood), joined to the objectives setting it.
   const all = groups.flatMap((g) => g.rows);
   const { floor, deployedCount } = coverageDrivers(all, inherent);
+  // With nothing in place the best is the threat's own likelihood.
   const bestValue = deployedCount ? Math.max(...DIMS.map((d) => floor[d])) : own;
   const lowered = deployedCount > 0 && DIMS.some((d) => floor[d] < inherent[d]);
+  // Only when at least one objective was drawn.
   if (nodes.some((n) => n.id.startsWith('o-'))) {
+    // Level with the middle of the paths that run into it.
     const bestRow = exits.length ? exits.reduce((a, x) => a + x.row, 0) / exits.length : (threatRow ?? HEAD_STEP);
     const words = deployedCount ? tripleWords(floor) : null;
     nodes.push({ id: 'best', col: off + 3, row: bestRow, tone: lowered ? 'good' : 'bad', ...(lowered && !selected ? { lit: 'var(--green)' } : {}),
@@ -308,6 +358,8 @@ export function riskControlsNodes(groups, { open = new Set(), selected = null, i
   return { nodes, links, label };
 }
 
+// The component itself: computes the picture and draws it, or nothing when
+// there is nothing to draw.
 export function RiskControlsDiagram(props) {
   const { groups, ...opts } = props;
   const { nodes, links, label } = riskControlsNodes(groups, opts);

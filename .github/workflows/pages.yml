@@ -28,6 +28,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Copies the allow-listed pages to _site_src, builds them with Jekyll (a
+  # container action, x86 only — hence ubuntu-latest, never the self-hosted
+  # runners) and, on main with Pages switched on, uploads the result.
   build:
     name: build the documentation site
     runs-on: ubuntu-latest
@@ -47,6 +50,8 @@ jobs:
         if: github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'
         uses: actions/upload-pages-artifact@v3
 
+  # Publishes what `build` uploaded. The github-pages environment and the
+  # id-token permission are what actions/deploy-pages requires.
   deploy:
     name: publish to GitHub Pages
     if: github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'

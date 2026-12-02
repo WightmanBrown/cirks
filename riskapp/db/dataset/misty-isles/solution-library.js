@@ -8,7 +8,8 @@
 //
 //   CIRKS_PASSWORD=… node db/dataset/misty-isles/solution-library.js --base <api> [--as ciso@mig.local] [--dry-run]
 //
-// Runs after objective-solutions.js (install.js step 4b), through the API as the
+// Runs after objective-solutions.js (install.js step 5; corrected from "step
+// 4b": step 3b runs it with --components-only first), through the API as the
 // CISO, before any risk is assessed. Idempotent: a document, solution, objective
 // or part already there is left alone.
 //
@@ -48,10 +49,16 @@
 //       itself is degraded (the owner's, October 2026)
 // None of this moves a score: a pattern's fit is report only (v176), and every
 // part added here is in place, so no solution's state changes.
+//
+// Talks only to the API at --base; no database connection. Stops (exit 1) at
+// the first API error, most often 'component "X" is not in the library' or
+// 'security solution "X" is not in the library' — a step before it did not run
+// or a name was changed in one script and not the other.
 
 const args = process.argv.slice(2);
+// The value after a flag (undefined if the flag is the last argument).
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
-const BASE = opt('--base', 'http://localhost:3000/api/v1');
+const BASE = opt('--base', process.env.CIRKS_API_URL || 'http://localhost:3000/api/v1');
 const DRY = args.includes('--dry-run');
 // --components-only: section 1 alone (the documents, records, technology and
 // processes, and the renames). install.js runs it before objective-solutions.js,
@@ -59,6 +66,7 @@ const DRY = args.includes('--dry-run');
 // whose solutions add parts to some of objective-solutions.js's (2026-11-23).
 const COMPONENTS_ONLY = args.includes('--components-only');
 const AS = opt('--as', 'ciso@mig.local');
+// CIRKS_PASSWORD: the password of the --as account (default ciso@mig.local).
 const PASSWORD = process.env.CIRKS_PASSWORD;
 if (!PASSWORD) { console.error('Set CIRKS_PASSWORD to the password of the account this signs in as (--as).'); process.exit(1); }
 const { patternFor } = require('./solution-patterns');
@@ -115,7 +123,6 @@ const DOCUMENTS = [
 const TECHNOLOGY = [
   // "I see a backup is missing its security system" (owner): Azure Backup had nothing central.
   ['Azure Recovery Services vault', 'The Recovery Services vault that holds the Azure servers’ backups, with soft delete and immutability on.'],
-  // Brokered supplier access (owner, 2026-11-16): the equivalent of a KVM switch.
   // §11 (owner's answers T1-T19, 2026-11-23)
   ['Microsoft 365 email (Exchange Online)', 'MIG’s email, hosted in Microsoft 365.'],
   ['SPF, DKIM and DMARC records', 'The DNS records that let receiving mail servers check that mail claiming to be from MIG is genuine.'],
@@ -126,6 +133,8 @@ const TECHNOLOGY = [
   ['MIG CA Operation Ltd', 'The certificate authority that issues the certificates for MIG’s public services.'],
   ['GPS time source', 'The GPS-disciplined clock that Active Directory and PAN-OS take the time from.'],
   ['Syslog server', 'The central syslog server that applications and appliances send their logs to, alongside Wazuh.'],
+  // Brokered supplier access (owner, 2026-11-16): the equivalent of a KVM switch.
+  // (Comment moved here from above the §11 list, where it had become separated.)
   ['Supplier access gateway', 'The only route a supplier has to a sensitive MIG system: the supplier works through the gateway’s screen, keyboard and mouse and never connects to the system directly. Sessions are approved, watched and recorded.'],
 ];
 // Processes the library was missing (§10).
@@ -147,6 +156,8 @@ const EVERYONE = 'All desktop users';
 const IT_STAFF = 'Policy acknowledgements — IT and security staff';
 const AWARE = 'Security awareness completions (KnowBe4)';
 const KEPT = ['Microsoft Sharepoint', 'kept_in'];    // the ISMS lives in SharePoint
+// A P1 governing-document solution: the document, who it is for, the record
+// that shows they read it (optional), and where it is kept.
 const governing = (name, document, objectives, audience, record) => ({
   name, objectives, parts: [[document, 'document'], [audience, 'audience'], ...(record ? [[record, 'training_record']] : []), KEPT],
 });
@@ -328,16 +339,29 @@ const CHOICES = [['Prison Management System', 'Legacy system isolation', 'CIRKS1
 const RECORDED_ON = [['Power Generation', 'Accepts connections only from the supplier access gateway', 'operational']];
 
 // ── Plumbing ─────────────────────────────────────────────────────────────────
+// Headers for every API call (content type and the bearer token), set by signIn().
 let H;
 // Sign in, and sign in again when the 15-minute access token runs out: on a slow
 // machine (the CI runner) a step can outlast it (2026-11-17, step 3 failed with
 // "401 Access token expired" partway through).
+// Fills H, the headers every api() call sends. Throws "could not sign in as …"
+// when the password is wrong, the account is locked or held, or two-factor
+// sign-in is required (the response then has no access_token).
 async function signIn() {
   const login = await (await fetch(`${BASE}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ email: AS, password: PASSWORD }) })).json();
   if (!login.access_token) throw new Error(`could not sign in as ${AS}`);
   H = { 'content-type': 'application/json', authorization: `Bearer ${login.access_token}` };
 }
+// One API call as the signed-in account: returns the parsed JSON body ({} when
+// empty). In --dry-run only GETs are sent; a write is printed and returns {}.
+// A 401 signs in again and retries once. A 409 (conflict, "already exists") is
+// treated as success so a re-run is harmless; NOTE that this also hides a 409
+// that is a real refusal (e.g. status_follows_solution), whose body is then
+// returned as if the call had worked. Any other non-2xx throws
+// "<METHOD> <path> → <status> <error>", which stops the script (exit 1) and so
+// the install step. A non-JSON body (an HTML error page from a proxy) throws a
+// JSON SyntaxError instead.
 async function api(method, path, body, retried = false) {
   if (DRY && method !== 'GET') { console.log(`  [dry] ${method} ${path} ${body ? JSON.stringify(body) : ''}`); return {}; }
   const r = await fetch(`${BASE}${path}`, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
@@ -374,7 +398,7 @@ async function main() {
   for (const [name, description] of PROCESSES) {
     if (comps.some((c) => c.name === name)) continue;
     await api('POST', '/components', { component_type: 'process', name, description, status: 'operational' });
-    done.technology++;
+    done.technology++;   // counted with technology in the summary line
   }
   for (const [name, description] of PER_SYSTEM_TECHNOLOGY) {
     if (comps.some((c) => c.name === name)) continue;
@@ -408,6 +432,9 @@ async function main() {
   const solution = (name) => library.find((s) => s.name === name);
   const refresh = async () => { library = (await api('GET', '/controls/solutions')).solutions; };
 
+  // Add the parts a solution lacks. parts: [component, slot, location] with
+  // location defaulting to 'organisation'. A part already there (by component)
+  // is left as it is, even if its slot differs.
   async function addParts(s, parts) {
     const have = new Set((s.parts || []).map((p) => p.component_id));
     for (const [name, slot, location = 'organisation'] of parts) {
@@ -463,6 +490,9 @@ async function main() {
       done.objectives++;
     }
   }
+  // Accept the finding for a year. Not checked first: on a re-run the API
+  // refuses a second acceptance with 409, which api() treats as done. The
+  // summary counts these under "objectives".
   for (const [kind, ref, why] of DRY ? [] : ACCEPT_FINDINGS) {
     // A year from the build, so a training instance does not find it lapsed on day one.
     await api('POST', `/findings/${kind}/${objective(ref).id}/exceptions`,
@@ -496,7 +526,8 @@ async function main() {
     done.recorded++;
   }
 
-  // One read of the findings settles every system (v152).
+  // One read of the findings settles every system (v152): the server
+  // recalculates each system's security record, so statuses are current.
   if (!DRY) await api('GET', '/findings/component-record');
   console.log(`${DRY ? '[dry run] ' : ''}renamed ${done.renamed}; documents ${done.documents}; records ${done.records}; `
     + `technology ${done.technology}; solutions ${done.solutions}; objectives given a solution ${done.objectives}; `

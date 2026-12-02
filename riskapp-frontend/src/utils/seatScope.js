@@ -5,6 +5,11 @@
 // rows in their own department; everyone else writes across departments. When
 // department isolation is off there are no walls. The backend is authoritative —
 // this just hides edit affordances that would 403 on save.
+//
+// `departmentIsolation` comes from useAuth().departmentIsolation. Used by the
+// system, asset, service and supplier detail pages, FindingsPage and
+// FindingBanner. If an IAO/IAM is offered an edit that then fails with 403,
+// compare this rule with assertWriteScope on the server.
 
 const DEPT_SCOPED_ROLES = new Set([
   'information_asset_owner',
@@ -17,6 +22,7 @@ const DEPT_SCOPED_ROLES = new Set([
  * @param {string}  entityDeptId         the row's department_id
  * @returns {boolean}
  */
+// May this user change a row belonging to department `entityDeptId`?
 export function seatCanWrite(user, departmentIsolation, entityDeptId) {
   if (!departmentIsolation) return true;
   if (!DEPT_SCOPED_ROLES.has(user?.role)) return true;

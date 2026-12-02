@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/EntityKind.jsx — the "- system" / "- information asset" suffix on
+// a title. CLAUDE.md's title convention: every detail page h1 and every summary
+// card title ends with one, written in lowercase and singular.
+// Used by the summary cards (EntitySummaryCard, ThreatSummaryCard,
+// ImpactTableSummaryCard, CiaContributionTable) and most detail pages.
+// Props: kind — the words to show after the dash. No API calls.
 import styles from './EntityKind.module.css';
 
 /**

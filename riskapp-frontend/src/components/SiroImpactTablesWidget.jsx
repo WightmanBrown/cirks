@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SiroImpactTablesWidget.jsx — the SIRO dashboard tile "Impact
+// Tables": the impact tables the CISO (or another role) has published, each
+// with who published it and when, linking to the organisation's impact tables.
+// Highlighted while there is at least one.
+// Used by: pages/DashboardPage.jsx (the SIRO's widgets). No props.
+// API: getSiroPublishedImpactTables() -> GET /governance/siro/impact-tables/published,
+// { tables: [{ id, name, published_by_role, published_at }] }.
 import { useEffect, useState } from 'react';
 import { Link }                from 'react-router-dom';
 import { getSiroPublishedImpactTables } from '../api';
@@ -7,6 +15,7 @@ import styles from './SiroWidget.module.css';
 import tableStyles from './SiroImpactTablesWidget.module.css';
 import { HelpDot } from './HelpDot';
 
+// A date as e.g. "05 Nov 2026".
 function fmtDate(d) {
   return new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
@@ -16,6 +25,7 @@ export function SiroImpactTablesWidget() {
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
 
+  // Load once on mount; `cancelled` ignores a reply that lands after unmount.
   useEffect(() => {
     let cancelled = false;
 

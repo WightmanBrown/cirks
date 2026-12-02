@@ -2,17 +2,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
-// Baseline capability grants per role — the shipped default that reproduces the
-// historical route-guard contract. GENERATED from the v63 seed
-// (schema/v63_rbac_capabilities.sql); the resolver in permissions.js reads this
-// in-memory map. The DB table role_permissions is the admin-editable OVERRIDE
-// layer (wired in Phase 7); an integration test asserts this map and the DB seed
-// stay in sync. Regenerate with:
+// Baseline capability grants per role: which role may do what, as shipped.
+//
+// WHAT IT IS
+//   A plain data file, no code. Shape: { <role>: [ { key, scope }, ... ] }
+//     role   a value of the user_role enum (users.role, user_roles.role,
+//            api_keys.role), e.g. 'ciso', 'information_asset_manager'.
+//     key    a capability name, '<area>.<verb>' (e.g. 'risks.write',
+//            'reports.department'). Routes ask for one with
+//            requireCapability('<key>') or can(role, '<key>') in permissions.js.
+//     scope  'all_depts' = every department's rows; 'own_dept' = only rows in
+//            the caller's own department, and only when department isolation
+//            is switched on (org_config.department_isolation). The scope is
+//            returned by can(); the department filtering itself is done by the
+//            controllers and auth/scoping.js, not here.
+//   A role that is not listed, or a key missing from a role's list, is refused.
+//   Roles to note: 'soc_integration' is the role machine API keys get by
+//   default (auth/apiKeys.js) and holds only knowledge.enrich; 'soc_analyst' is
+//   a human read-only role.
+//
+// WHO READS IT
+//   * auth/permissions.js loads it into memory when the module is first
+//     required, so it is what applies in unit tests and whenever the database
+//     cannot be read.
+//   * db/seed.js copies it into the role_permissions table, but ONLY when that
+//     table is empty (a fresh install).
+//   * The integration tests (permissions.integration.test.js "drift guard")
+//     check this file and role_permissions in the test database hold exactly
+//     the same grants.
+//
+// SURPRISING, AND IMPORTANT WHEN CHANGING IT
+//   On a running install the role_permissions table wins: at start-up
+//   server.js calls permissions.refreshFromDb(), which REPLACES these grants
+//   with the table's rows (admins edit the table under /admin/rbac). So adding
+//   or removing a grant here does NOT change an existing install by itself:
+//   ship a numbered migration that inserts or deletes the matching
+//   role_permissions row as well (see db/migrations/0113_grant_knowledge_enrich.sql
+//   for an example), or the drift-guard test fails.
+//
+// History: first generated from the v63 seed (schema/v63_rbac_capabilities.sql);
+// it is now the source db/seed.js seeds from. To regenerate it from a database:
 //   psql -tAc "SELECT json_object_agg(role, caps ORDER BY role) FROM (SELECT role,
 //     json_agg(json_build_object('key',capability_key,'scope',scope) ORDER BY
 //     capability_key) AS caps FROM role_permissions GROUP BY role) t;"
-//
-// Shape: { <role>: [ { key, scope }, ... ] }
+// Entries inside a role are not strictly alphabetical; order does not matter.
 
 module.exports = {
   "admin": [

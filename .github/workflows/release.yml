@@ -7,6 +7,10 @@ name: Release
 # that version's section of CHANGELOG.md as its notes.
 #
 # The `if` keeps it from running on tags in the private CIRKS-dev.
+#
+# Both jobs run on GitHub's runners (ubuntu-latest). `image` must succeed before
+# `release` starts (needs: image), so a release page never points at an image
+# that was not published.
 
 on:
   push:
@@ -16,6 +20,10 @@ permissions:
   contents: read
 
 jobs:
+  # Builds the Dockerfile for both CPU types at once (QEMU emulates the one the
+  # runner is not, which makes the arm64 half slow) and pushes it. Logs in with
+  # the workflow's own GITHUB_TOKEN; `packages: write` is what lets it push.
+  # A failure in the build is the same failure `docker build .` gives locally.
   image:
     name: container image (amd64 + arm64)
     if: github.repository == 'WightmanBrown/cirks'
@@ -36,6 +44,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/wightmanbrown/cirks
+          # v1.2.3 is pushed as 1.2.3, 1.2 and latest. Note `latest` always
+          # follows the most recent TAG PUSHED, so tagging a patch to an older
+          # line (say v1.0.5 after v1.1.0) moves latest backwards.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -63,6 +74,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Release notes from CHANGELOG.md
+        # Fails with "CHANGELOG.md has no '## vX.Y.Z' section" when the heading
+        # is missing or written differently (it must be exactly "## " + the tag).
+        # ${GITHUB_REF_NAME#v} is the tag without its leading "v".
         run: |
           # The section from "## <tag>" up to the next "## ".
           awk -v tag="## ${GITHUB_REF_NAME}" '
@@ -79,6 +93,7 @@ jobs:
           **Container image:** \`ghcr.io/wightmanbrown/cirks:${GITHUB_REF_NAME#v}\`
           EOF
       - name: Create the release
+        # --verify-tag: refuse unless the tag already exists on GitHub.
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --title "CIRKS $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

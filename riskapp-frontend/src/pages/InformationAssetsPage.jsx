@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/InformationAssetsPage.jsx — the list of information assets (the
+// information the organisation holds, rated for confidentiality, integrity and
+// availability).
+//
+// URL: /assets. Query parameters (kept in the address so Back from an asset
+// returns to the same list): q (name search), the department scope filter's
+// parameter (see DepartmentScopeFilter) and the column sort (useUrlSortState).
+//
+// Who can see it: App.jsx only requires a signed-in user; the API (GET /assets,
+// capability assets.read) decides which rows come back, and returns an error for
+// roles without it, which is shown on the page. Information asset owners and
+// managers start scoped to their own department (DEPT_SCOPED below).
+// Who can add: the "+ New Asset" button shows for the roles in CAN_CREATE; the
+// API's assets.write capability is the real check when the new asset is saved.
+//
+// API calls: getAssets() -> GET /assets.
+// Built from: Shell, DepartmentScopeFilter, ViewModeToggle (business/expert
+// columns), SortableTh, AssetSummaryCard (the summary row under a clicked row).
 import { useState, useEffect, useMemo, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAssets } from '../api';
@@ -38,15 +56,27 @@ const ASSET_ACCESSORS = {
   risk:   (a) => a.max_risk_score,
 };
 
+// Risk level word (critical/high/medium/low, from scoreLevel) -> CSS class for its colour.
 const RISK_CLASS = { critical: styles.riskCritical, high: styles.riskHigh, medium: styles.riskMedium, low: styles.riskLow };
+// A coloured pill showing the asset's highest risk level; a dash when no risk
+// is scored against it yet. Props: level (a RISK_CLASS key, or null).
 function RiskPill({ level }) {
   if (!level) return <span className={styles.riskNone}>—</span>;
   return <span className={`${styles.riskPill} ${RISK_CLASS[level] ?? ''}`}>{level}</span>;
 }
 
+// Roles shown the "+ New Asset" button. This is a role list, not a capability
+// check; the API's assets.write capability decides whether the save succeeds.
+// DEPT_SCOPED roles see their own department by default (they can widen it).
 const CAN_CREATE  = new Set(['ciso', 'admin', 'security_consultant', 'information_asset_manager']);
 const DEPT_SCOPED = new Set(['information_asset_owner', 'information_asset_manager']);
 
+/**
+ * The page itself. No props.
+ * State: the loaded assets, loading/error flags, and the search text (q in the
+ * address, mirrored in `search`). Selection (the open summary row), sort and
+ * scroll position come from shared hooks so they survive Back.
+ */
 export function InformationAssetsPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -64,12 +94,16 @@ export function InformationAssetsPage() {
   const sortState = useUrlSortState();
   useScrollRestore(!loading);
 
+  // Business mode shows one Impact column; expert mode shows C, I and A separately.
   const viewMode = useViewMode();
   const isExpert = viewMode.isExpert;
 
   const canCreate   = CAN_CREATE.has(user?.role);
   const isDeptScoped = DEPT_SCOPED.has(user?.role);
 
+  // Load every asset the API lets this user see, once. canCreate in the list
+  // only re-runs it if the signed-in role changes. A failure shows the API's
+  // message (or a fallback) above the table.
   useEffect(() => {
     getAssets()
       .then(setAssets)
@@ -162,6 +196,7 @@ export function InformationAssetsPage() {
                   <tbody>
                     {sorted.map(a => {
                       const isSelected = selectedId === a.id;
+                      // colSpan for the summary row, so it stretches across the table.
                       const colCount   = 9 - (isExpert ? 0 : 2);
                       return (
                         <Fragment key={a.id}>

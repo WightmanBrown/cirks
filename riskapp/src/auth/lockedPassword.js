@@ -15,6 +15,13 @@
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 
+// Exports lockedPasswordHash(). Touches no table; the callers write the hash.
+
+/**
+ * A bcrypt hash of a fresh random password that is thrown away at once.
+ * cost: bcrypt's work factor (2^cost rounds), 12 by default. Returns a
+ * promise of the hash string ("$2b$12$...").
+ */
 // 32 random bytes as base64: 44 characters, well inside bcrypt's 72 bytes.
 async function lockedPasswordHash(cost = 12) {
   return bcrypt.hash(crypto.randomBytes(32).toString('base64'), cost);

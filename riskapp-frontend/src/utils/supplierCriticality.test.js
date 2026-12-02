@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Explaining where a supplier's criticality comes from.
+// Run this file alone: npx vitest run src/utils/supplierCriticality.test.js
 import { criticalityNarrative, dimensionsAt, listWords } from './supplierCriticality';
 
 const billing = { name: 'Billing and meter reading', impact_c: 4, impact_i: 4, impact_a: 3, impact: 4 };

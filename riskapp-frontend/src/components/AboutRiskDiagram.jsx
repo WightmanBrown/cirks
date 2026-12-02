@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AboutRiskDiagram.jsx — used by pages/RiskDetailPage.jsx, at the
+// head of its "About this risk" section. Draws through RelationDiagram, THE
+// box-and-stick diagram (CLAUDE.md). No API calls.
+//
+// Props: risk; onGo(section, anchorId) opens the section at a record's row.
 import { RelationDiagram } from './RelationDiagram';
 
 // "About this risk" as a picture (owner, 2026-11-19; docs/relation-diagrams.md):
@@ -16,12 +22,22 @@ import { RelationDiagram } from './RelationDiagram';
 //
 // `risk` is GET /risks/:id.
 
+// At most this many assets are drawn; the rest are one "N more" box.
 const MAX_ASSETS = 4;
+// 'C3 I2 A–' for a box's tag line (a dash for a dimension not rated).
 const cia = (c, i, a) => `C${c ?? '–'} I${i ?? '–'} A${a ?? '–'}`;
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
+// Shortens text to n characters with an ellipsis, so the rationale fits a box.
 const clip = (t, n) => (t && t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
 
+/**
+ * Builds the picture. Columns: assets (and the threat below them), system,
+ * the risk, then owner and review date. Returns { nodes, links, label } for
+ * RelationDiagram. Exported for the tests; `today` is a parameter so they
+ * can fix the date that decides "overdue".
+ */
 export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
+  // A click handler that opens About this risk at the given row.
   const go = (id) => () => onGo('about', id);
   const assets = [...(risk.system_assets || [])]
     .sort((x, y) => Math.max(y.c ?? 0, y.i ?? 0, y.a ?? 0) - Math.max(x.c ?? 0, x.i ?? 0, x.a ?? 0) || x.name.localeCompare(y.name));
@@ -51,6 +67,7 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
   nodes.push({ id: 'system', col: 1, row: mid, tag: `System · ${cia(risk.impact_c, risk.impact_i, risk.impact_a)}`,
     title: risk.system_name || 'No system', detail: risk.department_name, onClick: go('risk-system') });
 
+  // The threat goes under the assets and joins the risk box from below.
   const threatRow = stack + 0.25;
   nodes.push({ id: 'threat', col: 0, row: threatRow, kind: 'threat', tag: `Threat${risk.threat_category ? ` · ${risk.threat_category}` : ''}`,
     title: risk.threat_name, onClick: go('risk-threat') });
@@ -68,6 +85,7 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
     tone: risk.owner_name ? null : 'bad',
     detail: risk.owner_is_siro_fallback ? `the SIRO: ${risk.department_name || 'the department'} has no owner` : risk.department_name,
     onClick: go('risk-owner') });
+  // review_date is a calendar date; new Date() reads it as midnight UTC.
   const overdue = risk.review_date && new Date(risk.review_date) < today;
   nodes.push({ id: 'review', col: 3, row: mid + 0.6, tag: 'Review', tone: !risk.review_date ? 'quiet' : overdue ? 'bad' : null,
     title: day(risk.review_date) || 'No date set', detail: overdue ? 'overdue' : risk.created_at ? `created ${day(risk.created_at)}` : null,
@@ -81,6 +99,7 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
   return { nodes, links, label };
 }
 
+// The component: computes the picture and draws it.
 export function AboutRiskDiagram({ risk, onGo }) {
   const { nodes, links, label } = aboutRiskNodes(risk, onGo);
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

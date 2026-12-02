@@ -2,6 +2,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// /api/v1/threats — the threat catalogue (things that could go wrong, e.g.
+// "ransomware"), which threats are identified against which systems, and which
+// controls are known to mitigate each threat.
+//
+// Routes:
+//   GET    /threats                          list active threats (?q= &category=)
+//   GET    /threats/:id                      one threat + the systems it is identified on
+//   GET    /threats/:id/controls             controls linked to the threat (catalogue)
+//   POST   /threats/:id/controls             link a control      (controls.write)
+//   DELETE /threats/:id/controls/:controlId  unlink a control    (controls.write)
+//   POST   /threats/:id/systems              identify on a system (risks.write)
+//   DELETE /threats/:id/systems/:systemId    un-identify          (risks.write)
+//   POST   /threats                          create               (threats.write)
+//   PUT    /threats/:id                      edit (full replace)  (threats.write)
+//   DELETE /threats/:id                      archive (soft delete) (threats.write)
+//
+// threats.read: most roles. threats.write: admin, ciso, risk_analyst,
+// security_consultant (setup phase only). controls.write and risks.write:
+// admin, ciso, risk_analyst. Nothing here is department-scoped.
+//
+// Tables: writes threats, control_threats (control <-> threat catalogue) and
+// system_threats (threat identified on a system). Reads risks, systems,
+// departments, users, org_config, controls, system_controls, the views
+// v_control_status / v_control_reference, delivery_patterns and
+// delivery_pattern_objectives.
+//
+// Triggers worth knowing: changing a threat's probability_c/i/a fires
+// trg_threat_probability_signal (raises probability signals for the analysts);
+// deleting a control_threats row fires the v121 trigger that audits the unlink
+// and withdraws planned work. Only that DELETE uses withActor; the other
+// writes here are not attributed in audit_log. settleAfterWrite (below) runs
+// settle_system_security() after every successful write.
+//
+// The :id params are not checked by uuidParam: a malformed id is a database
+// error (500).
+//
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { requireCapability } = require('../../auth/permissions');
@@ -28,6 +64,10 @@ const canIdentify = requireCapability('risks.write');
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
+// Parse a likelihood from the request. Returns null for "not given" (undefined,
+// null or ''), undefined for an invalid value (callers turn that into a 400),
+// otherwise the whole number 1–5. parseInt is lenient: '2.7' gives 2 and '3x'
+// gives 3.
 function validateProbability(p) {
   if (p === undefined || p === null || p === '') return null;
   const n = parseInt(p);
@@ -36,6 +76,9 @@ function validateProbability(p) {
 }
 
 // ── GET /threats?q=&category= ────────────────────────────────────────────────
+// q matches name or description (case-insensitive, contains). category is not
+// validated: an unknown value is a database enum error (500).
+// Returns { threats: [...] } with usage_count = active risks on each threat.
 
 router.get('/', canView, async (req, res, next) => {
   try {
@@ -71,6 +114,8 @@ router.get('/', canView, async (req, res, next) => {
 });
 
 // ── GET /threats/:id ─────────────────────────────────────────────────────────
+// Returns the threat (active or archived) with probability_set_by_name,
+// usage_count and systems: [...] (see below). 404 when not found.
 
 router.get('/:id', canView, async (req, res, next) => {
   try {
@@ -111,6 +156,8 @@ router.get('/:id', canView, async (req, res, next) => {
               r.risk_score,
               r.validation_status,
               (r.id IS NOT NULL) AS assessed,
+              -- risk_c / risk_i / risk_a are the per-dimension scores
+              -- (likelihood x impact) the risks trigger keeps up to date.
               -- Where the risk sits on the grid: the dimension driving its score
               -- (as GET /systems/:id threats), for the threat's picture.
               CASE WHEN r.id IS NULL THEN NULL
@@ -119,6 +166,8 @@ router.get('/:id', canView, async (req, res, next) => {
               CASE WHEN r.id IS NULL THEN NULL
                    WHEN r.risk_c >= GREATEST(r.risk_i, r.risk_a) THEN sys.impact_c
                    WHEN r.risk_i >= r.risk_a THEN sys.impact_i ELSE sys.impact_a END AS grid_impact,
+              -- stale: identified, never assessed, and older than the longest
+              -- gap the organisation allows between SWG meetings.
               (r.id IS NULL
                 AND st.added_at < now() - make_interval(days => oc.meeting_max_interval_days)) AS stale,
               NOT EXISTS (SELECT 1 FROM risks rr
@@ -145,10 +194,14 @@ router.get('/:id', canView, async (req, res, next) => {
 // attach controls to risks (POST /risks/:id/controls writes both system_controls
 // and control_threats). Reusable as a source of suggestions in the risk-detail
 // mitigating-controls dialog and as a "what are my options?" view on the threat.
+// Returns { controls: [...] }, each with link_id + notes (the control_threats
+// row), its status and framework reference, on_systems (its state on each
+// active system the threat is identified on) and solutions (the security
+// solutions that can deliver it). 404 when the threat does not exist.
 router.get('/:id/controls', canView, async (req, res, next) => {
   try {
-    const { rows: t } = await query('SELECT id FROM threats WHERE id = $1', [req.params.id]);
-    if (!t.length) return res.status(404).json({ error: 'Threat not found.' });
+    const { rows: threatRows } = await query('SELECT id FROM threats WHERE id = $1', [req.params.id]);
+    if (!threatRows.length) return res.status(404).json({ error: 'Threat not found.' });
 
     const { rows } = await query(
       `SELECT c.id, c.title, c.control_type,
@@ -189,6 +242,10 @@ router.get('/:id/controls', canView, async (req, res, next) => {
 // Deliberately curate the catalogue from the threat side: declare that a control
 // mitigates this threat (writes control_threats). Mirrors POST /controls/:id/threats.
 // This is catalogue knowledge only — it does NOT deploy the control on any system.
+// Body: { control_id (required), notes? }. Returns 201 with the new link (the
+// same fields as a GET /:id/controls row, without on_systems/solutions).
+// 400 no control_id; 409 already linked (23505 unique violation); 404 unknown
+// control or threat (23503 foreign key violation).
 router.post('/:id/controls', canWriteControlLink, async (req, res, next) => {
   try {
     const { control_id, notes } = req.body || {};
@@ -223,6 +280,7 @@ router.post('/:id/controls', canWriteControlLink, async (req, res, next) => {
 // Remove a control from this threat's catalogue. NOTE: because a risk's mitigating
 // controls are derived as system_controls ∩ control_threats, removing the link
 // also stops the control surfacing as mitigating on risks for this threat.
+// Returns 204; 404 when there was no such link.
 router.delete('/:id/controls/:controlId', canWriteControlLink, async (req, res, next) => {
   try {
     // withActor so the 0121 trigger can attribute both the audit row and the
@@ -244,16 +302,20 @@ router.delete('/:id/controls/:controlId', canWriteControlLink, async (req, res, 
 // docs/threat-identification.md): a statement about exposure, typically made in
 // bulk across several systems by someone who will not be scoring it.
 // The pair becomes "identified, not yet assessed" until a risk exists for it.
+// Body: { system_id }. Returns 201 { system_id, system_name, assessed: false }.
+// 400 no system_id; 404 unknown threat or inactive/unknown system; 409 already
+// identified. An archived threat can still be identified (only existence is
+// checked). Not wrapped in withActor and not audited.
 router.post('/:id/systems', canIdentify, async (req, res, next) => {
   try {
     const { system_id } = req.body || {};
     if (!system_id) return res.status(400).json({ error: 'system_id is required.' });
 
-    const { rows: t } = await query('SELECT 1 FROM threats WHERE id = $1', [req.params.id]);
-    if (!t.length) return res.status(404).json({ error: 'Threat not found.' });
-    const { rows: s } = await query(
+    const { rows: threatRows } = await query('SELECT 1 FROM threats WHERE id = $1', [req.params.id]);
+    if (!threatRows.length) return res.status(404).json({ error: 'Threat not found.' });
+    const { rows: systemRows } = await query(
       'SELECT id, name FROM systems WHERE id = $1 AND is_active = TRUE', [system_id]);
-    if (!s.length) return res.status(404).json({ error: 'System not found.' });
+    if (!systemRows.length) return res.status(404).json({ error: 'System not found.' });
 
     const { rowCount } = await query(
       `INSERT INTO system_threats (system_id, threat_id, added_by)
@@ -263,7 +325,7 @@ router.post('/:id/systems', canIdentify, async (req, res, next) => {
     if (!rowCount) {
       return res.status(409).json({ error: 'This threat is already identified against that system.' });
     }
-    res.status(201).json({ system_id, system_name: s[0].name, assessed: false });
+    res.status(201).json({ system_id, system_name: systemRows[0].name, assessed: false });
   } catch (err) { next(err); }
 });
 
@@ -278,6 +340,8 @@ router.post('/:id/systems', canIdentify, async (req, res, next) => {
 // (POST /risks/:id/retire with 'no_longer_applies'), which keeps the trail
 // coherent. The mistake path therefore stays open exactly as long as it is
 // genuinely a mistake.
+// Returns 204. 409 { error, risk_id } when any risk (active or retired) exists
+// for the pair; 404 when the pair was not identified.
 router.delete('/:id/systems/:systemId', canIdentify, async (req, res, next) => {
   try {
     const { rows: risks } = await query(
@@ -303,6 +367,10 @@ router.delete('/:id/systems/:systemId', canIdentify, async (req, res, next) => {
 });
 
 // ── POST /threats ────────────────────────────────────────────────────────────
+// Body: { name, threat_category (both required), source? (default 'external'),
+// description?, reference_code?, probability_c/i/a? (1–5, default 3 each),
+// default_baseline_probability? (1–5 or empty), probability_notes? }.
+// Returns 201 { id }. 400 for invalid values; 409 for a duplicate name.
 
 router.post('/', canWrite, async (req, res, next) => {
   try {
@@ -366,6 +434,11 @@ router.post('/', canWrite, async (req, res, next) => {
 });
 
 // ── PUT /threats/:id ─────────────────────────────────────────────────────────
+// Same body as POST, but source is required here (no default). It is a FULL
+// replace: a field left out is cleared, and a likelihood left out is reset to
+// 3 — which counts as a probability change and fires the probability-signal
+// trigger. Returns 204. 400 invalid values; 404 unknown or archived threat;
+// 409 duplicate name.
 
 router.put('/:id', canWrite, async (req, res, next) => {
   try {
@@ -449,6 +522,8 @@ router.put('/:id', canWrite, async (req, res, next) => {
 // ── DELETE /threats/:id ──────────────────────────────────────────────────────
 // Soft-delete (is_active = FALSE). Refuses if any active risks reference this
 // threat — those risks would have to be archived first.
+// Returns 204; 409 while active risks use it; 404 unknown or already archived.
+// Its system identifications and control links are kept.
 
 router.delete('/:id', canWrite, async (req, res, next) => {
   try {

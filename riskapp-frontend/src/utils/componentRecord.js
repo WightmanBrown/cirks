@@ -5,9 +5,16 @@
 // answered, come first: without them the security architecture cannot tell what
 // the system needs (docs/system-security-view.md §8; v178 replaced the system
 // profile's groups with the pattern's slots).
+//
+// Input `f`: one row of GET /findings/component-record. Used by FindingsPage,
+// FindingBanner and FindingReason.
+
+// "PR.AA-01 Identities are managed" — or just the title when there is no code.
 export const objectiveName = (o) => (o.reference_code ? `${o.reference_code} ${o.title}` : o.title);
 
 // Each reason with the kind of pattern it is about (for PatternChip), or null.
+// Returns [{ pattern, text, objectives }]: `pattern` is 'template' or
+// 'solution' (which chip to show), `objectives` the named objectives, if any.
 export function componentRecordReasonItems(f) {
   if (!f) return [];
   const out = [];
@@ -45,6 +52,7 @@ export function componentRecordReasonItems(f) {
   return out;
 }
 
+// The same reasons as plain sentences, with any objectives named at the end.
 export function componentRecordReasons(f) {
   return componentRecordReasonItems(f).map(r => (r.objectives ? `${r.text}: ${r.objectives.map(objectiveName).join(', ')}` : r.text));
 }

@@ -5,7 +5,7 @@
 
 // Misty Isles — build a complete training instance in one command.
 //
-//   docker compose exec app node riskapp/db/dataset/misty-isles/install.js
+//   docker compose run --rm tools node riskapp/db/dataset/misty-isles/install.js
 //   node db/dataset/misty-isles/install.js [--base <api>]   # outside a container
 //
 // It ASKS for the administrator's password (hidden, twice, at least 12
@@ -14,8 +14,8 @@
 // is published here.
 //
 // Runs the pipeline in README.md, in order, against the database and API this
-// process is configured for (DATABASE_URL, JWT_ACCESS_SECRET — the app
-// container already has both):
+// process is configured for (DATABASE_URL, JWT_ACCESS_SECRET, CIRKS_API_URL —
+// the tools container has all three):
 //
 //   1. build.js            the architecture tier from the story, into a temporary
 //                          directory (the container's root filesystem is read-only)
@@ -47,24 +47,53 @@
 // It refuses a database that already holds an organisation: Misty Isles is for
 // a fresh, throwaway instance, never one with real data in it. Stops at the
 // first step that fails, and says which.
+//
+// Who runs it: a person setting up a training instance (docs/INSTALL.md), the
+// CI job "Misty Isles story check" before story-check.js, and the install
+// workflow. The CIRKS API must already be running and answering on --base:
+// steps 3–8 work through it. Steps 1, 2 and 9 and the empty-database check use
+// the database directly.
+//
+// Environment:
+//   ADMIN_PASSWORD     the administrator's password for an unattended run; when
+//                      unset it is asked for on the terminal (promptPassword.js).
+//                      Must pass the password policy (src/auth/passwordPolicy.js).
+//   PORT               the API's port for the default --base (default 3000).
+//   DATABASE_URL / DB_*  the database, as src/db/pool.js resolves them.
+//   JWT_ACCESS_SECRET  needed by story-cycle.js (step 8), which signs its own
+//                      tokens; inherited by every step from this process.
+// riskapp/.env is read too, without overriding what is already set.
+//
+// Each step is a separate Node process (spawnSync) with the console passed
+// through, so its own messages appear as it runs. The steps are given the
+// password as DEMO_PASSWORD (import.js) and CIRKS_PASSWORD (the API steps).
+//
+// If it stops part-way the database is half-built: there is no undo. Start
+// again from an empty database (in Docker: remove the volume, or drop and
+// re-create the database), because this script refuses one with departments.
 
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// The riskapp/ directory: every step is run from here, by a path relative to it.
 const RISKAPP = path.resolve(__dirname, '../../..');
 const args = process.argv.slice(2);
+// The value after a flag, e.g. opt('--base', dflt); dflt when absent or last.
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : dflt; };
 if (args.includes('--help') || args.includes('-h')) {
   console.log('Usage: node db/dataset/misty-isles/install.js [--base <api>]\n'
     + '  Asks for the administrator\'s password (or reads ADMIN_PASSWORD). Every other account is\n'
     + '  left with no usable password until the administrator sets one.\n'
-    + '  --base      the CIRKS API (default http://127.0.0.1:$PORT/api/v1)');
+    + '  --base      the CIRKS API (default $CIRKS_API_URL, else http://127.0.0.1:$PORT/api/v1)');
   process.exit(0);
 }
+// The one account left usable at the end (the Misty Isles administrator).
 const ADMIN_EMAIL = 'A.James@mig.local';
-const BASE = opt('--base', `http://127.0.0.1:${process.env.PORT || 3000}/api/v1`);
+// CIRKS_API_URL: set by the tools container (docker-compose.yml), where the app is
+// another container; inside the app's own machine the API is on 127.0.0.1.
+const BASE = opt('--base', process.env.CIRKS_API_URL || `http://127.0.0.1:${process.env.PORT || 3000}/api/v1`);
 
 require('dotenv').config({ path: path.join(RISKAPP, '.env') });
 const { pool, query } = require(path.join(RISKAPP, 'src/db/pool'));
@@ -72,9 +101,16 @@ const { lockedPasswordHash } = require(path.join(RISKAPP, 'src/auth/lockedPasswo
 const { resolvePassword } = require(path.join(RISKAPP, 'db/promptPassword'));
 const { assertPassword } = require(path.join(RISKAPP, 'src/auth/passwordPolicy'));
 
+// Run one step: `node --require waitWhenLimited.js <script> <scriptArgs>` from
+// riskapp/, with this process's environment plus `env`. Returns only when the
+// step succeeded; on any non-zero exit (or a crash, where status is null) it
+// prints which step failed and exits this process with 1. The step's own
+// output, printed above that line, says why.
 function step(n, label, script, scriptArgs, env = {}) {
   console.log(`\n[misty-isles] ── step ${n} of 9: ${label}`);
-  const r = spawnSync(process.execPath, [path.join(RISKAPP, script), ...scriptArgs], {
+  // Every step waits out the per-person request limit rather than failing on it (v193).
+  const r = spawnSync(process.execPath, ['--require', path.join(RISKAPP, 'db/dataset/waitWhenLimited.js'),
+    path.join(RISKAPP, script), ...scriptArgs], {
     cwd: RISKAPP, stdio: 'inherit', env: { ...process.env, ...env },
   });
   if (r.status !== 0) {
@@ -83,6 +119,9 @@ function step(n, label, script, scriptArgs, env = {}) {
   }
 }
 
+// Wait up to a minute (30 tries, 2 s apart) for the API's /health to answer
+// 200. Throws "the CIRKS API is not answering at …" otherwise: the app is not
+// running, or --base / PORT points at the wrong place.
 async function waitForApi() {
   const health = BASE.replace(/\/api\/v1\/?$/, '') + '/health';
   for (let i = 0; i < 30; i++) {
@@ -112,6 +151,7 @@ async function lockPersonas() {
 }
 
 (async () => {
+  // Safety latch: any department at all means this is not an empty database.
   const { rows: [{ n }] } = await query('SELECT count(*)::int AS n FROM departments');
   if (n > 0) {
     console.error(`[misty-isles] This database already has ${n} department(s). Misty Isles goes only into a`
@@ -122,6 +162,9 @@ async function lockPersonas() {
   assertPassword(PASSWORD);
   await waitForApi();
 
+  // build.js writes its CSVs into a fresh temporary directory (under /tmp, which
+  // is writable in the container), removed once import.js has loaded it. If a
+  // step before the removal fails, the directory is left behind.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'misty-isles-'));
   const pw = { DEMO_PASSWORD: PASSWORD, CIRKS_PASSWORD: PASSWORD };
   step(1, 'build the organisation from the story', 'db/dataset/misty-isles/build.js', ['--out', dir]);

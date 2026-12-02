@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/BoardCharts.jsx — HeatMap, StackedBar, TrendLine and Scatter, the
+// small charts of the report pages: pages/BoardSummaryPage.jsx,
+// DepartmentReportPage.jsx, SystemReportPage.jsx and CisoReportPage.jsx.
+// No API calls and no state: each draws what it is given.
+// CLAUDE.md: the heat map is RiskGrid (THE one grid); colours come from the
+// tokens via the CSS module, never a colour value in code.
 import { RiskGrid } from './RiskGrid';
 import styles from './BoardCharts.module.css';
 
@@ -9,12 +16,17 @@ import styles from './BoardCharts.module.css';
 
 // ── Heat map: the shared grid (RiskGrid) over the board's counts ─────────────
 // `grid[impact - 1][probability - 1]` is a count of risks.
+// label is both the visible caption and the accessible name.
 export function HeatMap({ grid, label }) {
   return <RiskGrid countAt={(i, p) => grid[i - 1][p - 1]} caption={label} ariaLabel={label} />;
 }
 
 // ── Stacked bar: one bar of parts with a legend in words ──────────────────────
 // parts: [{ label, value, tone: 'good' | 'warn' | 'bad' | 'neutral' }]
+// of — what is being counted ("risks"), for the accessible summary. Each part's
+// width is its share of the total (flex-grow); an all-zero bar is drawn empty.
+// The legend lists every part, zeros included, and is hidden from screen
+// readers because the bar's own label already says the same.
 export function StackedBar({ parts, of }) {
   const total = parts.reduce((a, p) => a + p.value, 0);
   const summary = parts.filter((p) => p.value > 0).map((p) => `${p.value} ${p.label}`).join(', ');
@@ -38,9 +50,16 @@ export function StackedBar({ parts, of }) {
 
 // ── Trend: lines over the monthly captures ────────────────────────────────────
 // series: [{ key, label, tone: 'series1' | 'series2', points: [{ period, value }] }]
+// period is 'YYYY-MM'. Every period present in any series gets a place along
+// the bottom; a series missing a month simply has no point there. The y axis
+// runs from 0 to the largest value (at least 1). Each series' latest value is
+// written at the end of its line.
 export function TrendLine({ series, height = 140 }) {
   const periods = [...new Set(series.flatMap((s) => s.points.map((p) => p.period)))].sort();
   const max = Math.max(1, ...series.flatMap((s) => s.points.map((p) => p.value)));
+  // Drawing area: W×H with margins Left, Right (room for the end labels), Top,
+  // Bottom (room for month names). x(i) places the i-th period (a single
+  // period sits in the middle); y(v) places a value.
   const W = 520, H = height, L = 34, R = 110, T = 10, B = 24;
   const x = (i) => L + (periods.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (periods.length - 1));
   const y = (v) => T + (H - T - B) * (1 - v / max);
@@ -85,18 +104,24 @@ export function TrendLine({ series, height = 140 }) {
 // much removed) is shaded and named, so the eye goes there first. Points at the same place are drawn as one dot
 // carrying every label (two objectives with the same gain on the same systems used to print over each other), and
 // the scale runs past the largest value so no dot or label sits on the edge (the rightmost label was cut to "C").
+// niceMax: a round axis maximum a little (15%) above the largest value. The
+// step is 2 up to 10 and 10 up to 100 (the two 10 branches give the same
+// answer); above that, half a power of ten.
 const niceMax = (v) => {
   const raw = Math.max(1, v * 1.15);
   const step = raw <= 10 ? 2 : raw <= 50 ? 10 : raw <= 100 ? 10 : 10 ** Math.floor(Math.log10(raw)) / 2;
   return Math.ceil(raw / step) * step;
 };
 
+// corner — optional words for the shaded top-left quarter.
 export function Scatter({ points, xLabel, yLabel, height = 220, corner }) {
   const W = 520, H = height, L = 40, R = 16, T = 12, B = 34;
   const maxX = niceMax(Math.max(...points.map((p) => p.x)));
   const maxY = niceMax(Math.max(...points.map((p) => p.y)));
   const x = (v) => L + ((W - L - R) * v) / maxX;
   const y = (v) => T + (H - T - B) * (1 - v / maxY);
+  // Group points by exact position, so points in the same place draw one dot
+  // with all their labels.
   const at = new Map();
   for (const p of points) {
     const k = `${p.x}|${p.y}`;
@@ -120,9 +145,12 @@ export function Scatter({ points, xLabel, yLabel, height = 220, corner }) {
       <text x={(L + W - R) / 2} y={H - 4} className={styles.axis} textAnchor="middle">{xLabel}</text>
       <text x={12} y={(T + H - B) / 2} className={styles.axis} textAnchor="middle" transform={`rotate(-90 12 ${(T + H - B) / 2})`}>{yLabel}</text>
       {groups.map((g) => {
+        // Labels of dots in the right third go on the left of the dot, so they
+        // are not cut off at the edge.
         const right = x(g.x) > W * 0.65;
         return (
           <g key={g.key}>
+            {/* An invisible larger circle carries the tooltip, so it is easier to hover. */}
             <circle cx={x(g.x)} cy={y(g.y)} r={10} fill="transparent">
               <title>{`${g.titles.join('; ')}: ${g.y} ${yLabel}, ${g.x} ${xLabel}`}</title>
             </circle>

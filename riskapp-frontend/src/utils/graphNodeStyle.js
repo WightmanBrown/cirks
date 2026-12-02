@@ -4,6 +4,9 @@
 // walkable knowledge graph (components/WalkableGraph.jsx). Component subtype
 // colours are reused from the canonical PPITF palette so a node reads the same
 // here as on the component pages.
+//
+// The `type` and `subtype` values are the node types GET /knowledge/graph
+// returns, so they must match the API.
 
 import { COMPONENT_COLORS } from './componentColors';
 import { resolveSheet } from './themeColours';
@@ -33,6 +36,7 @@ export const DETAIL_PATH = {
   overflow:  () => null,
 };
 
+// The legend's and tooltips' word for each node type.
 export const TYPE_LABELS = {
   service: 'Business Service',
   asset: 'Information Asset',
@@ -54,11 +58,13 @@ export const TYPE_SHAPES = {
   threat: 'ellipse', action: 'round-tag', control: 'octagon', component: 'roundrectangle',
 };
 
+// One legend line per component type, as [subtype, label].
 const COMPONENT_LEGEND = [
   ['people', 'People'], ['process', 'Process'], ['information', 'Policies & documents'],
   ['technology', 'Technology'], ['facility', 'Facility'],
 ];
 
+// Everything the graph's legend lists: each node type, then each component type.
 export const LEGEND_ITEMS = [
   ...['system', 'service', 'asset', 'risk', 'threat', 'action', 'control']
     .map((key) => ({ key, color: TYPE_COLORS[key], shape: TYPE_SHAPES[key], label: TYPE_LABELS[key] })),
@@ -67,6 +73,12 @@ export const LEGEND_ITEMS = [
   })),
 ];
 
+// The Cytoscape stylesheet: rules are applied in order, so the base `node`
+// rule comes first and the per-type rules after it override it. Colours are
+// turned from CSS token names into real values by resolveSheet at the end.
+// Only properties with "color" in their name are resolved: the
+// `font-family: var(--font-mono, …)` lines reach Cytoscape as written, and a
+// canvas cannot read a CSS variable.
 export function buildStylesheet() {
   const typeStyles = Object.entries(TYPE_COLORS).map(([type, c]) => ({
     selector: `node[type="${type}"]`,

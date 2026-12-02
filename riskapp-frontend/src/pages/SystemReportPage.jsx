@@ -1,5 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SystemReportPage.jsx
+ *
+ * One system's report, written for its Information Asset Manager (IAM)
+ * (docs/reporting-iam.md): the risks on it now and after committed work (M2),
+ * the information and services affected, the security actions helping it
+ * (M3), compliance with each standard switched on, on this system (M4), the
+ * value of what was spent and what to fund next (M5), the people needed to run
+ * it (M6), risk reduction over time (M7) and the decision record (M8).
+ * Printable: the Print button calls window.print(); parts marked
+ * data-print="hide" are left off the paper.
+ *
+ * URL: /reporting/systems/:id (linked from the system's page and from
+ * /reporting/systems, SystemsReportPage).
+ *
+ * Who: the route is open to any signed-in user; the page itself needs
+ * reports.department (admin, ciso, siro, risk_analyst for any department;
+ * IAM and IAO for their own) and shows CapabilityGate otherwise. The server
+ * answers 403 for an IAM or IAO asking about another department's system;
+ * that message is shown in the error box. "Record my view" on a decision
+ * needs decisions.record_view (IAO and IAM, own department).
+ *
+ * API: getSystemReport (GET /reports/systems/:id) — everything on the page,
+ *      derived on the server at the time of asking;
+ *      recordDecisionView (POST /risks/:id/decision-views).
+ *
+ * Built from: Shell, BackButton, HelpDot, SortableTh, CapabilityGate,
+ * CompletenessRing, HeatMap and TrendLine (BoardCharts), and RiskAnswerRow /
+ * RiskOpener / useRiskUnfold (a risk's row unfolds its answer in place).
+ * Borrows the board, CISO and department report stylesheets so the reports
+ * look alike.
+ */
 import { Fragment, useState, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { getSystemReport, recordDecisionView } from '../api';
@@ -18,20 +50,28 @@ import styles from './BoardSummaryPage.module.css';
 import rep from './CisoReportPage.module.css';
 import own from './DepartmentReportPage.module.css';
 
-// One system's report for its Information Asset Manager (docs/reporting-iam.md):
-// M2 risks, information and who is affected; M3 actions helping it; M4
-// compliance on this system; M5 value of spend and what to fund next; M7 risk
-// reduction over time; M8 the decision record. Printable.
+// M-numbers in the comments below are the report requirements in
+// docs/reporting-iam.md.
 
+// Small formatters: day = "5 Nov 2026"; month takes "YYYY-MM" and gives
+// "November 2026"; plural(3, 'risk') = "3 risks"; money = a number with
+// thousands separators (null stays null).
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const month = (p) => new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const money = (v) => (v == null ? null : Number(v).toLocaleString('en-GB'));
+// Lookup tables: an API code → [the words shown, the colour class].
+//   ANSWER — how a risk at or above the action threshold has been answered
+//   STATE  — how far a standard's requirement is met on this system
+// and code → words for WHY (what changed a risk score, risk_residual_history
+// source) and KIND (the kind of decision in the decision record).
 const ANSWER = { treated: ['Security action planned', rep.good], accepted: ['Formally accepted', rep.warn], nothing: ['No security action planned', rep.bad] };
 const STATE = { met: ['Met', rep.good], partial: ['Partly met', rep.warn], gap: ['Not met', rep.bad] };
 const WHY = { direct_edit: 'Assessment changed', action_verified: 'Security action completed', corrective_action: 'Corrective action' };
 const KIND = { validated: 'Validated', minuted: 'Minuted decision', accepted: 'Risk accepted', action_accepted: 'Action accepted' };
 
+// A titled report section with its help dot. Props: title, helpKey (the help
+// text key for the dot), children.
 function Panel({ title, helpKey, children }) {
   return (
     <section className={styles.panel}>
@@ -41,24 +81,35 @@ function Panel({ title, helpKey, children }) {
   );
 }
 
+// A risk score coloured by its band; '—' when there is none.
 function Score({ value }) {
   if (value == null) return <span className={styles.note}>—</span>;
   return <span className={`${rep.score} ${rep[`band_${scoreLevel(value)}`]}`}>{value}</span>;
 }
 
+// A coloured word from one of the lookup tables above. Props: map (ANSWER or
+// STATE), k (the code to look up).
 function Chip({ map, k }) {
   const [word, tone] = map[k];
   return <span className={`${rep.state} ${tone}`}>{word}</span>;
 }
 
+// An estimated cost in words, e.g. "5,000 one-off, 1,200 a year (for the
+// organisation)". c: { one_off, annual, basis }; null → "Not known".
 function costWords(c) {
   if (!c) return 'Not known';
   const parts = [c.one_off != null && `${money(c.one_off)} one-off`, c.annual != null && `${money(c.annual)} a year`].filter(Boolean);
   return `${parts.join(', ')}${c.basis === 'organisation' ? ' (for the organisation)' : ''}`;
 }
 
+// Sort order for the "Action planned or accepted" column: unanswered first.
 const ANSWER_ORDER = { nothing: 0, accepted: 1, treated: 2 };
 
+// M2: the two heat maps (now, and after the committed work), a ring of how
+// many risks at or above the action threshold are answered, and the risk
+// table. A risk's name unfolds its answer below it (useRiskUnfold keeps which
+// one is open). r is the whole report. Risks below the threshold have no
+// answer to sort by, so they sort as null (the end).
 function Picture({ r }) {
   const [openId, toggle] = useRiskUnfold();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(r.risks, { accessors: {
@@ -66,6 +117,7 @@ function Picture({ r }) {
     answered: (x) => (x.at_or_above_action ? ANSWER_ORDER[x.answer] : null),
   } });
   const sort = { sortKey, sortDir, onSort: toggleSort };
+  // t: the organisation's action threshold (risk appetite); h: headline counts.
   const t = r.thresholds.action;
   const h = r.headline;
   return (
@@ -109,6 +161,9 @@ function Picture({ r }) {
   );
 }
 
+// The information assets held on the system (with up to three of their
+// impact ratings) and the business services that use it; a service of
+// another department is labelled with that department.
 function Affected({ r }) {
   return (
     <Panel title="Who and what is affected" helpKey="iam.system.affected">
@@ -141,6 +196,9 @@ function Affected({ r }) {
   );
 }
 
+// M3: each security action touching the system: status, target, owner,
+// whether overdue, its items ("on <system>" for an item elsewhere) and the
+// risks it lowers.
 function Actions({ r }) {
   return (
     <Panel title="Security actions helping this system" helpKey="iam.system.actions">
@@ -169,6 +227,10 @@ function Actions({ r }) {
   );
 }
 
+// M4: one ring per standard switched on, for the requirements that apply on
+// this system. "Show the requirements not met" unfolds that standard's list
+// with each requirement's shortfalls. State: open = the standard code that is
+// unfolded (only one at a time), or null.
 function Compliance({ r }) {
   const [open, setOpen] = useState(null);
   if (!r.compliance.length) {
@@ -204,6 +266,10 @@ function Compliance({ r }) {
   );
 }
 
+// M5: what completed actions removed, the solutions in use with their
+// estimated costs, and the objectives not yet in place ranked by the risk
+// points they would remove. Only objectives someone has judged (points > 0)
+// can be ranked; the rest are counted in a sentence.
 function Value({ r }) {
   const v = r.value;
   const judged = v.to_fund.filter((f) => f.points > 0);
@@ -216,6 +282,8 @@ function Value({ r }) {
       )}
       <p className={styles.note}>
         {plural(v.in_place.length, 'security solution')} deliver{v.in_place.length === 1 ? 's' : ''} objectives here.
+        {/* The same solution can appear more than once in in_place; the Map keyed by
+            pattern_id lists each costed solution once. */}
         {v.in_place.some((s) => s.cost_basis) ? ' Estimated costs: ' + [...new Map(v.in_place.filter((s) => s.cost_basis).map((s) => [s.pattern_id, s])).values()]
           .map((s) => `${s.name}, ${costWords({ one_off: s.cost_one_off, annual: s.cost_annual, basis: s.cost_basis })}`).join('; ') + '.'
           : ' None has an estimated cost yet; give one on the solution’s page.'}
@@ -254,10 +322,14 @@ function Value({ r }) {
   );
 }
 
+// M7: the monthly count of risks at or above the threshold (from the monthly
+// captures), plus this month from the live figures if no capture exists yet,
+// and the score changes of the last year (first 20 listed).
 function Improvement({ r }) {
   const t = r.thresholds.action;
   const imp = r.improvement;
   const points = imp.trend.map((s) => ({ period: s.period, v: s.summary.at_or_above_action }));
+  // "YYYY-MM" of the report's own date.
   const now = r.generated_at.slice(0, 7);
   if (!points.some((p) => p.period === now)) points.push({ period: now, v: r.headline.at_or_above_action });
   const down = imp.changes.filter((c) => c.direction === 'down').length;
@@ -282,6 +354,9 @@ function Improvement({ r }) {
 // A recorded view on a decision (v173, decision 5): dated and signed, never
 // changes the decision, and cannot be edited or removed — a correction is a
 // new view. Offered to the department's IAO and IAM.
+// Props: d (one decision row, with its views), canRecord (show "Record my
+// view"), onRecorded (reload the report after saving). State: open (the form
+// is showing), body (the text), busy, error (the API's message).
 function Views({ d, canRecord, onRecorded }) {
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState('');
@@ -322,6 +397,10 @@ function Views({ d, canRecord, onRecorded }) {
   </>;
 }
 
+// M8: every decision on this system's risks — validated, minuted (with who
+// from the department was present), accepted (with whether today's score is
+// still within the accepter's authority), action accepted — and the views
+// recorded on each.
 function Decisions({ r, canRecord, onRecorded }) {
   return (
     <Panel title="The decision record" helpKey="iam.system.decisions">
@@ -386,6 +465,9 @@ function People({ r }) {
   );
 }
 
+// The page. State: r (the report, null while it is produced), error. The
+// report is fetched once per system id; after a view is recorded it is
+// fetched again (load).
 export function SystemReportPage() {
   const { id } = useParams();
   const { hasCapability } = useAuth();

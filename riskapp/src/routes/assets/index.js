@@ -2,6 +2,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// /api/v1/assets — information assets: the kinds of information an organisation
+// holds (e.g. "patient records"), each owned by a department and rated for
+// impact. Their C/I/A ratings feed the systems that hold them and every risk on
+// those systems.
+//
+// Routes:
+//   GET    /assets                              list (dept-scoped for IAM/IAO; ?mine=1)
+//   POST   /assets                              create
+//   GET    /assets/:id                          one asset, with services, ratings, risks
+//   PUT    /assets/:id                          edit (full replace of the editable fields)
+//   PUT    /assets/:id/rate                     save impact-table ratings, re-derive C/I/A
+//   DELETE /assets/:id                          deactivate (soft delete)
+//   GET    /assets/:id/suggested-impact-tables  tables its neighbours are rated against
+//   POST   /assets/:id/impact-tables            link tables, unrated
+//   DELETE /assets/:id/impact-tables/:tid       unlink a table that has no rating yet
+//
+// Capabilities: assets.read (most roles; IAM/IAO own_dept), assets.write
+// (admin, ciso, IAM own_dept, security_consultant during setup), assets.delete
+// (admin, ciso).
+//
+// Tables: writes information_assets and asset_impact_ratings. Reads departments,
+// users, system_assets, systems, business_service_systems, business_services,
+// risks, threats, impact_tables and their level tables, v_asset_rating_findings,
+// security_actions, exceptions.
+//
+// Department scoping: the list is filtered for IAM/IAO when isolation is on.
+// PUT /:id, PUT /:id/rate and DELETE /:id call assertWriteScope (the asset must
+// be in the caller's department). POST /, GET /:id and the impact-table link
+// routes do NOT check the department — see the notes on each.
+//
+// Triggers: changing C/I/A (through recomputeAssetCia) re-derives the impact
+// of the systems and services that hold the asset, and so the risk scores;
+// changing is_active re-derives the services' impact. Writes wrapped in withActor are attributed in the audit triggers
+// (accountability changes v106, ratings v192); DELETE /:id is not wrapped.
+//
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { requireCapability, isDepartmentIsolationEnabled } = require('../../auth/permissions');
@@ -17,6 +52,7 @@ const canView   = requireCapability('assets.read');
 const canCreate = requireCapability('assets.write');
 const canAdmin  = requireCapability('assets.delete');
 
+// Roles whose list is limited to their own department when isolation is on.
 const DEPT_SCOPED = new Set(['information_asset_manager', 'information_asset_owner']);
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -27,6 +63,10 @@ const { recomputeAssetCia } = require('./recomputeAssetCia');
 
 
 // ── GET /assets ─────────────────────────────────────────────────────────────
+// Query: ?mine=1 (or true) — only the caller's department's assets (plus shared).
+// Returns an array of ACTIVE assets, ordered by department then name, each with
+// owner/manager (stored assignment), the department's role-holders (iao_name,
+// iam_name), service_count, rating completeness and max_risk_score.
 
 router.get('/', canView, async (req, res, next) => {
   try {
@@ -43,8 +83,8 @@ router.get('/', canView, async (req, res, next) => {
     const mineOnly = req.query.mine === '1' || req.query.mine === 'true';
 
     if (mineOnly || (isDepartmentIsolationEnabled() && DEPT_SCOPED.has(role))) {
-      const { rows: u } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
-      const deptId = u[0]?.department_id;
+      const { rows: userRows } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
+      const deptId = userRows[0]?.department_id;
       // No department means you own nothing, which is not the same as all.
       if (!deptId) return res.json([]);
       // own dept OR shared — matches the systems list (v67) and the seat model.
@@ -113,6 +153,7 @@ router.get('/', canView, async (req, res, next) => {
       LEFT JOIN business_service_systems bss ON bss.system_id = sa_svc.system_id
       LEFT JOIN business_services bs_svc ON bs_svc.id = bss.service_id
                 AND (ia.department_id = bs_svc.department_id OR ia.is_shared)
+      -- rl: the highest active risk score on any system holding the asset.
       LEFT JOIN LATERAL (
         SELECT MAX(r.risk_score) AS max_risk_score
         FROM system_assets sa
@@ -129,6 +170,11 @@ router.get('/', canView, async (req, res, next) => {
 });
 
 // ── POST /assets ─────────────────────────────────────────────────────────────
+// Body: { name, department_id (both required), description?, owner_user_id?,
+// managed_by_user_id?, rating_notes?, is_shared? }. Returns 201 { id }.
+// 400 when name or department_id is missing.
+// department_id is NOT checked against the caller's own department, so an IAM
+// (whose assets.write is own_dept) can create an asset in another department.
 
 router.post('/', canCreate, async (req, res, next) => {
   try {
@@ -138,8 +184,6 @@ router.post('/', canCreate, async (req, res, next) => {
     } = req.body;
     if (!name?.trim())   return res.status(400).json({ error: 'name is required.' });
     if (!department_id)  return res.status(400).json({ error: 'department_id is required.' });
-
-    await query('BEGIN');
 
     // Owner (IAO) defaults to the department's Information Asset Owner — the
     // user holding that ROLE in the department, not `departments.owner_user_id`,
@@ -155,7 +199,10 @@ router.post('/', canCreate, async (req, res, next) => {
     // C/I/A are derived from per-impact-table ratings (recomputeAssetCia), never
     // set directly on create. A new asset is unrated (NULL) until rated against
     // its impact tables.
-    const { rows } = await query(
+    // withActor, not query('BEGIN') on the pool (which ran BEGIN and COMMIT on
+    // whichever connections came free — no transaction at all): one real
+    // transaction, and the accountability audit (v106) names the creator.
+    const { rows } = await withActor(req.user.id, (db) => db.query(
       `INSERT INTO information_assets
          (name, description, department_id,
           owner_user_id, managed_by_user_id, rating_notes, is_shared)
@@ -165,22 +212,31 @@ router.post('/', canCreate, async (req, res, next) => {
         name.trim(), description || null, department_id,
         ownerId, managerId, rating_notes || null, is_shared === true,
       ]
-    );
+    ));
     const assetId = rows[0].id;
 
       // service_ids on create removed in v104: a service is composed of
       // SYSTEMS, so an asset joins a service by being placed in one of its
       // systems. Nothing to link from here.
 
-    await query('COMMIT');
     res.status(201).json({ id: assetId });
   } catch (err) {
-    await query('ROLLBACK').catch(() => {});
     next(err);
   }
 });
 
 // ── GET /assets/:id ──────────────────────────────────────────────────────────
+// Returns one asset (active or not) with JSON arrays built in SQL:
+//   linked_services — services reaching it through its systems, with the
+//                     system ids each goes through
+//   impact_ratings  — each linked impact table, its level statements and this
+//                     asset's rating on it
+//   risk_paths      — the worst active risk per (system, threat) on its systems
+//   linked_systems  — every active system holding it
+//   rating_finding / rating_action / rating_exception — the "ratings incomplete"
+//                     finding, and the open action or active acceptance answering it
+// 404 when not found. No department check: any role with assets.read can open
+// any asset by id, even with isolation on.
 
 router.get('/:id', canView, async (req, res, next) => {
   try {
@@ -329,6 +385,14 @@ router.get('/:id', canView, async (req, res, next) => {
 });
 
 // ── PUT /assets/:id ──────────────────────────────────────────────────────────
+// Body: { name, department_id (both required), description, owner_user_id,
+// managed_by_user_id, rating_notes, is_active?, is_shared? }.
+// Text and owner fields are a full replace: one left out is cleared to NULL
+// (unlike POST, owner/manager do not default to the department's IAO/IAM).
+// Returns 204. 400 missing name/department_id; 403/404 from assertWriteScope
+// (the asset must be in the caller's department); 404 not found.
+// assertWriteScope checks the asset's CURRENT department only, so an IAM can
+// move one of their assets into another department.
 
 router.put('/:id', canCreate, async (req, res, next) => {
   try {
@@ -372,6 +436,11 @@ router.put('/:id', canCreate, async (req, res, next) => {
 });
 
 // ── PUT /assets/:id/rate ──────────────────────────────────────────────────────
+// Body: { ratings: [{ impact_table_id, level (1–5), c_level?, i_level?, a_level?,
+// c_dropped?, i_dropped?, a_dropped? }] }. Each rating is upserted (one row per
+// asset + table), then the asset's C/I/A is re-derived. Tables not in the list
+// keep their existing rating. Returns 204. 400 when ratings is not an array or
+// a rating lacks a table id or a 1–5 level; 403/404 from assertWriteScope.
 
 router.put('/:id/rate', canCreate, async (req, res, next) => {
   try {
@@ -379,49 +448,53 @@ router.put('/:id/rate', canCreate, async (req, res, next) => {
     const { ratings } = req.body;
     if (!Array.isArray(ratings)) return res.status(400).json({ error: 'ratings array is required' });
 
-    for (const r of ratings) {
-      if (!r.impact_table_id || !r.level || r.level < 1 || r.level > 5)
+    for (const rating of ratings) {
+      if (!rating.impact_table_id || !rating.level || rating.level < 1 || rating.level > 5)
         return res.status(400).json({ error: 'each rating needs impact_table_id and level 1–5' });
     }
 
-    await query('BEGIN');
+    // One real transaction (the pool BEGIN was none), the ratings audited with
+    // the person (v192), and the derived C/I/A recomputed inside it.
+    await withActor(req.user.id, async (db) => {
+      for (const rating of ratings) {
+        await db.query(
+          `INSERT INTO asset_impact_ratings
+             (asset_id, impact_table_id, rated_level,
+              c_level, i_level, a_level,
+              c_dropped, i_dropped, a_dropped, rated_by, rated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+           ON CONFLICT (asset_id, impact_table_id)
+           DO UPDATE SET rated_level = EXCLUDED.rated_level,
+                         c_level     = EXCLUDED.c_level,
+                         i_level     = EXCLUDED.i_level,
+                         a_level     = EXCLUDED.a_level,
+                         c_dropped   = EXCLUDED.c_dropped,
+                         i_dropped   = EXCLUDED.i_dropped,
+                         a_dropped   = EXCLUDED.a_dropped,
+                         rated_by    = EXCLUDED.rated_by,
+                         rated_at    = now()`,
+          [
+            req.params.id, rating.impact_table_id, rating.level,
+            rating.c_level ?? null, rating.i_level ?? null, rating.a_level ?? null,
+            rating.c_dropped ?? false, rating.i_dropped ?? false, rating.a_dropped ?? false,
+            req.user.id,
+          ]
+        );
+      }
 
-    for (const r of ratings) {
-      await query(
-        `INSERT INTO asset_impact_ratings
-           (asset_id, impact_table_id, rated_level,
-            c_level, i_level, a_level,
-            c_dropped, i_dropped, a_dropped, rated_by, rated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
-         ON CONFLICT (asset_id, impact_table_id)
-         DO UPDATE SET rated_level = EXCLUDED.rated_level,
-                       c_level     = EXCLUDED.c_level,
-                       i_level     = EXCLUDED.i_level,
-                       a_level     = EXCLUDED.a_level,
-                       c_dropped   = EXCLUDED.c_dropped,
-                       i_dropped   = EXCLUDED.i_dropped,
-                       a_dropped   = EXCLUDED.a_dropped,
-                       rated_by    = EXCLUDED.rated_by,
-                       rated_at    = now()`,
-        [
-          req.params.id, r.impact_table_id, r.level,
-          r.c_level ?? null, r.i_level ?? null, r.a_level ?? null,
-          r.c_dropped ?? false, r.i_dropped ?? false, r.a_dropped ?? false,
-          req.user.id,
-        ]
-      );
-    }
-
-    await recomputeAssetCia(req.params.id, req.user.id);
-    await query('COMMIT');
+      await recomputeAssetCia(req.params.id, req.user.id, db);
+    });
     res.status(204).end();
   } catch (err) {
-    await query('ROLLBACK').catch(() => {});
     next(err);
   }
 });
 
 // ── DELETE /assets/:id ────────────────────────────────────────────────────────
+// Soft delete: sets is_active = FALSE; the row and its ratings stay. The
+// is_active change fires the service-impact trigger. Not wrapped in withActor,
+// so any audit row a trigger writes has no actor. Returns 204; 403/404 from
+// assertWriteScope; 404 not found. Deactivating twice still returns 204.
 
 router.delete('/:id', canAdmin, async (req, res, next) => {
   try {
@@ -442,6 +515,11 @@ router.delete('/:id', canAdmin, async (req, res, next) => {
 // POST /systems/:id/information-assets to place the asset, and
 // POST /services/:id/systems to compose the service.
 
+// ── GET /assets/:id/suggested-impact-tables ──────────────────────────────────
+// Impact tables that OTHER assets on the same systems are linked to, and this
+// asset is not. Returns an array of { id, name, scope, department_id,
+// department_name, mandatory }; ORDER BY scope DESC puts 'organisation' before
+// 'department'. An asset on no system gets an empty list.
 router.get('/:id/suggested-impact-tables', canView, async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -472,6 +550,10 @@ router.get('/:id/suggested-impact-tables', canView, async (req, res, next) => {
 // ── POST /assets/:id/impact-tables ───────────────────────────────────────────
 // Link one or more impact tables to the asset (rated_level = NULL → "linked but
 // unrated"). They then appear in the rating panel ready to be rated.
+// Body: { table_ids: [uuid, ...] }. Already-linked tables are skipped.
+// Returns 204; 400 when table_ids is missing or empty. An unknown table or
+// asset id fails the foreign key (500). No assertWriteScope here, so the
+// department wall does not apply to linking.
 
 router.post('/:id/impact-tables', canCreate, async (req, res, next) => {
   try {
@@ -479,18 +561,17 @@ router.post('/:id/impact-tables', canCreate, async (req, res, next) => {
     if (!Array.isArray(table_ids) || !table_ids.length)
       return res.status(400).json({ error: 'table_ids array is required.' });
 
-    await query('BEGIN');
-    for (const tid of table_ids) {
-      await query(
-        `INSERT INTO asset_impact_ratings (asset_id, impact_table_id)
-         VALUES ($1, $2) ON CONFLICT (asset_id, impact_table_id) DO NOTHING`,
-        [req.params.id, tid]
-      );
-    }
-    await query('COMMIT');
+    await withActor(req.user.id, async (db) => {
+        for (const tid of table_ids) {
+          await db.query(
+            `INSERT INTO asset_impact_ratings (asset_id, impact_table_id)
+             VALUES ($1, $2) ON CONFLICT (asset_id, impact_table_id) DO NOTHING`,
+            [req.params.id, tid]
+          );
+        }
+    });
     res.status(204).end();
   } catch (err) {
-    await query('ROLLBACK').catch(() => {});
     next(err);
   }
 });
@@ -498,6 +579,9 @@ router.post('/:id/impact-tables', canCreate, async (req, res, next) => {
 // ── DELETE /assets/:id/impact-tables/:tid ────────────────────────────────────
 // Unlink an impact table from the asset. Only permitted while unrated, so a
 // rating is never silently discarded.
+// Returns 204. 409 when nothing was deleted, which also covers "that table was
+// never linked" — that case is reported as "Table is rated" too. No
+// assertWriteScope here either.
 
 router.delete('/:id/impact-tables/:tid', canCreate, async (req, res, next) => {
   try {

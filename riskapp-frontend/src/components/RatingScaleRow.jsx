@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/RatingScaleRow.jsx — the read-only word ladder ("Minimal (1)
+// Minor (2) Major (3) …") with the chosen rung lit. Used by CiaTable,
+// ThreatSummaryCard, pages/ThreatDetailPage.jsx and pages/RiskDetailPage.jsx in
+// business view. Props: value, scale ('impact' | 'probability' | 'risk').
+// No API calls; the words and bands come from utils/ratingScale.js.
 import { RISK_BANDS, riskWord, scaleLabels, bandRange } from '../utils/ratingScale';
 import { RatingChip } from './RatingChip';
 import styles from './RatingScaleRow.module.css';
@@ -19,6 +25,8 @@ import styles from './RatingScaleRow.module.css';
  */
 export function RatingScaleRow({ value, scale }) {
   if (scale === 'risk') {
+    // The band word for this score (null when the score is not set): the rung
+    // whose label matches is drawn as the coloured chip.
     const selected = riskWord(value);
     return (
       <span className={styles.row} role="img" aria-label={selected ? `${selected} risk` : 'risk not set'}>
@@ -33,6 +41,7 @@ export function RatingScaleRow({ value, scale }) {
     );
   }
 
+  // scaleLabels already carries the position, e.g. "Major (4)".
   const words = scaleLabels(scale);
   return (
     <span className={styles.row} role="img" aria-label={`${value} of ${words.length}`}>

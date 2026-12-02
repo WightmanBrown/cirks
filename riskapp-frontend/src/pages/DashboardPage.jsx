@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
-/**
- * pages/DashboardPage.jsx
- *
- * Personal dashboard — landing page for all authenticated roles.
- * Renders a widget grid scoped to the user's active role.
- * Widget content is stubbed for non-CISO roles — filled out as slices are built.
- * Role switcher lives in Shell — not rendered here.
- */
+//
+// pages/DashboardPage.jsx — the personal dashboard, the landing page after sign-in.
+// URL: /dashboard. Who: any signed-in user (plain ProtectedRoute in App.jsx).
+// It shows a set of widgets chosen by the user's ACTIVE role (user.role, which
+// changes when they switch role in Shell; the role switcher is not here).
+// Nothing is edited on this page itself; each widget fetches its own data, and
+// the API decides what each one may see. The only thing a user changes here is
+// the widget layout, which DashboardGrid saves (getDashboardLayout /
+// putDashboardLayout, GET/PUT on the user's dashboard layout).
+// This page makes no API calls of its own.
+// Built from: Shell, DashboardGrid (the draggable grid), the *Widget components
+// listed in ROLE_WIDGETS, StubWidget (a placeholder), and the admin-only
+// TwoFactorOffBanner and LogShippingBanner plus SignInNotice above the grid.
 import { useAuth }              from '../context/AuthContext';
 import { Shell }                from '../components/Shell';
 import { RiskHeatmapWidget }    from '../components/RiskHeatmapWidget';
@@ -33,11 +38,17 @@ import { SecretaryActionProgressWidget } from '../components/SecretaryActionProg
 import { SwgSummaryWidget }              from '../components/SwgSummaryWidget';
 import { GoOperationalWidget }           from '../components/GoOperationalWidget';
 import { DashboardGrid }                 from '../components/DashboardGrid';
+import { TwoFactorOffBanner }            from '../components/TwoFactorOffBanner';
+import { LogShippingBanner }             from '../components/LogShipping';
+import { SignInNotice }                 from '../components/SignInNotice';
 import styles from './DashboardPage.module.css';
 import { HelpDot } from '../components/HelpDot';
 
 // ── Stub widget ───────────────────────────────────────────────────────────────
 
+// A placeholder card with a "COMING SOON" badge, for a widget not built yet.
+// Props: title, description (the body text), helpKey (optional help dot),
+// helpPlacement (where the help pop-up opens). No state.
 function StubWidget({ title, description, helpKey, helpPlacement = 'bottom' }) {
   return (
     <div className={styles.widget}>
@@ -53,6 +64,10 @@ function StubWidget({ title, description, helpKey, helpPlacement = 'bottom' }) {
 // ── Widget registry ───────────────────────────────────────────────────────────
 // Replace StubWidget entries with real components as slices are built.
 
+// Role key (as in user.role) → that role's widgets in their default order.
+// Each element's key is the widget's identity in DashboardGrid: a user's saved
+// layout is stored against these keys, so renaming one loses that widget's
+// saved position. A key need only be unique within its role's list.
 const ROLE_WIDGETS = {
   ciso: [
     <MyActionsWidget            key="my-actions" />,
@@ -124,6 +139,8 @@ const ROLE_WIDGETS = {
   ],
 };
 
+// The widgets for a role; a role missing from ROLE_WIDGETS (or no role yet)
+// gets a single placeholder card.
 function getWidgets(role) {
   return ROLE_WIDGETS[role] ?? [
     <StubWidget key="default" title="Dashboard" helpKey="widget.dashboard_stub" description="Your widgets will appear here." />,
@@ -132,6 +149,8 @@ function getWidgets(role) {
 
 // ── Role display label ────────────────────────────────────────────────────────
 
+// The heading under the user's name: the role's display name (or the raw role
+// key if it has none), followed by the user's department if they have one.
 function roleLabel(role, user) {
   const labels = {
     ciso:                      'CISO',
@@ -154,6 +173,8 @@ function roleLabel(role, user) {
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 
+// The page. No props, no state of its own: everything comes from the signed-in
+// user in AuthContext. Re-renders with a new widget set when the active role changes.
 export function DashboardPage() {
   const { user } = useAuth();
 
@@ -170,6 +191,11 @@ export function DashboardPage() {
             </span>
           </div>
         </div>
+
+        <SignInNotice />
+        {/* Until two-factor sign-in is required (H-05, v187). */}
+        {user?.role === 'admin' && <TwoFactorOffBanner />}
+        {user?.role === 'admin' && <LogShippingBanner />}
 
         <DashboardGrid widgets={getWidgets(user?.role)} />
       </div>

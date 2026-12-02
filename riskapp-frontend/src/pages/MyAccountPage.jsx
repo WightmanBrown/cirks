@@ -1,21 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/MyAccountPage.jsx — settings a person changes for themselves.
 //
-// My account: what a person sets for themselves. Today that is two-factor
-// sign-in (H-05, v166). The secret is shown once, to be scanned; CIRKS never
-// shows it again, and switching it on needs a code that proves the app has it.
+// My account: what a person sets for themselves. Today that is the menu choice
+// (simple or full) and two-factor sign-in (H-05, v166). The secret is shown
+// once, to be scanned; CIRKS never shows it again, and switching it on needs a
+// code that proves the app has it.
+//
+// URL: /account, reached from your email address in the top bar. Any signed-in
+// user (App.jsx); every call acts on the caller's own account only.
+//
+// API calls:
+//   getTotpStatus()          -> GET  /auth/totp                (on or off, codes left, required?)
+//   setupTotp(), confirmTotp -> POST /auth/totp/setup, /confirm (passed to TwoFactorSetup)
+//   newRecoveryCodes(code)   -> POST /auth/totp/recovery-codes
+//   disableTotp(pw, code)    -> POST /auth/totp/disable
+//   the menu choice goes through useMenuMode (GET/PUT /users/me/menu-mode).
+// Built from: Shell, MenuChoice (below), TwoFactorSetup and RecoveryCodes
+// (components/TwoFactorSetup, shared with the sign-in gatekeeper).
 import { useEffect, useState } from 'react';
 import { Shell } from '../components/Shell';
 import { BackButton } from '../components/BackButton';
 import { HelpDot } from '../components/HelpDot';
 import { useAuth } from '../context/AuthContext';
-import { getTotpStatus, setupTotp, confirmTotp, disableTotp } from '../api';
+import { getTotpStatus, setupTotp, confirmTotp, disableTotp, newRecoveryCodes } from '../api';
+import { TwoFactorSetup, RecoveryCodes } from '../components/TwoFactorSetup';
 import { useMenuMode } from '../hooks/useMenuMode';
 import styles from './MyAccountPage.module.css';
 
+// The API's own error message from an axios error, or `fallback` when there is
+// none (e.g. the API could not be reached).
 const errorOf = (err, fallback) => err?.response?.data?.error || fallback;
 
 // The simple or full menu (v183). Null = whatever the role's default is.
+// No props. menuMode is what is in force, chosen is what the person picked
+// (null if they never did) and roleDefault is their role's default; the
+// "Go back" button appears only when an explicit choice differs from it.
+// Keeps its own error so a failed save shows in this card, not the two-factor one.
 function MenuChoice() {
   const { menuMode, chosen, roleDefault, setMenuMode } = useMenuMode();
   const [error, setError] = useState('');
@@ -44,10 +65,19 @@ function MenuChoice() {
   );
 }
 
+/**
+ * The page. No props.
+ * State: status (the two-factor state from the API; null until loaded), codes
+ * (fresh recovery codes, shown once until dismissed), renewing / turningOff
+ * (which small form is open), code and password (shared by both forms, and
+ * cleared on cancel or success), busy, and one error and one message line for
+ * the two-factor card.
+ */
 export function MyAccountPage() {
   const { user } = useAuth();
-  const [status, setStatus]   = useState(null);     // { enabled, enabled_at, pending }
-  const [setup, setSetup]     = useState(null);     // { secret, otpauth_url, qr } while scanning
+  const [status, setStatus]   = useState(null);     // { enabled, enabled_at, pending, required, recovery_codes_left }
+  const [codes, setCodes]     = useState(null);     // recovery codes, shown once
+  const [renewing, setRenewing] = useState(false);
   const [code, setCode]       = useState('');
   const [password, setPassword] = useState('');
   const [turningOff, setTurningOff] = useState(false);
@@ -56,24 +86,37 @@ export function MyAccountPage() {
   const [message, setMessage] = useState('');
 
   const load = () => getTotpStatus().then(setStatus).catch(err => setError(errorOf(err, 'Could not load your account.')));
+  // Load the two-factor state once on arrival; load() is called again after each change.
   useEffect(() => { load(); }, []);
 
+  // Run one change: disable the buttons, clear old messages, and show the API's
+  // error in the card if it fails.
   async function act(fn) {
     setBusy(true); setError(''); setMessage('');
     try { await fn(); } catch (err) { setError(errorOf(err, 'That did not work. Try again.')); }
     finally { setBusy(false); }
   }
 
-  const start = () => act(async () => { setSetup(await setupTotp()); setCode(''); });
-  const confirm = (e) => {
+  // TwoFactorSetup calls this once the first code has been accepted: show the
+  // recovery codes it returned and reload the status (now "on").
+  const confirmed = async (result) => {
+    setCodes(result.recovery_codes || []);
+    setMessage('Two-factor sign-in is on. You will be asked for a code each time you sign in. Any other sessions have been signed out.');
+    await load();
+  };
+  // Submit of the "new recovery codes" form: needs a current code from the app.
+  const renew = (e) => {
     e.preventDefault();
     return act(async () => {
-      await confirmTotp(code.trim());
-      setSetup(null); setCode('');
-      setMessage('Two-factor sign-in is on. You will be asked for a code each time you sign in. Any other sessions have been signed out.');
+      const renewed = await newRecoveryCodes(code.trim());
+      setRenewing(false); setCode('');
+      setCodes(renewed.recovery_codes);
+      setMessage('New recovery codes made. The old ones no longer work.');
       await load();
     });
   };
+  // Submit of the "turn off" form: needs both the password and a current code.
+  // Not offered at all when status.required (two-factor is compulsory here).
   const turnOff = (e) => {
     e.preventDefault();
     return act(async () => {
@@ -98,49 +141,54 @@ export function MyAccountPage() {
           {error && <p className={styles.error} role="alert">{error}</p>}
           {message && <p className={styles.ok} role="status">{message}</p>}
 
-          {status && !status.enabled && !setup && (
+          {codes && <RecoveryCodes codes={codes} onDone={() => setCodes(null)} />}
+
+          {status && !status.enabled && (
             <>
               <p>
                 <b>Off.</b> Signing in needs only your password. With two-factor sign-in, it also needs a six-digit
                 code from an authenticator app on your phone (Microsoft Authenticator, Google Authenticator, 1Password
                 and others), so a stolen password is not enough on its own.
               </p>
-              <button className={styles.primary} disabled={busy} onClick={start}>Set up two-factor sign-in</button>
+              <TwoFactorSetup setup={setupTotp} confirm={confirmTotp} onConfirmed={confirmed} onCancel={() => {}} />
             </>
-          )}
-
-          {setup && (
-            <form onSubmit={confirm} className={styles.steps}>
-              <ol>
-                <li>In your authenticator app, add an account and scan this code.
-                  <div className={styles.qr}><img src={setup.qr} alt="QR code to scan into your authenticator app" width={220} height={220} /></div>
-                  <span className={styles.muted}>Cannot scan? Enter this key by hand: </span>
-                  <code className={styles.secret}>{setup.secret.match(/.{1,4}/g).join(' ')}</code>
-                </li>
-                <li>Type the six-digit code the app now shows, to prove it is set up.
-                  <div className={styles.row}>
-                    <input className={styles.input} inputMode="numeric" autoComplete="one-time-code" maxLength={7}
-                      aria-label="Code from your authenticator app" placeholder="123456"
-                      value={code} onChange={e => setCode(e.target.value)} autoFocus />
-                    <button className={styles.primary} type="submit" disabled={busy || code.trim().length < 6}>Switch on</button>
-                    <button className={styles.link} type="button" onClick={() => { setSetup(null); setCode(''); }}>Cancel</button>
-                  </div>
-                </li>
-              </ol>
-              <p className={styles.muted}>
-                This key is shown only now. If you lose your phone, an administrator can clear two-factor sign-in
-                for you, and you set it up again.
-              </p>
-            </form>
           )}
 
           {status?.enabled && !turningOff && (
             <>
               <p><b>On</b>{status.enabled_at ? ` since ${new Date(status.enabled_at).toLocaleDateString()}` : ''}.
                 Signing in needs your password and a code from your authenticator app.</p>
-              <button className={styles.secondary} onClick={() => { setTurningOff(true); setError(''); setMessage(''); }}>
-                Turn off…
-              </button>
+              <p>
+                <b>Recovery codes:</b> {status.recovery_codes_left} of 10 left.{' '}
+                <span className={styles.muted}>Each signs you in once, in place of a code from the app, if you lose your phone.</span>
+                {status.recovery_codes_left <= 3 && <span className={styles.error}> Make new ones before you run out.</span>}
+              </p>
+              {renewing ? (
+                <form onSubmit={renew} className={styles.row}>
+                  <input className={styles.input} inputMode="numeric" autoComplete="one-time-code" maxLength={7}
+                    aria-label="Code from your authenticator app" placeholder="code from the app" value={code}
+                    onChange={e => setCode(e.target.value)} autoFocus />
+                  <button className={styles.primary} type="submit" disabled={busy || code.trim().length < 6}>Make new recovery codes</button>
+                  <button className={styles.link} type="button" onClick={() => { setRenewing(false); setCode(''); }}>Cancel</button>
+                </form>
+              ) : (
+                <div className={styles.row}>
+                  <button className={styles.secondary} onClick={() => { setRenewing(true); setError(''); setMessage(''); }}>
+                    New recovery codes…
+                  </button>
+                  {!status.required && (
+                    <button className={styles.secondary} onClick={() => { setTurningOff(true); setError(''); setMessage(''); }}>
+                      Turn off…
+                    </button>
+                  )}
+                </div>
+              )}
+              {status.required && (
+                <p className={styles.muted}>
+                  Two-factor sign-in is required for everyone on this system, so it cannot be turned off. If you lose
+                  your phone, sign in with a recovery code, or ask an administrator to reset it.
+                </p>
+              )}
             </>
           )}
 

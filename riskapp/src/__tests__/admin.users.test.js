@@ -31,7 +31,9 @@ const { makeToken } = require('./setup');
 
 jest.mock('../db/pool', () => {
   const mockQuery = jest.fn();
-  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery };
+  // withActor (v190) runs the writes on one client; here, the same mock.
+  return { pool: { query: mockQuery, on: jest.fn() }, query: mockQuery,
+           withActor: (_actor, fn) => fn({ query: mockQuery }) };
 });
 const { query: mockQuery } = require('../db/pool');
 
@@ -182,7 +184,9 @@ describe('PATCH /api/v1/admin/users/:id', () => {
       .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
       .send({ is_active: 'yes' });
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/boolean/i);
+    // Refused by the route's schema (H-07), which names the field.
+    expect(res.body.error).toBe('is_active must be true or false.');
+    expect(res.body.field).toBe('is_active');
   });
 
   test('10 — returns 404 when user does not exist', async () => {

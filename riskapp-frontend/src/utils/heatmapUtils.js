@@ -11,6 +11,10 @@
  * buildCurrentRiskMatrix or at a single named dimension via the C/I/A builders.
  * None of them mixes maxima across dimensions — see the note by
  * dominantDimension for why that matters.
+ *
+ * Input rows are the risk register rows (GET /operations/risk-heatmap/current
+ * and /future): prob_c/i/a, impact_c/i/a and, where set, residual_impact_c/i/a.
+ * No API calls.
  */
 
 /**
@@ -29,6 +33,9 @@ export function buildMatrix(risks, probFn, impactFn) {
     for (let i = 1; i <= 5; i++) m[p][i] = 0;
   }
   for (const r of risks) {
+    // Clamp to 1–5. A value of null or 0 (not yet assessed) is clamped UP to
+    // 1, so such a risk is counted in the lowest square rather than left out;
+    // only `undefined` (NaN after rounding) is skipped by the `if` below.
     const p = Math.min(5, Math.max(1, Math.round(probFn(r))));
     const i = Math.min(5, Math.max(1, Math.round(impactFn(r))));
     if (p && i) m[p][i]++;
@@ -45,6 +52,7 @@ export function buildMatrix(risks, probFn, impactFn) {
  * occupies. A risk with prob (5,1,1) and impact (1,5,5) scores 5, but the
  * component-wise maxima would plot it at 5×5 = 25 — the mis-plot this replaced.
  */
+// Ties go to the first of c, i, a (the comparison is "greater than").
 export function dominantDimension(risk) {
   const impactOf = (d) => risk[`residual_impact_${d}`] ?? risk[`impact_${d}`] ?? 0;
   let best = 'c';
@@ -103,6 +111,8 @@ export function buildAvailMatrix(risks) {
  * @param {string|null} status
  * @returns {string}
  */
+// Note the words differ from the stored values: 'planned' reads "Proposed"
+// and 'deferred' reads "Stalled".
 export function mitigationLabel(status) {
   switch (status) {
     case 'in_progress': return 'In Progress';

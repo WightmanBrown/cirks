@@ -3,6 +3,12 @@
 
 // Words for security solutions (v145 delivery patterns; the UI name since v147). One vocabulary, so the objective page, the
 // system page and the findings say the same thing.
+//
+// Used by ControlDeployments, DeliveryPatternsSection, SolutionPartForm,
+// SecuritySolutionSummaryCard, SecuritySolutionDetailPage and SystemDetailPage.
+
+// Where a part of a security solution can sit. `value` is the stored
+// location; the labels and hints are what the forms show.
 
 export const PART_LOCATIONS = [
   { value: 'on_system',    label: 'On the system itself',          hint: 'e.g. an agent, a client, a TLS setting — recorded on each system' },
@@ -22,12 +28,15 @@ export function partLocationsFor(component) {
   return PART_LOCATIONS.filter(l => l.value !== 'on_system');
 }
 
+// Where one part sits, as the end of a sentence ("… on the system").
 export function partWhere(part) {
   if (part.location === 'on_system') return 'on the system';
   if (part.location === 'service') return `on ${part.service_system_name || 'a security system'}`;
   return 'once for the organisation';
 }
 
+// How well an objective is delivered on a system (the API's `delivery`
+// value), in words, with a tone the page turns into a colour.
 const DELIVERY = {
   complete:            { label: 'Delivered',                tone: 'good' },
   degraded:            { label: 'Delivered, degraded',      tone: 'warn' },

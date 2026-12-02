@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SystemSummaryCard.jsx — the summary card for one system. Used by
+// pages/SystemsPage.jsx (the row unfolded from ?selected=, with an "Open
+// details" link) and pages/SystemDetailPage.jsx (the page header, `compact`).
+// Built on EntitySummaryCard, so its title ends with the entity kind
+// ("Customer Portal - system", CLAUDE.md title convention). No API calls.
+//
+// Props: system (a row of GET /systems or GET /systems/:id; fields missing
+// from the list row, such as information_assets, are simply not shown);
+// openHref (the "Open details" target, list only); isExpert (business view
+// shows one word for the maximum impact, expert view the C/I/A numbers);
+// showRiskPath (the detail page turns it off because its full risk panel sits
+// below); compact (below).
 import { RatingChip } from './RatingChip';
 import { levelClass, scoreLevel } from '../utils/riskColors';
 import { isShared } from './SharedComponentChip';
@@ -9,6 +22,7 @@ import { EntitySummaryCard } from './EntitySummaryCard';
 import { CiaContributionTable } from './CiaContributionTable';
 import styles from './EntitySummaryCard.module.css';
 
+// The risk band word (e.g. "High") on its band colour, or "no risk rated".
 function RiskPill({ level }) {
   if (!level) {
     return <span className={styles.riskPillNone}>no risk rated</span>;
@@ -29,6 +43,8 @@ export function SystemSummaryCard({ system, openHref, isExpert = true, showRiskP
 
   const hasOwner = !!system.owner_name;
   const hasDesc  = !!(system.description && system.description.trim());
+  // The highest of C, I and A, or null when none of them is rated (a system
+  // with no information assets has no impact to derive).
   const maxImpact = [system.impact_c, system.impact_i, system.impact_a].some(v => v != null)
     ? Math.max(system.impact_c ?? 0, system.impact_i ?? 0, system.impact_a ?? 0) : null;
 
@@ -50,6 +66,8 @@ export function SystemSummaryCard({ system, openHref, isExpert = true, showRiskP
             Impact <RatingChip value={maxImpact} scale="impact" variant={isExpert ? 'number' : 'word'} />
           </span>
         )}
+        {/* The highest active risk score: max_risk_score on list rows, top_risk on
+            the detail response. */}
         <RiskPill level={(() => { const sc = system.max_risk_score ?? system.top_risk?.risk_score; return sc != null ? scoreLevel(sc) : null; })()} />
       </>}
       meta={

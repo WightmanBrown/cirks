@@ -4,18 +4,41 @@
 #   docker compose up -d --build
 #   docker compose logs -f app
 #
-# The app entrypoint waits for the DB, takes a pre-migrate backup when needed,
-# runs migrations, then serves the SPA + API on http://localhost:${APP_PORT}.
+# The one-off `migrate` container waits for the DB, takes a pre-migrate backup
+# when needed, runs migrations and seeds, and exits; the app then starts as the
+# restricted role and serves the SPA + API on http://localhost:${APP_PORT}.
+#
+# Values like ${DB_USER:-cirks} come from .env in this folder (or the shell):
+#   ${X:-default}  X, or the default when X is unset or empty
+#   ${X:?message}  refuse to start, printing message, when X is unset or empty
+# `docker compose config` prints the file with every value filled in — the
+# first thing to run when a setting seems to be ignored.
+#
+# START ORDER: db (until healthy) → migrate (until it exits 0) → app → caddy /
+# log-shipper. If migrate exits non-zero, `up -d` reports
+# "service "migrate" didn't complete successfully" and the app is not started:
+# read `docker compose logs migrate`.
+#
+# THE OWNER vs THE APP: DB_USER/DB_PASSWORD are the database OWNER (created by
+# the postgres image on first start). They are written into DATABASE_URL for
+# migrate and app; the app's entrypoint swaps them for the restricted role
+# before node starts. NB DB_PASSWORD goes into a URL unencoded, so it must not
+# contain @ : / ? # % (install.sh makes it hex, which is safe).
+# Changing DB_USER/DB_PASSWORD/DB_NAME in .env after the first start does NOT
+# change the database: the postgres image reads them only when pgdata is empty.
 
 services:
   db:
-    # An exact release, not postgres:17: a tag already on the machine is never
-    # fetched again, so a floating tag stays on whatever release it first got
-    # (CIRKS-test was still on 17.10 after 17.11 shipped). A new tag here is
-    # fetched by the next `docker compose up -d`. A minor release changes no
-    # data format. Move it with each PostgreSQL security release, with
-    # PG_CLIENT_MIN in the Dockerfile.
-    image: postgres:17.11
+    # PostgreSQL with pgaudit, the database's own audit log (H-06): built from
+    # docker/db, on an exact PostgreSQL release, not postgres:17 — a tag
+    # already on the machine is never fetched again, so a floating tag stays on
+    # whatever release it first got (CIRKS-test was still on 17.10 after 17.11
+    # shipped). A minor release changes no data format. Move the release in
+    # docker/db/Dockerfile with each PostgreSQL security release, with
+    # PG_CLIENT_MIN in the app's Dockerfile, and the tag here with it.
+    build:
+      context: docker/db
+    image: cirks-db:17.12
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-cirks}
@@ -23,6 +46,12 @@ services:
       POSTGRES_DB: ${DB_NAME:-cirks}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # The server log, with pgaudit's lines, as JSON (docker/db/Dockerfile).
+      # Only the database writes it and only the log shipper reads it: the app
+      # never mounts it. Seven files, one per weekday, each overwritten a week on.
+      - pglog:/var/log/cirks-db
+    # pg_isready: "accepting connections?" Up to 10 tries 10 s apart after a
+    # 20 s grace period; until it passes, migrate and app wait.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-cirks} -d ${DB_NAME:-cirks}"]
       interval: 10s
@@ -35,6 +64,49 @@ services:
     # ports:
     #   - "5432:5432"
 
+  # ── Upgrades the database, then exits ──────────────────────────────────────
+  # The same image, run once before the app on every `docker compose up -d`:
+  # as the owner it takes a copy of the database when migrations are pending,
+  # applies them and seeds reference data, then sets up the app's restricted
+  # role and the log shipper's. It alone mounts `backups`. Those copies hold
+  # every password hash and two-factor secret, so the app — and anything that
+  # takes it over — must never be able to read them (found 2026-11-27: while the
+  # app took them itself, it could). It hands the app one thing, through the
+  # `app-db` volume: the restricted role's password.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Both migrate and app name the same image; `up --build` builds it once.
+    image: cirks:latest
+    # Passed to the entrypoint as its mode (docker/entrypoint.sh).
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${DB_USER:-cirks}:${DB_PASSWORD}@db:5432/${DB_NAME:-cirks}
+      APP_DB_USER: ${APP_DB_USER:-cirks_app}
+      # The log shipper's own database role (H-21), created here when set.
+      LOG_SHIPPER_DB_USER: ${LOG_SHIPPER_DB_USER:-cirks_log_shipper}
+      LOG_SHIPPER_DB_PASSWORD: ${LOG_SHIPPER_DB_PASSWORD:-}
+    volumes:
+      - backups:/app/backups
+      - app-db:/app/app-db
+    # The same hardening as the app (see there). The migrate container writes
+    # only to /app/backups, /app/app-db and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
   app:
     build:
       context: .
@@ -44,36 +116,54 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      # migrate must have run to the end and exited 0 since the last `up`.
+      migrate:
+        condition: service_completed_successfully
     environment:
       NODE_ENV: production
       PORT: "3000"
-      DATABASE_URL: postgresql://${DB_USER:-cirks}:${DB_PASSWORD}@db:5432/${DB_NAME:-cirks}
+      # Where the database is, and nothing more: no password. The app connects
+      # as its restricted role (H-01), with the password the migrate container
+      # left in `app-db`. The owner's password is never in this container, so
+      # nothing that takes the app over can find it (H-01, 2026-11-28).
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-cirks}
+      APP_DB_USER: ${APP_DB_USER:-cirks_app}
+      # Says "this is the app container" to the admin scripts, which then refuse
+      # to run here and name the tools container instead (src/db/pool.js).
+      CIRKS_APP_CONTAINER: "1"
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET in .env}
       JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
       JWT_REFRESH_EXPIRES_DAYS: ${JWT_REFRESH_EXPIRES_DAYS:-30}
       TOTP_ISSUER: ${TOTP_ISSUER:-CIRKS}
-      # Auth brute-force throttle (H-03)
-      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-20}
+      # Sign-in throttle per address (H-03), and the per-account hold (H-13)
+      # (MAX sign-in attempts per address per WINDOW_MIN minutes; a hold after
+      # FAILURES failures in WINDOW_MIN minutes, lasting HOLD_MIN minutes.)
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-50}
       AUTH_RATE_LIMIT_WINDOW_MIN: ${AUTH_RATE_LIMIT_WINDOW_MIN:-15}
-      # Opt-in least-privilege DB role (H-01): set APP_DB_PASSWORD to enable.
-      # Migrate/seed run as the owner above; the app then connects restricted.
-      APP_DB_USER: ${APP_DB_USER:-cirks_app}
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-}
+      SIGNIN_HOLD_FAILURES: ${SIGNIN_HOLD_FAILURES:-10}
+      SIGNIN_HOLD_WINDOW_MIN: ${SIGNIN_HOLD_WINDOW_MIN:-15}
+      SIGNIN_HOLD_MIN: ${SIGNIN_HOLD_MIN:-15}
+      # Request limits (H-13): per signed-in person, per machine API key, and
+      # wrong API keys per address. 0 switches one off.
+      USER_RATE_LIMIT_PER_MIN: ${USER_RATE_LIMIT_PER_MIN:-600}
+      API_KEY_RATE_LIMIT_PER_MIN: ${API_KEY_RATE_LIMIT_PER_MIN:-600}
+      API_KEY_FAILURE_LIMIT: ${API_KEY_FAILURE_LIMIT:-20}
       # The source link on the login screen. Defaults to upstream; set it to
       # YOUR repository if you run a modified CIRKS.
       CIRKS_SOURCE_URL: ${CIRKS_SOURCE_URL:-}
     volumes:
       - uploads:/app/riskapp/uploads/meetings
-      - backups:/app/backups
-      # Files to load with db/import.js (docs/INSTALL.md). Read-only: the app
-      # reads what you put in ./import on the host and can never write to it.
-      # Copying files INTO the container does not work — its root is read-only.
-      - ./import:/import:ro
+      # Its own database password, written by the migrate container. Read-only.
+      - app-db:/app/app-db:ro
+      # No `backups`: the copies the migrate container takes are out of reach.
+      # No `./import`: the files you load are read by the tools container.
     # ── Container hardening (H-20) ───────────────────────────────────────────
-    # The app writes ONLY to the two volumes above, so a read-only root costs
+    # The app writes ONLY to the uploads volume above, so a read-only root costs
     # nothing and removes most of the room to turn a bug into persistence.
-    # /tmp is a tmpfs because node and gzip (the pre-migrate pg_dump) want one.
+    # /tmp is a tmpfs because node wants one.
     # The image already runs as USER node, so nothing drops privileges at
     # runtime and dropping every capability is safe.
     read_only: true
@@ -92,8 +182,99 @@ services:
     # data; it removes the quiet options and leaves the loud one.
     networks:
       - backend
+    # host port : container port. Replaced by nothing (`!reset []`) in the TLS
+    # overlay; and see the NOTE under `networks:` about Docker 28+.
     ports:
       - "${APP_PORT:-8080}:3000"
+
+  # ── Admin commands, run on the host, one at a time ─────────────────────────
+  # Never started by `docker compose up`: you start it for one command, and
+  # `--rm` removes it when the command ends:
+  #
+  #   docker compose run --rm tools node riskapp/db/create-admin.js
+  #   docker compose run --rm tools node riskapp/db/import.js /import
+  #   docker compose run --rm -T tools node riskapp/db/export.js --zip > cirks-export.zip
+  #
+  # It connects as the database OWNER, which is why these commands no longer run
+  # in the app container (H-01, 2026-11-28): a process there runs as the same
+  # user as the app, so anything that had taken the app over could read the
+  # owner's password from a command's environment while it ran. This container
+  # shares nothing with the app but the database network.
+  tools:
+    image: cirks:latest
+    profiles: [tools]
+    command: []
+    entrypoint: ["cirks-entrypoint", "tools"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${DB_USER:-cirks}:${DB_PASSWORD}@db:5432/${DB_NAME:-cirks}
+      # The training dataset's steps (Misty Isles) talk to the running app, and
+      # two of them sign their own requests (db/isms-cycle.js, story-cycle.js).
+      CIRKS_API_URL: http://app:3000/api/v1
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in .env}
+    volumes:
+      # Files to load with db/import.js (docs/INSTALL.md). Read-only: the tools
+      # read what you put in ./import on the host and can never write to it.
+      - ./import:/import:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
+  # ── A copy of the audit trail outside this host (H-21) ─────────────────────
+  # OFF unless COMPOSE_PROFILES includes log-shipping (docs/INSTALL.md, "Send
+  # the audit trail to your log server"). The same image, running only the
+  # shipper: it reads the queue the database fills as audit and request rows
+  # are written, and sends them to LOG_DESTINATION over TLS. Its database role
+  # can touch only that queue, and it never holds the owner's password or the
+  # app's. It is the ONLY container with a way out besides Caddy: the app stays
+  # on the internal network (H-19).
+  log-shipper:
+    image: cirks:latest
+    profiles: [log-shipping]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    working_dir: /app/riskapp
+    entrypoint: ["node", "src/logShipper/index.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${LOG_SHIPPER_DB_USER:-cirks_log_shipper}:${LOG_SHIPPER_DB_PASSWORD:-}@db:5432/${DB_NAME:-cirks}
+      LOG_DESTINATION: ${LOG_DESTINATION:-}
+      LOG_TLS_CA: ${LOG_TLS_CA:-}
+      LOG_TLS_CERT: ${LOG_TLS_CERT:-}
+      LOG_TLS_KEY: ${LOG_TLS_KEY:-}
+      LOG_TLS_SERVERNAME: ${LOG_TLS_SERVERNAME:-}
+      LOG_OTLP_HEADERS: ${LOG_OTLP_HEADERS:-}
+      LOG_SYSLOG_FACILITY: ${LOG_SYSLOG_FACILITY:-local0}
+      LOG_SHIP_REQUESTS: ${LOG_SHIP_REQUESTS:-true}
+      LOG_HEARTBEAT_MIN: ${LOG_HEARTBEAT_MIN:-5}
+      LOG_HOSTNAME: ${LOG_HOSTNAME:-${CIRKS_DOMAIN:-}}
+      LOG_SHIP_DB_AUDIT: ${LOG_SHIP_DB_AUDIT:-true}
+    volumes:
+      # Your log server's CA, and a client certificate if it wants one.
+      - ./deploy/log-certs:/certs:ro
+      # The database's own audit log (H-06), read-only: the shipper sends its
+      # pgaudit lines on, and keeps its place in the log_shipping row.
+      - pglog:/var/log/cirks-db:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+      - logs
 
 networks:
   # internal: no gateway to the outside world. NOTE: current Docker (28+) also
@@ -104,8 +285,16 @@ networks:
   # start. (Found 2026-10-15 on Docker 29; earlier Docker published the port.)
   backend:
     internal: true
+  # The log shipper's way out to LOG_DESTINATION (an ordinary network).
+  logs:
 
+# Named volumes: they survive `docker compose down` and are deleted only by
+# `docker compose down -v` (which is what `make fresh` does — everything lost).
+# On disk they are named <project>_pgdata etc.; `docker volume ls` lists them.
 volumes:
   pgdata:
+  pglog:
   uploads:
   backups:
+  # The app's restricted database password, from migrate to the app (H-01).
+  app-db:

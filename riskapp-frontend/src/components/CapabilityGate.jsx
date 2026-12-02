@@ -23,6 +23,15 @@ import styles from '../pages/ErrorPage.module.css';
  *
  * `capability` may be a string or an array (all required). The backend remains
  * the real authority — this is a courtesy gate, not the security boundary.
+ *
+ * Props: capability (string or array), feature (words completing "You can't …"),
+ * children (shown when allowed; null by default, which is what the early-return
+ * form relies on). When refused it draws a whole page inside <Shell>, so the
+ * menu stays available. No API calls.
+ *
+ * Used by every wizard and report page that must check on entry — e.g.
+ * SystemCreateWizard, SecuritySolutionWizard, DepartmentSetupWizard, the
+ * reporting pages and QuestionPage (grep for CapabilityGate for the full list).
  */
 export function CapabilityGate({ capability, feature, children = null }) {
   const { user, hasCapability } = useAuth();

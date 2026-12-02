@@ -15,7 +15,37 @@
 // and nothing kept the copies in step — see docs/statement-of-applicability.md.
 //
 // Gated on the existing controls capabilities — the SoA is a controls-applicability
-// artifact: controls.read to view/export, controls.write to edit.
+// artifact: controls.read to view/export, controls.write to edit. By default
+// controls.read = admin, ciso, risk_analyst, security_consultant, IAM, IAO,
+// soc_analyst, security_architect; controls.write = admin, ciso, risk_analyst.
+// No department scoping: the SoA is one organisation-wide record.
+//
+// Routes (mounted at /api/v1/soa):
+//   GET   /?framework=          the SoA, as the record ('all'), the custom view or a standard's lens
+//   PATCH /:id                  edit one entry (a control) or one requirement's exclusion
+//   POST  /decisions            bulk applicability decision for many objectives
+//   GET   /findings             derived contradictions in the SoA (v_soa_findings)
+//   GET   /export               CSV of the current view
+//   POST  /versions             approve the live SoA as the next frozen version
+//   GET   /versions             version history
+//   GET   /versions/:id         one frozen version with its snapshot
+//   GET   /versions/:id/export  CSV of one frozen version
+//   GET   /coverage             risk traceability band per row + untreated risks
+//
+// Tables read: controls, soa_entries, soa_entry_scopes, scopes, standards,
+//   standard_controls, control_mappings, standard_requirement_exclusions,
+//   users, soa_versions, risks, systems, threats, control_threats, departments,
+//   org_config, and the views v_control_status, v_control_reference,
+//   v_control_implementation, v_control_presence, v_soa_findings.
+// Tables written: soa_entries and soa_entry_scopes (under withActor — the v131
+//   trigger writes an audit_log row per changed field, with old and new value),
+//   standard_requirement_exclusions, soa_versions, audit_log (direct rows for
+//   exclusions, the bulk batch and version approval).
+// soa_versions is add-only for the app's database role (grant-app-role.sql):
+//   an approved version can never be edited or deleted by the app.
+//
+// Exports deriveRequirement (unit-tested), fetchSoaRows and resolveView
+// (used by the board report, src/reports/board.js).
 
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
@@ -28,6 +58,8 @@ router.use(authenticate);
 const canRead  = requireCapability('controls.read');
 const canWrite = requireCapability('controls.write');
 
+// soa_entries.implementation_status values, and the reasons an objective may be
+// adopted (drivers). Anything else in a request body is refused with a 400.
 const VALID_STATUS  = new Set(['not_implemented', 'planned', 'partial', 'implemented']);
 const VALID_DRIVERS = new Set(['risk', 'legal', 'regulatory', 'contractual', 'business']);
 
@@ -39,6 +71,8 @@ const THEMES = [
   { key: 'A.8', label: 'Technological' },
 ];
 const CLAUSES_THEME = 'Management system (clauses 4–10)';
+// Group label for an ISO 27001 reference: clause numbers ("4.1") are the
+// management-system clauses; "A.5…A.8" are the four Annex A themes.
 function themeForRef(ref) {
   if (/^\d/.test(ref || '')) return CLAUSES_THEME;
   const t = THEMES.find(t => (ref || '').startsWith(t.key));
@@ -66,8 +100,11 @@ const CUSTOM_VIEW = { key: 'custom', label: 'Custom control objectives', stdCode
 // Objectives mapped to no standard: the organisation's own, under their own reference.
 const UNMAPPED_GROUP = 'Custom control objectives';
 
+// Thrown by resolveView for an unknown ?framework=; turned into a 404 by viewError.
 class UnknownViewError extends Error {}
 
+// Turn ?framework= into a view object { key, label, stdCode, customOnly? }.
+// stdCode is null for the record views ('all' and 'custom').
 async function resolveView(key) {
   const k = (key || 'all').toString();
   if (k === 'all') return ALL_VIEW;
@@ -81,17 +118,20 @@ async function resolveView(key) {
 // from the ref; every other standard supplies its own grouping at import.
 function requirementGroup(stdCode, ref, grouping) {
   if (stdCode === 'iso27001') return themeForRef(ref);
+  // 'cis_v8' stays the code even though the registered version is v8.1 (0161).
   if (stdCode === 'cis_v8')   return `CIS Control ${String(ref || '').split('.')[0] || '?'}`;
   return grouping || 'Other';
 }
 
 // Group rows in the order they arrive (rows are pre-sorted by the standard's own
 // sort order), except that ISO themes keep Annex A order and CIS sorts numerically.
+// Turn a flat, sorted list of rows into [{ label, controls: [...] }] for the page.
+// Each row already carries its group label in row.group.
 function groupRows(view, rows) {
   const map = new Map();
-  for (const r of rows) {
-    if (!map.has(r.group)) map.set(r.group, []);
-    map.get(r.group).push(r);
+  for (const row of rows) {
+    if (!map.has(row.group)) map.set(row.group, []);
+    map.get(row.group).push(row);
   }
   let keys = [...map.keys()];
   if (view.stdCode === 'iso27001') {
@@ -134,12 +174,15 @@ function deriveRequirement(mapped = [], exclusion = null) {
     return seen.length ? seen.join('; ') : null;
   };
   const drivers = (list) => [...new Set(list.flatMap(m => m.drivers || []))].sort();
+  // What a requirement with nothing counted reports for its tallies.
   const none = { implemented_count: 0, counted: 0, percent: null, shortfalls: [] };
 
   if (exclusion && exclusion.trim()) {
     return { state: 'excluded', exclusion: 'explicit', applicable: false,
              implementation_status: 'not_implemented', justification: exclusion.trim(), drivers: [], ...none };
   }
+  // decided = an soa_entries row exists for the objective (someone has decided);
+  // an objective with no entry is "not decided", not "not applicable".
   const ruledOut = (m) => m.decided && !m.applicable;
   const counted = mapped.filter(m => !ruledOut(m));
   if (!counted.length) {
@@ -173,11 +216,14 @@ function deriveRequirement(mapped = [], exclusion = null) {
 // Fetch the live SoA rows for a view. Both shapes carry `control_id` (a controls.id
 // for 'all', a standard_controls.id for a standard) + `entry_kind`, so one PATCH
 // endpoint and one page serve both.
+// Returns an array of rows (see the two SELECTs for the fields). Each row also
+// gets ref, sort_index and group set here for display and sorting.
 async function fetchSoaRows(view = ALL_VIEW) {
   if (!view.stdCode) {
     // The record: every native control + its SoA entry, grouped under its first
     // mapped standard, carrying ALL its mappings so overlap is visible.
     const { rows } = await query(`
+      -- vcs.status is the objective's derived lifecycle status (v124).
       SELECT c.id AS control_id, 'control'::text AS entry_kind, c.title, c.description, vcs.status, c.reference_code,
              c.subject, vcr.framework AS reference_framework,
              c.effectiveness, c.effectiveness_notes, c.rated_at, ru.full_name AS rated_by_name, c.delivery,
@@ -194,6 +240,8 @@ async function fetchSoaRows(view = ALL_VIEW) {
              se.owner_user_id, u.full_name AS owner_name,
              COALESCE(refs.list, '[]'::json)                       AS standard_refs,
              COALESCE(scp.list, '[]'::json)                        AS scopes
+      -- One row per control. v_control_implementation supplies the
+      -- implementation status (derived for per-system controls, stated otherwise).
       FROM controls c
       JOIN v_control_status vcs ON vcs.control_id = c.id
       JOIN v_control_reference vcr ON vcr.control_id = c.id
@@ -202,6 +250,7 @@ async function fetchSoaRows(view = ALL_VIEW) {
       LEFT JOIN users u        ON u.id = se.owner_user_id
       LEFT JOIN users ru       ON ru.id = c.rated_by
       LEFT JOIN LATERAL (
+        -- Every standard requirement this objective is mapped to, as a JSON list.
         SELECT json_agg(json_build_object('code', s.code, 'name', s.name, 'ref', sc.ref_code, 'sort_index', sc.sort_index)
                         ORDER BY s.sort_index, s.name, sc.sort_index) AS list
         FROM control_mappings cm
@@ -216,27 +265,30 @@ async function fetchSoaRows(view = ALL_VIEW) {
         WHERE x.control_id = c.id
       ) scp ON TRUE
     `);
-    const { rows: stds } = await query(`SELECT name FROM standards ORDER BY sort_index, name`);
-    const stdOrder = stds.map(s => s.name);
+    // Standards in registry order, used to order the groups below.
+    const { rows: standardRows } = await query(`SELECT name FROM standards ORDER BY sort_index, name`);
+    const stdOrder = standardRows.map(s => s.name);
     const subjects = new Set();
-    for (const r of rows) {
-      r.drivers       = r.drivers || [];
-      r.standard_refs = r.standard_refs || [];
-      r.scopes        = r.scopes || [];
-      const primary   = r.standard_refs[0];
-      if (r.reference_framework === 'cirks') {
+    for (const row of rows) {
+      row.drivers       = row.drivers || [];
+      row.standard_refs = row.standard_refs || [];
+      row.scopes        = row.scopes || [];
+      const primary   = row.standard_refs[0];
+      if (row.reference_framework === 'cirks') {
         // A shipped CIRKS objective: under its own reference, grouped by subject (v162).
-        r.ref = r.reference_code; r.sort_index = r.reference_code; r.group = r.subject || 'CIRKS';
-        subjects.add(r.group);
+        row.ref = row.reference_code; row.sort_index = row.reference_code; row.group = row.subject || 'CIRKS';
+        subjects.add(row.group);
       } else {
-        r.ref           = primary ? primary.ref : (r.reference_code || null);
-        r.sort_index    = primary ? primary.sort_index : null;
-        r.group         = primary ? primary.name : UNMAPPED_GROUP;
+        row.ref           = primary ? primary.ref : (row.reference_code || null);
+        row.sort_index    = primary ? primary.sort_index : null;
+        row.group         = primary ? primary.name : UNMAPPED_GROUP;
       }
     }
     // CIRKS subjects first (alphabetically), then standards in registry order, the
     // organisation's own unmapped objectives last.
     const subjectOrder = [...subjects].sort((a, b) => a.localeCompare(b));
+    // Sort key for a group: CIRKS subjects get large negative ranks (so they come
+    // first), standards their registry position, anything unknown 999 (last).
     const rank = g => {
       const s = subjectOrder.indexOf(g);
       if (s !== -1) return s - 1000;
@@ -249,6 +301,8 @@ async function fetchSoaRows(view = ALL_VIEW) {
   }
 
   // A standard's lens: its requirements, each derived from the mapped controls.
+  // One row per requirement of the chosen standard ($1 = standards.code),
+  // with its exclusion (if any) and the SoA facts of every objective mapped to it.
   const { rows } = await query(`
     SELECT sc.id AS control_id, 'standard_control'::text AS entry_kind,
            sc.ref_code AS ref, sc.title, sc.description, sc.grouping, sc.implementation_group, sc.sort_index,
@@ -276,20 +330,21 @@ async function fetchSoaRows(view = ALL_VIEW) {
     ) mp ON TRUE
     ORDER BY sc.sort_index, sc.ref_code
   `, [view.stdCode]);
-  for (const r of rows) {
-    r.mapped_controls = r.mapped_controls || [];
-    const d = deriveRequirement(r.mapped_controls, r.exclusion_justification);
-    r.requirement_state     = d.state;
-    r.exclusion             = d.exclusion;
-    r.applicable            = d.applicable;
-    r.implementation_status = d.implementation_status;
-    r.justification         = d.justification;
-    r.drivers               = d.drivers;
-    r.implemented_count     = d.implemented_count;
-    r.counted               = d.counted;
-    r.percent               = d.percent;
-    r.shortfalls            = d.shortfalls;
-    r.group                 = requirementGroup(view.stdCode, r.ref, r.grouping);
+  for (const row of rows) {
+    row.mapped_controls = row.mapped_controls || [];
+    // The requirement's derived state (see deriveRequirement).
+    const derivedState = deriveRequirement(row.mapped_controls, row.exclusion_justification);
+    row.requirement_state     = derivedState.state;
+    row.exclusion             = derivedState.exclusion;
+    row.applicable            = derivedState.applicable;
+    row.implementation_status = derivedState.implementation_status;
+    row.justification         = derivedState.justification;
+    row.drivers               = derivedState.drivers;
+    row.implemented_count     = derivedState.implemented_count;
+    row.counted               = derivedState.counted;
+    row.percent               = derivedState.percent;
+    row.shortfalls            = derivedState.shortfalls;
+    row.group                 = requirementGroup(view.stdCode, row.ref, row.grouping);
   }
   // The standard's own order (sort_index; NIST's was repaired in v125), with a
   // natural sort on the reference to break ties and to order a standard whose
@@ -300,6 +355,7 @@ async function fetchSoaRows(view = ALL_VIEW) {
 
 // CSV of SoA rows (live or a frozen snapshot) — business keys only, no UUIDs.
 function soaCsv(rows, view = ALL_VIEW) {
+  // Quote a CSV field only when it contains a quote, comma or newline.
   const esc = v => {
     const str = v === null || v === undefined ? '' : String(v);
     return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
@@ -310,14 +366,14 @@ function soaCsv(rows, view = ALL_VIEW) {
        'Objectives implemented (%)', 'Falls short on', 'Justification', 'Mapped control objectives']
     : ['Reference', 'Standards', 'Control', 'Description', 'Applicable', 'Drivers', 'Justification', 'Implementation status', 'Implementation description', 'Owner'];
   const lines = [header.join(',')];
-  for (const r of rows) {
+  for (const row of rows) {
     lines.push((isStd
-      ? [r.ref, r.group, r.title, r.description, r.requirement_state, r.implementation_status,
-         r.percent ?? '', (r.shortfalls || []).map(f => `${f.title} (${f.status.replace(/_/g, ' ')})`).join('; '), r.justification,
-         (r.mapped_controls || []).map(m => `${m.title} (${!m.decided ? 'not decided' : m.applicable ? m.implementation_status.replace(/_/g, ' ') : 'not applicable'})`).join('; ')]
-      : [r.ref, (r.standard_refs || []).map(s => `${s.name} ${s.ref}`).join('; '), r.title, r.description,
-         r.applicable ? 'Yes' : 'No', (r.drivers || []).join('; '), r.justification, r.implementation_status,
-         r.implementation_description, r.owner_name]
+      ? [row.ref, row.group, row.title, row.description, row.requirement_state, row.implementation_status,
+         row.percent ?? '', (row.shortfalls || []).map(f => `${f.title} (${f.status.replace(/_/g, ' ')})`).join('; '), row.justification,
+         (row.mapped_controls || []).map(m => `${m.title} (${!m.decided ? 'not decided' : m.applicable ? m.implementation_status.replace(/_/g, ' ') : 'not applicable'})`).join('; ')]
+      : [row.ref, (row.standard_refs || []).map(s => `${s.name} ${s.ref}`).join('; '), row.title, row.description,
+         row.applicable ? 'Yes' : 'No', (row.drivers || []).join('; '), row.justification, row.implementation_status,
+         row.implementation_description, row.owner_name]
     ).map(esc).join(','));
   }
   return lines.join('\n');
@@ -339,6 +395,7 @@ function soaSignature(rows) {
   ]));
 }
 
+// The counts shown at the top of the SoA page.
 function summarise(rows, view) {
   const applicable = rows.filter(r => r.applicable);
   const summary = {
@@ -353,6 +410,7 @@ function summarise(rows, view) {
     missing_drivers:            applicable.filter(r => !r.drivers || r.drivers.length === 0).length,
   };
   if (view.stdCode) {
+    // covered / partial / excluded / gap counts, for a standard's lens only.
     for (const s of ['covered', 'partial', 'excluded', 'gap']) {
       summary[s] = rows.filter(r => r.requirement_state === s).length;
     }
@@ -364,12 +422,15 @@ function summarise(rows, view) {
   return summary;
 }
 
+// Send a 404 for an unknown view; pass anything else to the error handler.
 function viewError(err, res, next) {
   if (err instanceof UnknownViewError) return res.status(404).json({ error: err.message });
   return next(err);
 }
 
-// ── GET /soa?framework=all|<standard code> ──────────────────────────────────────
+// ── GET /soa?framework=all|custom|<standard code> ───────────────────────────────
+// The SoA page's data. Returns 200 { framework, framework_label, summary, groups }.
+// Errors: 404 'Unknown standard: <code>'.
 router.get('/', canRead, async (req, res, next) => {
   try {
     const view   = await resolveView(req.query.framework);
@@ -382,6 +443,7 @@ router.get('/', canRead, async (req, res, next) => {
 // Where an adopted objective applies (v126). `scopeIds` is a list of scope ids;
 // an empty list means the whole organisation. Not applicable = no scopes: they
 // would only resurface, stale, if the objective were adopted again.
+// Returns null if the list is fine (or absent), else the error message for a 400.
 async function validateScopeIds(scopeIds) {
   if (scopeIds === undefined) return null;
   if (!Array.isArray(scopeIds) || scopeIds.some(x => typeof x !== 'string' || !UUID_RE.test(x))) {
@@ -392,11 +454,14 @@ async function validateScopeIds(scopeIds) {
   return rows[0].n === new Set(scopeIds).size ? null : 'One or more scopes were not found.';
 }
 
+// Replace the scopes of each objective in controlIds with scopeIds (none = the
+// whole organisation). Runs on the caller's transaction client.
 async function setObjectiveScopes(db, controlIds, scopeIds) {
   await db.query(`DELETE FROM soa_entry_scopes WHERE control_id = ANY($1::uuid[])`, [controlIds]);
   if (scopeIds && scopeIds.length) {
     await db.query(
       `INSERT INTO soa_entry_scopes (control_id, scope_id)
+       -- Every (objective, scope) pair: the cross product of the two lists.
        SELECT c, s FROM unnest($1::uuid[]) AS c CROSS JOIN unnest($2::uuid[]) AS s
        ON CONFLICT DO NOTHING`, [controlIds, [...new Set(scopeIds)]]);
   }
@@ -410,6 +475,7 @@ async function setObjectiveScopes(db, controlIds, scopeIds) {
 //   requirement body: { excluded: boolean, justification? }  (a reason is required to exclude)
 const CONTROL_FIELDS = ['applicable', 'drivers', 'justification', 'implementation_status', 'implementation_description', 'owner_user_id', 'scope_ids'];
 
+// Returns an error message for a 400, or null if the body is valid.
 function validateSoaBody({ applicable, drivers, implementation_status }) {
   if (implementation_status !== undefined && !VALID_STATUS.has(implementation_status)) {
     return `Invalid implementation_status: ${implementation_status}`;
@@ -423,6 +489,9 @@ function validateSoaBody({ applicable, drivers, implementation_status }) {
   return null;
 }
 
+// Build the "column = $n" parts of an UPDATE from whichever fields the body
+// carries; a field left out of the body is left alone. Empty strings become
+// NULL. Returns { sets, params, next } where next is the next free $n.
 function buildSets(body, startParam = 1) {
   const sets = [];
   const params = [];
@@ -437,6 +506,13 @@ function buildSets(body, startParam = 1) {
   return { sets, params, next: p };
 }
 
+// Returns: control → 200 { entry, control_status? } (control_status only when
+//   applicable was changed); requirement → 200 { exclusion } (null when lifted).
+// Errors: 400 invalid field; 400 implementation_status on a per-system
+//   objective (it is derived); 400 bad scope_ids; 400 nothing to update;
+//   400 a derived field sent for a requirement; 400 lifting an exclusion that
+//   does not exist; 400 excluding without a reason; 404 neither a control nor
+//   a requirement.
 router.patch('/:id', canWrite, async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -445,11 +521,11 @@ router.patch('/:id', canWrite, async (req, res, next) => {
     if (err) return res.status(400).json({ error: err });
 
     // Native control? -> the record (drives the control status lifecycle).
-    const ctrl = await query(`SELECT id, effectiveness, delivery FROM controls WHERE id = $1`, [id]);
-    if (ctrl.rows.length) {
+    const controlResult = await query(`SELECT id, effectiveness, delivery FROM controls WHERE id = $1`, [id]);
+    if (controlResult.rows.length) {
       // A control delivered on each system has its status DERIVED from those
       // systems (v129); typing one would be a second, competing answer.
-      if (body.implementation_status !== undefined && ctrl.rows[0].delivery === 'system') {
+      if (body.implementation_status !== undefined && controlResult.rows[0].delivery === 'system') {
         return res.status(400).json({
           error: 'This control is delivered on each system, so its implementation status is derived from those systems and cannot be set.',
         });
@@ -459,8 +535,10 @@ router.patch('/:id', canWrite, async (req, res, next) => {
       const { applicable, drivers, justification, implementation_status, implementation_description, owner_user_id } = body;
       const { sets, params, next: p } = buildSets(body);
       if (!sets.length && body.scope_ids === undefined) return res.status(400).json({ error: 'No fields to update.' });
+      // $p is the next free placeholder after the body's fields.
       sets.push(`updated_by = $${p}`); params.push(req.user.id);
       sets.push(`updated_at = now()`);
+      // The control id is always the last parameter.
       params.push(id);
 
       // Under withActor: the v131 trigger records WHAT changed, from what, to
@@ -468,17 +546,19 @@ router.patch('/:id', canWrite, async (req, res, next) => {
       // writes an audit row of its own; "SoA updated" with no field, no old and
       // no new value is what made the 2026-07-29 exclusions unexplainable.
       const result = await withActor(req.user.id, async (db) => {
-        let r = await db.query(
+        // Update the existing entry; if there is none yet (the objective has never
+        // been decided), create it with the values given and defaults for the rest.
+        let saved = await db.query(
           `UPDATE soa_entries SET ${sets.join(', ')} WHERE control_id = $${params.length} RETURNING *`, params
         );
-        if (!r.rowCount) {
-          r = await db.query(
+        if (!saved.rowCount) {
+          saved = await db.query(
             `INSERT INTO soa_entries (control_id, applicable, drivers, justification, implementation_status, implementation_description, owner_user_id, updated_by)
              VALUES ($1, COALESCE($2,FALSE), COALESCE($3::text[],'{}'), $4, COALESCE($5,'not_implemented'), $6, $7, $8) RETURNING *`,
             [id, applicable, drivers, justification || null, implementation_status, implementation_description || null, owner_user_id || null, req.user.id]
           );
         }
-        return r;
+        return saved;
       });
 
       // Scopes: set when given; cleared when the objective is marked not
@@ -492,18 +572,18 @@ router.patch('/:id', canWrite, async (req, res, next) => {
       // page can relabel the row without a reload.
       let control_status;
       if (applicable !== undefined) {
-        const st = await query(`SELECT status FROM v_control_status WHERE control_id = $1`, [id]);
-        control_status = st.rows[0]?.status;
+        const statusResult = await query(`SELECT status FROM v_control_status WHERE control_id = $1`, [id]);
+        control_status = statusResult.rows[0]?.status;
       }
       return res.json({ entry: result.rows[0], control_status });
     }
 
     // Standard requirement? -> its exclusion, and nothing else.
-    const sc = await query(
+    const requirement = await query(
       `SELECT sc.id, sc.ref_code, s.name AS standard_name FROM standard_controls sc
        JOIN standards s ON s.id = sc.standard_id WHERE sc.id = $1`, [id]);
-    if (!sc.rows.length) return res.status(404).json({ error: 'SoA entry not found.' });
-    const label = `${sc.rows[0].standard_name} ${sc.rows[0].ref_code}`;
+    if (!requirement.rows.length) return res.status(404).json({ error: 'SoA entry not found.' });
+    const label = `${requirement.rows[0].standard_name} ${requirement.rows[0].ref_code}`;
 
     const stray = CONTROL_FIELDS.filter(f => f !== 'justification' && body[f] !== undefined);
     if (stray.length) {
@@ -513,6 +593,8 @@ router.patch('/:id', canWrite, async (req, res, next) => {
       });
     }
     const reason = typeof body.justification === 'string' ? body.justification.trim() : '';
+    // The exclusion path writes without withActor and outside a transaction;
+    // its audit rows are written here directly instead.
     const existing = await query(
       `SELECT justification FROM standard_requirement_exclusions WHERE standard_control_id = $1`, [id]);
     const wasExcluded = existing.rows.length > 0;
@@ -592,11 +674,13 @@ router.post('/decisions', canWrite, async (req, res, next) => {
     }
     const scopeErr = await validateScopeIds(scope_ids);
     if (scopeErr) return res.status(400).json({ error: scopeErr });
+    // Duplicates removed, so one objective is not counted or written twice.
     const ids = [...new Set(control_ids)];
 
     const result = await withActor(req.user.id, async (db) => {
       const found = await db.query(`SELECT id FROM controls WHERE id = ANY($1::uuid[])`, [ids]);
       if (found.rows.length !== ids.length) {
+        // Any id that is not a control aborts the whole batch (the throw rolls back).
         const known = new Set(found.rows.map(r => r.id));
         const err = new Error(`Not control objectives: ${ids.filter(i => !known.has(i)).join(', ')}`);
         err.status = 404;
@@ -604,6 +688,10 @@ router.post('/decisions', canWrite, async (req, res, next) => {
       }
       // Upsert: create a missing SoA entry, set applicability, fill an EMPTY
       // justification, union the drivers. `kept` = a justification already there.
+      // Returns: 200 { decided, justification_kept, statuses: { control_id: status } }.
+      // Errors: 400 bad list / too many / bad ids / applicable not boolean / no
+      //   reason for not applicable / bad drivers / bad scope_ids; 404 when any id
+      //   is not a control objective (nothing is written).
       const { rows } = await db.query(
         `INSERT INTO soa_entries (control_id, applicable, justification, drivers, updated_by)
          SELECT id, $2, NULLIF($3, ''), COALESCE($4::text[], '{}'), $5 FROM unnest($1::uuid[]) AS id
@@ -614,6 +702,9 @@ router.post('/decisions', canWrite, async (req, res, next) => {
            drivers       = ARRAY(SELECT DISTINCT unnest(soa_entries.drivers || EXCLUDED.drivers) ORDER BY 1),
            updated_by    = EXCLUDED.updated_by,
            updated_at    = now()
+         -- kept: xmax <> 0 means the row already existed and was updated (a fresh
+         -- insert has xmax 0); kept is true where its old justification was left
+         -- in place instead of the shared reason.
          RETURNING control_id,
                    (xmax <> 0 AND justification IS DISTINCT FROM NULLIF($3, '')) AS kept`,
         [ids, applicable, reason, drivers ?? null, req.user.id]
@@ -631,9 +722,10 @@ router.post('/decisions', canWrite, async (req, res, next) => {
          `SoA decision taken for ${ids.length} objectives together: ${applicable ? 'adopted' : 'not applicable'}`
          + `${reason ? ` — ${reason}` : ''}`]
       );
-      const st = await db.query(
+      // The derived status of each objective after the decision, for the page.
+      const statusResult = await db.query(
         `SELECT control_id, status FROM v_control_status WHERE control_id = ANY($1::uuid[])`, [ids]);
-      return { rows, statuses: st.rows };
+      return { rows, statuses: statusResult.rows };
     });
 
     const kept = reason ? result.rows.filter(r => r.kept).length : 0;
@@ -648,14 +740,15 @@ router.post('/decisions', canWrite, async (req, res, next) => {
   }
 });
 
-// ── GET /soa/export ─────────────────────────────────────────────────────────────
-// CSV of the SoA — the artifact an auditor opens. Business keys only, no UUIDs.
 // ── GET /soa/findings[?control_id=] — what the SoA contradicts (v130) ─────────
 // Derived, never stored: each finding closes itself when the fact changes. Each is
 // resolved by an act that already exists — change the SoA decision or its scope,
 // record a reason, or remove the deployment.
 const FINDING_TYPES = ['deployed_where_not_applicable', 'not_applicable_counters_threat', 'not_applicable_without_reason'];
 
+// Query: control_id (optional) narrows to one objective.
+// Returns: 200 { counts: { <finding_type>: n }, findings: [...] }.
+// Errors: 400 control_id not a UUID.
 router.get('/findings', canRead, async (req, res, next) => {
   const controlId = req.query.control_id;
   if (controlId !== undefined && !UUID_RE.test(String(controlId))) {
@@ -665,6 +758,7 @@ router.get('/findings', canRead, async (req, res, next) => {
     const { rows } = await query(`
       SELECT f.finding_type, f.control_id, f.system_id, f.system_status, f.why, f.risks_affected,
              c.title, c.delivery,
+             -- ref = the first standard reference the objective is mapped to, else its own code.
              COALESCE((SELECT sc.ref_code FROM control_mappings cm
                          JOIN standard_controls sc ON sc.id = cm.standard_control_id
                          JOIN standards st ON st.id = sc.standard_id
@@ -686,6 +780,9 @@ router.get('/findings', canRead, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ── GET /soa/export ─────────────────────────────────────────────────────────────
+// CSV of the SoA — the artifact an auditor opens. Business keys only, no UUIDs.
+// Takes the same ?framework= as GET /soa. Errors: 404 unknown standard.
 router.get('/export', canRead, async (req, res, next) => {
   try {
     const view = await resolveView(req.query.framework);
@@ -701,6 +798,11 @@ router.get('/export', canRead, async (req, res, next) => {
 // point-in-time artifact an auditor signs off against. Live entries stay editable.
 
 // POST /soa/versions — snapshot + approve the current SoA as the next version.
+// Body: note (optional).
+// Returns: 201 { version }. Errors: 409 nothing changed since the last version.
+// The snapshot is the full row set of fetchSoaRows(ALL_VIEW), stored as JSONB.
+// Note: the read of the last version and the insert are not in one
+// transaction, so two approvals at the same moment could both pass the check.
 router.post('/versions', canWrite, async (req, res, next) => {
   try {
     const note = (req.body && typeof req.body.note === 'string') ? req.body.note.trim() || null : null;
@@ -739,6 +841,7 @@ router.post('/versions', canWrite, async (req, res, next) => {
 });
 
 // GET /soa/versions — approved-version history (metadata only).
+// Returns: 200 { versions: [...] }, newest first.
 router.get('/versions', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -753,6 +856,7 @@ router.get('/versions', canRead, async (req, res, next) => {
 });
 
 // GET /soa/versions/:id — a single frozen version incl. its snapshot.
+// Returns: 200 { version }. Errors: 404 not found (a malformed id is a 500).
 router.get('/versions/:id', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -768,6 +872,7 @@ router.get('/versions/:id', canRead, async (req, res, next) => {
 });
 
 // GET /soa/versions/:id/export — CSV of a frozen version.
+// Returns: CSV. Errors: 404 not found.
 router.get('/versions/:id/export', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`SELECT version_no, snapshot FROM soa_versions WHERE id = $1`, [req.params.id]);
@@ -807,10 +912,15 @@ router.get('/versions/:id/export', canRead, async (req, res, next) => {
 //   • `all` (the default view) — rows ARE the native `controls`, so the linkage is
 //     direct and no mapping hop is needed. Under the old code this view had no
 //     coverage at all, which is why the default page never showed a band.
+// Query: framework (as GET /soa).
+// Returns: 200 { framework, appetite_score, summary, controls, untreated_risks }.
+// Errors: 404 unknown standard.
 router.get('/coverage', canRead, async (req, res, next) => {
   try {
     const view     = await resolveView(req.query.framework);
     const stdCode  = view.stdCode;   // null for 'all'
+    // The organisation's action threshold (risk appetite, v171): risks scoring at
+    // or above it must be acted on. 12 is the shipped default.
     const cfg = await query(`SELECT mandatory_action_score FROM org_config LIMIT 1`);
     const appetiteScore = cfg.rows[0]?.mandatory_action_score ?? 12;
 
@@ -828,6 +938,7 @@ router.get('/coverage', canRead, async (req, res, next) => {
     // will stay that way until provenance is written at completion. Kept rather
     // than dropped so the query does not have to be rediscovered then; the
     // absence is recorded here so the field is not mistaken for a measurement.
+    // controls = one row per requirement (standard lens) or per objective ('all').
     let controls = stdCode
       ? (await query(`
       SELECT
@@ -849,7 +960,11 @@ router.get('/coverage', canRead, async (req, res, next) => {
         SELECT COUNT(DISTINCT r.id)::int        AS risks_treated,
                COUNT(DISTINCT r.system_id)::int AS systems_count,
                MAX(r.risk_score)           AS max_treated_score
+        -- A risk is "treated" by a requirement when an objective mapped to it is
+        -- present on the risk's system and counters the risk's threat.
         FROM control_mappings cm
+        -- v_control_presence: where each objective is in place on a system
+        -- (recorded there, or reaching it via the organisation or a scope).
         JOIN v_control_presence syc ON syc.control_id = cm.control_id AND syc.status <> 'not_applicable'
         JOIN control_threats ct  ON ct.control_id  = cm.control_id
         JOIN risks r ON r.system_id = syc.system_id AND r.threat_id = ct.threat_id AND r.is_active = TRUE
@@ -919,26 +1034,28 @@ router.get('/coverage', canRead, async (req, res, next) => {
     // of the page cannot disagree about a row.
     if (stdCode) {
       const derived = new Map((await fetchSoaRows(view)).map(r => [r.control_id, r]));
-      for (const r of controls) {
-        const d = derived.get(r.control_id) || {};
-        r.applicable            = !!d.applicable;
-        r.implementation_status = d.implementation_status || 'not_implemented';
-        r.drivers               = d.drivers || [];
-        r.requirement_state     = d.requirement_state;
+      for (const row of controls) {
+        // The derived requirement row matching this coverage row.
+        const derivedRow = derived.get(row.control_id) || {};
+        row.applicable            = !!derivedRow.applicable;
+        row.implementation_status = derivedRow.implementation_status || 'not_implemented';
+        row.drivers               = derivedRow.drivers || [];
+        row.requirement_state     = derivedRow.requirement_state;
       }
     }
 
-    for (const r of controls) {
-      r.theme   = themeForRef(r.ref);
-      r.drivers = r.drivers || [];
-      if (!r.applicable) {
-        r.band = 'not_applicable';
-      } else if (r.risks_treated > 0) {
-        r.band = 'treated';
-      } else if (r.implementation_status === 'implemented' || r.implementation_status === 'partial') {
-        r.band = 'baseline';
+    // Put each row in one band (see the list at the top of this route).
+    for (const row of controls) {
+      row.theme   = themeForRef(row.ref);
+      row.drivers = row.drivers || [];
+      if (!row.applicable) {
+        row.band = 'not_applicable';
+      } else if (row.risks_treated > 0) {
+        row.band = 'treated';
+      } else if (row.implementation_status === 'implemented' || row.implementation_status === 'partial') {
+        row.band = 'baseline';
       } else {
-        r.band = 'untraced';
+        row.band = 'untraced';
       }
     }
     controls.sort(byRef);

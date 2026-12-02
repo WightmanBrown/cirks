@@ -18,6 +18,12 @@
 # an edit to INSTALL.md alone used to set off a 35-minute install. The cheap check
 # that the guide and install.sh agree still runs on every pull request (ci.yml,
 # install-script). Owner, 2026-11-09.
+#
+# Run it here by hand:  gh workflow run Install --ref <branch>
+# then:                 gh run list --workflow Install --limit 1; gh run view <id> --log-failed
+# All jobs run on GitHub's own runners (named ubuntu-24.04…), never on the
+# self-hosted ones: install.sh removes and reinstalls Docker, which must not
+# happen on a machine anyone uses.
 
 name: Install
 
@@ -56,6 +62,13 @@ env:
   PUBLIC_REPO: WightmanBrown/cirks
 
 jobs:
+  # One job per (runner, path) pair from the matrix below. Each removes the
+  # runner's Docker, runs install.sh exactly as a person would, then signs in
+  # through the API. Typical failures: install.sh "STOPPED: …" (its own checks),
+  # apt errors (mirror trouble — rerun), or the job reaching its timeout while
+  # install.sh waits for the app to be "healthy" (its wait has no limit of its
+  # own; the failure step then prints the containers' logs — look for
+  # "[migrate] ERROR" or "[entrypoint]").
   guide:
     name: install guide, ${{ matrix.path }} (${{ matrix.runner }})
     # Automatic runs are for the public repository; CIRKS-dev's minutes are not free.
@@ -66,6 +79,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The expression `cond && A || B` is the workflow language's if/else:
+        # both runners in the public repository, x86_64 only here.
         runner: ${{ fromJSON(github.repository == 'WightmanBrown/cirks' && '["ubuntu-24.04","ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
         path: [training, empty]
     env:
@@ -81,6 +96,8 @@ jobs:
       - name: deploy/install.sh --${{ matrix.path }}
         run: ~/cirks/deploy/install.sh --${{ matrix.path }}
       - name: Check it answers and the administrator can sign in
+        # Signs in (jq builds the JSON body so the password is quoted safely),
+        # then counts departments: Misty Isles has 12, an empty install 0.
         run: |
           set -euo pipefail
           curl -sfk https://cirks.local/health
@@ -100,6 +117,8 @@ jobs:
           sudo docker compose ps -a || true
           sudo docker compose logs --tail 150 || true
 
+  # Proves install.sh refuses to go on when Docker is the snap package (which
+  # cannot run the app container) and says why.
   snap:
     name: install.sh stops on Docker installed as a snap
     if: github.repository == 'WightmanBrown/cirks' || github.event_name == 'workflow_dispatch'
@@ -128,9 +147,14 @@ jobs:
           echo "$out" | tail -3
           [[ "$out" == *"Docker is installed as a snap"* ]]
 
+  # Boots real Ubuntu VMs (LXD) with deploy/cloud-init/cirks-training.yaml as
+  # their user data, so the unattended path is tested end to end. The VM gets
+  # THIS commit (served over HTTP from the runner) instead of cloning GitHub.
   cloud-init:
     name: cloud-init training VM, Ubuntu ${{ matrix.ubuntu }}
-    # Real VMs: slow, so weekly and on demand, or when the cloud-init file changes.
+    # Real VMs: slow, so weekly and on demand, or when the commit message or pull
+    # request title contains "[cloud-init]" (it does NOT notice a change to the
+    # cloud-init file by itself).
     if: >-
       (github.event_name == 'schedule' && github.repository == 'WightmanBrown/cirks')
       || github.event_name == 'workflow_dispatch'
@@ -154,6 +178,10 @@ jobs:
           # VM off from the internet.
           sudo iptables -P FORWARD ACCEPT
       - name: Serve this commit to the VM, in place of the release it would clone
+        # Packs HEAD, serves it on the LXD bridge's address, port 8765, and
+        # rewrites the cloud-init file's `git clone` line to download it. If the
+        # clone line in cirks-training.yaml ever changes, sed replaces nothing
+        # and the `grep -n` line fails this step — update the sed pattern then.
         run: |
           git archive --format=tar.gz -o /tmp/cirks.tar.gz HEAD
           host=$(sudo lxc network get lxdbr0 ipv4.address | cut -d/ -f1)
@@ -168,6 +196,8 @@ jobs:
             -c user.user-data="$(cat /tmp/user-data.yaml)"
           until sudo lxc exec cirks -- true 2>/dev/null; do sleep 5; done
       - name: Wait for cloud-init to finish the install
+        # Exits non-zero (fails the step) when cloud-init reports an error, i.e.
+        # install.sh failed inside the VM; the failure step prints its log.
         run: sudo lxc exec cirks -- cloud-init status --wait --long
       - name: Check it answers and the administrator can sign in
         run: |
@@ -182,4 +212,4 @@ jobs:
         run: |
           sudo lxc exec cirks -- tail -80 /home/ubuntu/cirks-install.log || true
           sudo lxc exec cirks -- tail -40 /var/log/cloud-init-output.log || true
-          sudo lxc exec cirks -- su - ubuntu -c 'cd ~/cirks && sudo docker compose ps -a && sudo docker compose logs --tail 300 app' || true
+          sudo lxc exec cirks -- su - ubuntu -c 'cd ~/cirks && sudo docker compose ps -a && sudo docker compose logs --tail 300 migrate app' || true

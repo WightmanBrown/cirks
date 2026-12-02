@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ServicesWidget.jsx — the "My Business Services" dashboard widget
+// for the IAO and IAM (ROLE_WIDGETS in pages/DashboardPage.jsx): the five
+// services of the person's department with the highest risk, each opening the
+// services list with that service unfolded (?selected=, CLAUDE.md "Unfold
+// pattern"). The sort is the list page's own (utils/serviceSort.js), so a
+// service sits in the same order on both.
+// Props: none. API calls: getBusinessServices({ for_dept }) (GET /services).
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getBusinessServices } from '../api';
@@ -10,6 +18,7 @@ import dashStyles from '../pages/DashboardPage.module.css';
 import styles from './WidgetShared.module.css';
 import { HelpDot } from './HelpDot';
 
+// Pill colour class for each risk band word from scoreLevel().
 const RISK_CLASS = {
   critical: styles.riskCritical,
   high:     styles.riskHigh,
@@ -17,6 +26,8 @@ const RISK_CLASS = {
   low:      styles.riskLow,
 };
 
+// State: the services, loading and error. Reloads if the person's department
+// changes (a role switch can change it).
 export function ServicesWidget() {
   // "My" is an OWNERSHIP question, not a permission one. With department
   // isolation off the services endpoint returns every service in the org — the

@@ -1,5 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/KnowledgeSearchPage.jsx — one search box over the whole record, plus
+// IP address / hostname lookup for security operations.
+//
+// URL: /knowledge?q=<term>. q is the last term searched, written to the address
+// (replacing the history entry) after each search so the link can be shared;
+// opening the page with q only fills the box, it does not search by itself.
+//
+// Who can see it: App.jsx gates the route on the knowledge.query capability.
+// The API scopes the results to what the user may read, so two people searching
+// the same term can see different rows.
+//
+// API calls, both made at once for every search:
+//   searchArchitecture(q) -> GET /knowledge/search  (named records: services,
+//     assets, systems, components, risks, actions, threats, controls)
+//   enrichKnowledge(q)    -> GET /knowledge/enrich  (IP/hostname -> the hosts
+//     matched and the systems they belong to, with impact and risk)
+// Built from: Shell, EntitySection (below, one per record type), EntityChips,
+// CiaChipGroup, RatingChip; each result can open the graph explorer at
+// /knowledge/graph/:type/:id.
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { enrichKnowledge, searchArchitecture } from '../api';
@@ -12,6 +31,10 @@ import { EntityKind } from '../components/EntityKind';
 import { HelpDot } from '../components/HelpDot';
 import styles from './KnowledgeSearchPage.module.css';
 
+// For each entity_type the search API returns: the label shown on the row, the
+// page a click opens, and the type name the graph explorer's address expects.
+// Every kind of system component (people, process, technology, facility) opens
+// the shared component page.
 const ENTITY_CONFIG = {
   service:    { label: 'Business Service',    path: id => `/services/${id}`,   graphType: 'service' },
   asset:      { label: 'Information Asset',   path: id => `/assets/${id}`,     graphType: 'asset' },
@@ -32,6 +55,8 @@ const ENTITY_CONFIG = {
 // C/I/A triple. This is a triage summary — the reader clicks through for the
 // detail. bil_1d is the MAX across C/I/A (the "1dBIL" of the impact-table
 // vocabulary); risk_1d is the worst live risk score reachable from the row.
+// Props: item (one search result row), isExpert (numbers instead of words).
+// Draws nothing when the row has no impact, no risk and is not vulnerable.
 function EntityChips({ item, isExpert }) {
   const bil  = item.bil_1d;
   const risk = item.risk_1d;
@@ -64,6 +89,13 @@ function EntityChips({ item, isExpert }) {
   );
 }
 
+/**
+ * The page. No props.
+ * State: q (the text in the box, seeded from the address), the two API answers
+ * (archResult from the record search, enrichResult from the host lookup), and
+ * loading/error. The answers are kept separately because either call can fail
+ * on its own and the other's results are still worth showing.
+ */
 export function KnowledgeSearchPage() {
   const { isExpert } = useViewMode();
   const navigate = useNavigate();
@@ -74,6 +106,11 @@ export function KnowledgeSearchPage() {
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState('');
 
+  // Run both searches for `term` (or, with no argument, the text in the box).
+  // Previous results are cleared first so stale rows never sit beside new ones.
+  // Promise.allSettled lets one call fail without losing the other; the user
+  // sees an error only when both fail, and then only a generic message (the
+  // API's own wording is not shown).
   async function runSearch(term) {
     const value = (term ?? q).trim();
     if (!value) return;
@@ -96,6 +133,8 @@ export function KnowledgeSearchPage() {
 
   function handleSubmit(e) { e.preventDefault(); runSearch(); }
 
+  // Derived flags for what to draw. hasHosts is the lookup API's own "matched"
+  // answer; noResults means a search ran and neither call found anything.
   const hasArch   = archResult && archResult.total > 0;
   const hasHosts  = enrichResult?.matched;
   const hasResult = archResult || enrichResult;
@@ -257,6 +296,14 @@ export function KnowledgeSearchPage() {
   );
 }
 
+/**
+ * One block of record-search results (e.g. all matching Systems).
+ * Props: title, helpKey (the help-dot text for the heading), helpPlacement,
+ * items (rows from GET /knowledge/search, each with entity_type, id, name and
+ * optional department_name, description, bil_1d, risk_1d), navigate (from the
+ * page's useNavigate), isExpert. Clicking or pressing Enter on a row opens that
+ * record; the Graph button opens it in the graph explorer instead.
+ */
 function EntitySection({ title, helpKey, helpPlacement = 'bottom', items, navigate, isExpert }) {
   return (
     <section className={styles.section}>

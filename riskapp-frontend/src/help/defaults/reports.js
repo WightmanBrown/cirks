@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // Draft help text — see index.js.
+//
+// Each entry is  'help.key': { title, body }  — `title` heads the ⓘ popover,
+// `body` is the text. The key must be written literally in a component
+// (as the k prop of a <HelpDot> or a helpKey prop); help/defaults.test.js
+// fails on a draft no component uses, a used key with no draft, or a key
+// defined in two files. The comments name the page each group belongs to.
 export default {
   // AnalystReportPage, UnknownRiskPage
   'analyst.title': { title: "My work", body: "The risk analyst's report: what to work on next, the security actions built, the quality of what was recorded, the difference it made, where control changes bring the greatest benefit, and the departments to work with. It counts what CIRKS records under the person's name: risks they identified, judgements they set, actions they built, items they own. The CISO and admin can see all risk analysts together, or one." },

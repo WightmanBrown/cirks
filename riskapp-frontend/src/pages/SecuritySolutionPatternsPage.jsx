@@ -1,5 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SecuritySolutionPatternsPage.jsx
+//
+// Reference page at /security-solution-patterns: the fixed list of security
+// solution patterns, each with why it matters, a diagram of its slots
+// (PatternDiagram), which slots are required, a worked example, and a link to
+// the security solutions built from it (/security-solutions?pattern=CODE).
+// Read-only. Any signed-in user reaches the page; the API call needs
+// controls.read, and without it the page shows its load error.
+// API: GET /controls/solution-patterns (getSolutionPatterns), which returns
+//   { patterns: [...] }; each pattern has code, name, why, summary,
+//   complete_when, slots [{ key, label, required }], example { name, parts },
+//   and `solutions`, the number of the organisation's solutions using it.
+// Built from: Shell, BackButton, HelpDot, PatternDiagram. Styles are shared
+//   with ScopesPage (`shared`) plus this page's own module (`styles`).
+
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getSolutionPatterns } from '../api';
@@ -14,6 +29,9 @@ import styles from './SecuritySolutionPatternsPage.module.css';
 // eight shapes a security solution takes, each drawn as its slots. A security
 // solution is the organisation's own instance of one; its page draws it in the
 // same shape, with what it lacks.
+//
+// State: `patterns` is null until loaded (shows "Loading…"); `error` replaces
+// it if the load fails (the API's message is not shown).
 export function SecuritySolutionPatternsPage() {
   const [patterns, setPatterns] = useState(null);
   const [error, setError] = useState('');
@@ -58,11 +76,14 @@ export function SecuritySolutionPatternsPage() {
               <p className={styles.lead}><b>What it is.</b> {p.summary} <b>Complete when</b> {p.complete_when}.</p>
               <PatternDiagram pattern={p} />
               <p className={shared.note}>
+                {/* Optional slots are drawn dashed in the diagram above. */}
                 <b>Required:</b> {p.slots.filter(s => s.required).map(s => s.label.toLowerCase()).join(', ')}
                 {p.slots.some(s => !s.required) && <>. <b>Optional:</b> {p.slots.filter(s => !s.required).map(s => s.label.toLowerCase()).join(', ')} (dashed)</>}.
               </p>
               {p.example && (
                 <div className={styles.example}>
+                  {/* The example's name is lower-cased at the first letter so it
+                      reads on from "For example:". */}
                   <p className={styles.exampleHead}><b>For example: {p.example.name.charAt(0).toLowerCase() + p.example.name.slice(1)}</b>
                     <span className={shared.note}> An illustration of the pattern, not a record in CIRKS.</span></p>
                   <dl className={styles.exampleParts}>

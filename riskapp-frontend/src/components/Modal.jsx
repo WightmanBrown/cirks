@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/Modal.jsx — the shared dialog frame, used by AddControlModal,
+// ExceptionFormModal, RiskCreateModal and WithdrawControlDialog. No API calls.
 import { useEffect, useRef } from 'react';
 import styles from './Modal.module.css';
 
+// The elements Tab can reach, for the focus trap below.
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), ' +
   'input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -18,12 +22,17 @@ const FOCUSABLE =
  *
  * The panel itself stays the caller's responsibility (each modal keeps its own
  * width/padding), passed as children — typically a `<div className={styles.modal}>`.
+ *
+ * Props: label — the dialog's accessible name; onClose — called on Escape or a
+ * click on the backdrop; busy — true while the dialog is saving, so it cannot
+ * be closed half way; children — the panel.
  */
 export function Modal({ label, onClose, busy = false, children }) {
   const backdropRef = useRef(null);
   const restoreRef  = useRef(null);
 
   // Focus into the dialog on mount; restore focus to the opener on unmount.
+  // Runs once: restoreRef remembers what had focus when the dialog opened.
   useEffect(() => {
     restoreRef.current = document.activeElement;
     const root = backdropRef.current;
@@ -35,7 +44,9 @@ export function Modal({ label, onClose, busy = false, children }) {
     };
   }, []);
 
-  // Escape closes; Tab is trapped within the dialog.
+  // Escape closes; Tab is trapped within the dialog. Re-registered when onClose
+  // or busy changes so the handler never uses a stale value. Listens on the
+  // window, so it works wherever focus is.
   useEffect(() => {
     function onKey(e) {
       if (e.key === 'Escape' && !busy) {
@@ -61,6 +72,8 @@ export function Modal({ label, onClose, busy = false, children }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, busy]);
 
+  // Only a click on the backdrop itself closes; a click inside the panel
+  // bubbles up with a different target and is ignored.
   function onBackdrop(e) {
     if (e.target === e.currentTarget && !busy) onClose();
   }

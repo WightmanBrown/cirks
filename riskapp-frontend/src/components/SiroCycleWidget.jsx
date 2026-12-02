@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SiroCycleWidget.jsx — the SIRO dashboard tile "Cycle Approval":
+// how many review cycles are waiting for the SIRO's sign-off, with a link to
+// /siro/cycles. The tile is highlighted (styles.pending) while any are waiting.
+// Used by: pages/DashboardPage.jsx (the SIRO's widgets). No props.
+// API: getSiroCyclePending() -> GET /governance/siro/cycles/pending, { count }.
 import { useEffect, useState } from 'react';
 import { Link }                from 'react-router-dom';
 import { getSiroCyclePending } from '../api';
@@ -11,6 +17,8 @@ export function SiroCycleWidget() {
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
 
+  // Load the count once when the tile mounts. `cancelled` stops a late reply
+  // setting state after the dashboard has been left.
   useEffect(() => {
     let cancelled = false;
 

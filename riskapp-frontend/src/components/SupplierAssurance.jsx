@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierAssurance.jsx — the "Assurance" panel for ONE supplier
+// relationship, on the supplier's Assurance tab under its picture: the control
+// objectives the supplier must meet, whether current evidence meets each, the
+// objectives that are ours (met in our own SoA), and the evidence recorded,
+// with forms to add, edit and delete evidence.
+// Used by: pages/SupplierDetailPage.jsx (coverageOf and evidenceLabel are
+// also tested in utils/supplierTypes.test.js).
+// API calls:
+//   createSupplierEvidence()  POST   /suppliers/relationships/:rid/evidence
+//   updateSupplierEvidence()  PATCH  /suppliers/evidence/:eid
+//   deleteSupplierEvidence()  DELETE /suppliers/evidence/:eid
+// The relationship itself comes from GET /suppliers/:id; after every change
+// the page refetches it (onChanged), since "met" is derived on the server.
 import { HelpDot } from './HelpDot';
 import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
@@ -9,6 +23,7 @@ import { ControlStatusPill } from './ControlStatusPill';
 import { supplierTypeLabel, fmtDay } from '../utils/supplierTypes';
 import styles from './SupplierRelationshipCard.module.css';
 
+// "1 control objective" / "3 control objectives".
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // "SOC 2 report 2026 (valid until 31 Mar 2027)"
@@ -48,34 +63,45 @@ export function coverageOf(objective, evidence) {
 // `focus`: the page was opened for this relationship (from a finding), so the
 // details start open and scroll into view.
 // `defaultOpen`: start with the details open (the Assurance tab, under its picture).
+// Other props: relationship (a relationship row with objectives, evidence and
+// assurance_finding), canEdit (suppliers.write on this relationship's
+// department), onChanged() (refetch; awaited).
 export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus = false, defaultOpen = false }) {
   // false, or the control objectives to start the new evidence with ticked.
   const [adding, setAdding]           = useState(false);
-  const [editing, setEditing]         = useState(null);
-  const [showCovered, setShowCovered] = useState(false);
+  const [editing, setEditing]         = useState(null);   // the evidence row being edited, or null
+  const [showCovered, setShowCovered] = useState(false);  // list the met objectives too
   // Folded by default: the summary line says how it stands; open it for detail.
-  const [open_, setOpen]              = useState(focus || defaultOpen);
+  const [detailsOpen, setDetailsOpen] = useState(focus || defaultOpen);
   const [error, setError]             = useState('');
   const sectionRef = useRef(null);
+  // Opened from a finding: bring this panel into view.
   useEffect(() => {
     if (focus) sectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }, [focus]);
+  // Split the expected objectives: ours (v160, met in our SoA) and the
+  // supplier's own (`objectives`), which are met or unmet by evidence.
   const all        = r.objectives || [];
   const ours       = all.filter(o => o.ours);
   const oursMet    = ours.filter(o => o.met).length;
   const objectives = all.filter(o => !o.ours);
   const evidence   = r.evidence || [];
   const covered    = objectives.filter(o => o.met);
-  const open       = objectives.filter(o => !o.met);
+  const unmet      = objectives.filter(o => !o.met);
+  // Where each supplier objective comes from (o.sources): the set for every
+  // supplier ('all'), the set for its type, or delivered on the system (v146).
+  // typeOnly is whatever is left.
   const everySupplier = objectives.filter(o => o.sources.includes('all')).length;
   // v146: an objective deployed on the system that the supplier is relied on to deliver.
   const deliveredHere = objectives.filter(o => o.sources.length === 1 && o.sources[0] === 'delivered_here').length;
   const typeOnly      = objectives.length - everySupplier - deliveredHere;
-  const f    = r.assurance_finding;
+  const f    = r.assurance_finding;   // the open supplier-assurance finding, if any
+  // Only a live relationship can have a finding.
   const live = ['active', 'exiting'].includes(r.status);
   // Gaps first; covered ones folded away once there is something to fold.
-  const rows = open.length && covered.length && !showCovered ? open : [...open, ...covered];
+  const rows = unmet.length && covered.length && !showCovered ? unmet : [...unmet, ...covered];
 
+  // Run a change, then refetch; show the server's refusal if it fails.
   const run = async (fn) => {
     setError('');
     try { await fn(); await onChanged(); }
@@ -83,7 +109,7 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
   };
 
   // Start the evidence form with these objectives ticked (the person can change them).
-  const recordFor = (ids) => { setEditing(null); setAdding(ids); setOpen(true); };
+  const recordFor = (ids) => { setEditing(null); setAdding(ids); setDetailsOpen(true); };
 
   if (!all.length) {
     return (
@@ -96,29 +122,30 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
     );
   }
 
-  const expanded = open_ || Boolean(adding || editing);
+  // The details stay open while a form is showing, whatever the toggle says.
+  const expanded = detailsOpen || Boolean(adding || editing);
   return (
-    <section ref={sectionRef} className={`${styles.body} ${open.length ? styles.gap : styles.ok}`}>
+    <section ref={sectionRef} className={`${styles.body} ${unmet.length ? styles.gap : styles.ok}`}>
       {/* The help dot cannot sit inside the fold button, and after a full-width
           button it fell to the next line; so the title is its own toggle, the
           dot follows it, and "Show details" toggles too. */}
       <div className={styles.foldHead}>
-        <button type="button" className={styles.foldToggle} aria-expanded={expanded} onClick={() => setOpen(v => !v)}>
+        <button type="button" className={styles.foldToggle} aria-expanded={expanded} onClick={() => setDetailsOpen(v => !v)}>
           <span className={styles.chevron} aria-hidden="true">{expanded ? '▾' : '▸'}</span>
           <span className={styles.h3}>Assurance</span>
         </button>
         <HelpDot k="supplier_assurance.title" placement="bottom" />
         <span className={styles.foldSummary}>
           <b>{covered.length} of {objectives.length}</b> supplier control objectives met
-          {open.length === 0
+          {unmet.length === 0
             ? <span className={styles.yes}> — all met</span>
-            : <span className={styles.no}> — {open.length} not met</span>}
+            : <span className={styles.no}> — {unmet.length} not met</span>}
           {ours.length > 0 && <span> · ours: {oursMet} of {ours.length} in place</span>}
           {f && !f.accepted_until && !f.action_id && <span className={styles.no}> · open finding</span>}
           {f?.action_id && <span> · action open</span>}
           {f?.accepted_until && <span> · gap accepted until {fmtDay(f.accepted_until)}</span>}
         </span>
-        <button type="button" className={styles.foldHint} onClick={() => setOpen(v => !v)}>
+        <button type="button" className={styles.foldHint} onClick={() => setDetailsOpen(v => !v)}>
           {expanded ? 'Hide details' : 'Show details'}
         </button>
       </div>
@@ -144,7 +171,7 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
             : f.action_id ? <>An <Link to={`/actions/${f.action_id}`}>action</Link> is open to close it.</>
             : <>Record the missing evidence, or raise an action or accept the gap on the <Link to="/findings">findings page</Link>.</>}
         </p>
-      ) : !live && open.length > 0 ? (
+      ) : !live && unmet.length > 0 ? (
         <p className={styles.explain}>
           This is not an open finding yet: the relationship is {r.status}, so no contract is in force.
         </p>
@@ -182,7 +209,7 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
           })}
         </tbody>
       </table>
-      {open.length > 0 && covered.length > 0 && (
+      {unmet.length > 0 && covered.length > 0 && (
         <button className={styles.toggle} onClick={() => setShowCovered(v => !v)}>
           {showCovered ? `Hide the ${covered.length} control objectives that are met` : `Also show the ${covered.length} control objectives that are met`}
         </button>
@@ -251,6 +278,9 @@ export function SupplierAssurance({ relationship: r, canEdit, onChanged, focus =
       )}
 
       {editing && (
+        // Edit: the form is keyed by the evidence id so it starts fresh for each.
+        // Objectives no longer in this relationship's set are dropped from the
+        // ticks; empty optional fields become '' for the inputs.
         <SupplierEvidenceForm key={editing.id} objectives={objectives} evidence={evidence} editingId={editing.id}
           submitLabel="Save changes"
           initial={{ ...editing, control_ids: editing.control_ids.filter(id => objectives.some(o => o.control_id === id)),

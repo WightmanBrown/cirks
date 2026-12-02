@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // Draft help text — see index.js.
+//
+// Each entry is  'help.key': { title, body }  — `title` heads the ⓘ popover,
+// `body` is the text. The key must be written literally in a component
+// (as the k prop of a <HelpDot> or a helpKey prop); help/defaults.test.js
+// fails on a draft no component uses, a used key with no draft, or a key
+// defined in two files. The comments name the page each group belongs to.
 export default {
   // RiskAnswer — unfolds under a risk in the reports and heads the risk page
   'risk_answer.score': { title: 'How bad is it?', body: 'The risk score now, drawn as a picture. The threat runs through the control objectives against it to the likelihood now (the objective that sets it is drawn heavy; one not in place is dashed), and the likelihood drops into the grid. The information asset with the highest rating on the same dimension sets the impact, and runs into the grid from the side. The score is the worst of confidentiality, integrity and availability, so the picture shows the dimension that sets it. Select any box to open the record behind it.' },

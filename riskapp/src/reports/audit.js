@@ -9,24 +9,45 @@
 // What is complete is evidence normal work produced; what is not is the work
 // still to do before the audit. The frozen face of this is the ISO audit pack
 // (docs/iso-27001-audit-pack.md, designed).
+//
+// Exports computeAudit() and stateOf(). Used by GET /reports/audit
+// (src/routes/reports/index.js). Reads org_config, controls, soa_entries,
+// soa_versions, standards and their requirements (through routes/soa's
+// fetchSoaRows), risks, working_group_meetings, control_components,
+// supplier_relationships, the finding views, exceptions, security_actions and
+// metric_snapshots. Writes nothing.
+//
+// Surprising: a report module requiring a route module (../routes/soa) for its
+// SoA derivation. board.js and questions.js do the same.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
 const { FINDINGS, OPEN_ACTION } = require('./owners');
 const { fetchSoaRows, resolveView } = require('../routes/soa');
 
-const MONTHS = 12;
+const MONTHS = 12;   // the monthly-capture window checked under 9.1
 
 // complete / part / none, or n/a when there is nothing to measure.
+//   met  how many meet the line; of  how many are counted.
 const stateOf = (met, of) => (of === 0 ? 'na' : met >= of ? 'complete' : met === 0 ? 'none' : 'part');
 
+// One evidence line: key (stable id), clause (ISO 27001 clause text), title,
+// met / of, the derived state, a sentence of detail, the page to fix it on,
+// and any extra fields.
 const line = (key, clause, title, met, of, detail, link, extra = {}) =>
   ({ key, clause, title, met, of, state: stateOf(met, of), detail, link, ...extra });
 
+// "1 risk" / "3 risks" (or a given irregular plural).
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+// A timestamp as YYYY-MM-DD (UTC), or null.
 const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
 
+// Builds the audit-readiness report. No inputs. Returns { generated_at,
+// thresholds, headline, lines[] }. Throws on a database error.
 async function computeAudit() {
+  // SQL: is finding row f (of kind k) answered by an open action or an active
+  // acceptance raised from it? k's fields come from the FINDINGS constant in
+  // owners.js, never from a request, so building SQL from them is safe.
   const answered = (k) => `(EXISTS (SELECT 1 FROM security_actions a WHERE a.origin = '${k.origin}' AND a.subject_type = '${k.subject}'
                                        AND a.subject_id = f.${k.key} AND ${OPEN_ACTION})
                          OR EXISTS (SELECT 1 FROM exceptions x WHERE x.origin = '${k.origin}' AND x.subject_type = '${k.subject}'
@@ -46,6 +67,8 @@ async function computeAudit() {
     query(`SELECT s.code, s.name, COUNT(sc.id)::int AS n
              FROM standards s LEFT JOIN standard_controls sc ON sc.standard_id = s.id
             WHERE s.is_enabled GROUP BY s.code, s.name, s.sort_index ORDER BY s.sort_index, s.name`),
+    // in_review_date: review date today or later. A risk with no review date
+    // is counted as past it.
     query(`SELECT COUNT(*)::int AS active,
                   COUNT(*) FILTER (WHERE validation_status::text = 'validated')::int AS validated,
                   COUNT(*) FILTER (WHERE review_date >= CURRENT_DATE)::int AS in_review_date
@@ -62,6 +85,7 @@ async function computeAudit() {
     query(FINDINGS.map((k) => `SELECT '${k.kind}' AS kind, COUNT(*)::int AS holding,
                                       COUNT(*) FILTER (WHERE ${answered(k)})::int AS answered
                                  FROM ${k.view} f`).join(' UNION ALL ')),
+    // The months the board headline was captured (period is 'YYYY-MM').
     query(`SELECT period FROM metric_snapshots WHERE metric_key = 'board.headline'
             AND captured_at >= now() - interval '${MONTHS} months' ORDER BY period`),
   ]);
@@ -108,6 +132,7 @@ async function computeAudit() {
         'Its requirements are not loaded, so nothing can be measured against it yet.', '/setup/control-sets', { standard: s.code }));
       continue;
     }
+    // One standard at a time; each call runs the SoA derivation for it.
     const rows = await fetchSoaRows(await resolveView(s.code));
     const t = { covered: 0, partial: 0, gap: 0, excluded: 0 };
     for (const r of rows) t[r.requirement_state] = (t[r.requirement_state] || 0) + 1;
@@ -119,6 +144,8 @@ async function computeAudit() {
 
   // ── 9.1 Monitoring and measurement ─────────────────────────────────────────
   const firstCapture = captures[0]?.period;
+  // Calendar months from the first capture to this month, both counted,
+  // capped at MONTHS: the number of captures there should have been.
   const monthsSince = (() => {
     if (!firstCapture) return 0;
     const [y, m] = firstCapture.split('-').map(Number);
@@ -131,6 +158,9 @@ async function computeAudit() {
     '/reporting/board'));
 
   // ── 9.3 Management review ──────────────────────────────────────────────────
+  // Meetings in the last 365 days; the expected number from the target
+  // interval. When the last meeting is longer ago than the maximum interval,
+  // the line is held one short of complete even if enough were held.
   const year = meetings.filter((m) => new Date(m.meeting_date) >= new Date(Date.now() - 365 * 864e5));
   const expected = Math.max(1, Math.round(365 / cfg.meeting_target_interval_days));
   const last = meetings[0];
@@ -147,6 +177,8 @@ async function computeAudit() {
     '/meetings'));
 
   // ── 5.2, 7.5 Policies and documented information ───────────────────────────
+  // A document counts when published (operational), owned, approved and not
+  // past its review date; why() lists what it lacks.
   const good = (d) => d.stated_status === 'operational' && d.document_owner_id && d.document_approved_on && !d.review_overdue;
   const why = (d) => [d.stated_status !== 'operational' && 'not published', !d.document_owner_id && 'no owner',
     !d.document_approved_on && 'no approval recorded', d.review_overdue && 'past its review date'].filter(Boolean);
@@ -177,6 +209,7 @@ async function computeAudit() {
     headline: {
       lines: counted.length,
       complete: counted.filter((l) => l.state === 'complete').length,
+      // TRUE once any version was ever approved, even if entries changed since.
       soa_approved: !!version,
     },
     lines,

@@ -7,6 +7,11 @@
  * editor (saved in the database), which then takes precedence. Clearing the
  * saved text brings the draft back. Each area of the app has its own file;
  * `shared.js` holds the column keys (`col.*`) used across many tables.
+ *
+ * Used by components/HelpDot.jsx (the fallback text) and pages/HelpContentPage
+ * (the admin's list of every help key, where a draft shows as "Code default").
+ * To add help for a new title or column: give it a <HelpDot> with k set to
+ * a new key such as area.thing, and add that key to the file for the area.
  */
 import shared from './shared';
 import risk from './risk';
@@ -18,6 +23,9 @@ import reports from './reports';
 
 const SOURCES = { shared, risk, architecture, controls, meetings, admin, reports };
 
+// Join the per-area files into one { key: entry } object. A key defined in
+// two files throws at start-up (and in the test), naming the second file,
+// rather than letting one silently replace the other.
 export function mergeDefaults(sources) {
   const out = {};
   for (const [file, entries] of Object.entries(sources)) {
@@ -29,4 +37,5 @@ export function mergeDefaults(sources) {
   return out;
 }
 
+// Every shipped draft, keyed by help key.
 export const HELP_DEFAULTS = mergeDefaults(SOURCES);

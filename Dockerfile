@@ -8,13 +8,22 @@
 #
 # Build context is the repo ROOT (needs both riskapp/ and riskapp-frontend/).
 #   docker build -t cirks:latest .
+# Normally built by `docker compose up -d --build` (install), `make build`, or
+# .github/workflows/release.yml (amd64 + arm64, pushed to ghcr.io).
+# What is left out of the context is listed in .dockerignore.
+#
+# A failed build names the stage: `frontend-build` (npm ci / vite errors, same
+# as `npm run build` locally), `backend-deps` (npm ci: lockfile out of step with
+# package.json), `runtime` (apt / PGDG download, or the PG_CLIENT_MIN check).
+#
+# Override an ARG with `docker build --build-arg NODE_IMAGE=… .`.
 #
 # Node.js is pinned to an exact release, in all three stages, so a rebuild
 # always gets that release: a floating tag such as node:24-bookworm-slim, once
 # cached on a machine, is not fetched again by `docker compose up --build`.
 # Move it on with each Node.js security release (nodejs.org/en/blog/vulnerability).
 # 24 is the LTS line, supported until 2028-04-30; 20 ended on 2026-04-30.
-ARG NODE_IMAGE=node:24.22.1-bookworm-slim
+ARG NODE_IMAGE=node:24.23.0-bookworm-slim
 
 # ── Stage 1: build the React/Vite frontend ──────────────────────────────────────
 FROM ${NODE_IMAGE} AS frontend-build
@@ -40,12 +49,17 @@ FROM ${NODE_IMAGE} AS runtime
 # version must match (Debian's own psql is 15). Installed at build time; the
 # resulting image is fully self-contained for air-gapped `docker save` bundles.
 #
-# PG_CLIENT_MIN is the oldest client the build accepts (17.11 fixes code
-# execution in pg_dump and psql: CVE-2026-19385, CVE-2026-18408). Raise it with
-# each PostgreSQL security release, together with the db image in
-# docker-compose.yml: changing it also makes Docker rebuild this layer instead of
+# PG_CLIENT_MIN is the oldest client the build accepts (17.11 fixed code
+# execution in pg_dump and psql: CVE-2026-19385, CVE-2026-18408; 17.12 is the
+# security release of 2026-11-12). Raise it with each PostgreSQL security
+# release, together with the db image (docker/db/Dockerfile, docker-compose.yml): changing it also makes Docker rebuild this layer instead of
 # reusing a cached one holding the old client.
-ARG PG_CLIENT_MIN=17.11
+ARG PG_CLIENT_MIN=17.12
+# One RUN so the apt lists and the download tools never reach a layer.
+#   set -eux: stop on the first error, and print each command as it runs.
+#   The PGDG signing key is downloaded and named in the source line
+#   (signed-by=), so apt trusts that key for that repository only.
+#   dpkg --compare-versions fails the build if PGDG served an older client.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends curl ca-certificates gnupg; \
@@ -72,23 +86,34 @@ COPY riskapp/ ./riskapp/
 # Built frontend bundle → app.js serves it from path.join(__dirname,'../../public').
 COPY --from=frontend-build /build/public ./public
 
-# Entrypoint: wait for DB → pre-migrate backup → migrate up → start.
+# Entrypoint: `migrate` (backup → migrate → seed → roles, as the owner), `tools`
+# (one admin command, as the owner) or the app (its restricted role, then
+# start). docker-compose.yml runs all three.
 COPY docker/entrypoint.sh /usr/local/bin/cirks-entrypoint
 RUN chmod +x /usr/local/bin/cirks-entrypoint
 
 # Persisted at runtime via named volumes (see docker-compose.yml).
 #   /app/riskapp/uploads/meetings  — meeting attachments
-#   /app/backups                   — pre-migrate pg_dump archives
-RUN mkdir -p /app/riskapp/uploads/meetings /app/backups
+#   /app/backups                   — pre-migrate pg_dump archives (migrate container only)
+#   /app/app-db                    — the app role's database password, written by migrate,
+#                                    read by the app (H-01); only the node user can open it
+RUN mkdir -p /app/riskapp/uploads/meetings /app/backups /app/app-db
 
 # Drop privileges — the stock `node` user ships in the base image.
-RUN chown -R node:node /app/riskapp/uploads /app/backups
+RUN chown -R node:node /app/riskapp/uploads /app/backups /app/app-db && chmod 700 /app/app-db
 USER node
 
 EXPOSE 3000
 
-# Container-level liveness; compose adds its own healthcheck too.
+# Container-level liveness. (docker-compose.yml defines no healthcheck of its
+# own for the app — only for db — so this is the one compose and install.sh use;
+# the log-shipper waits on it.)
+# Checks every 30 s that GET /health answers 200; 3 failures in a row mark the
+# container "unhealthy" (`docker compose ps`). The first 40 s do not count.
+# install.sh waits for "healthy" before it goes on.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD node -e "require('http').get('http://127.0.0.1:'+(process.env.PORT||3000)+'/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
 
+# No CMD: with no command the entrypoint runs in app mode; compose's migrate
+# service passes "migrate".
 ENTRYPOINT ["cirks-entrypoint"]

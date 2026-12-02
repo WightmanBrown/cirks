@@ -2,6 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// GET /controls — the control objective library, filtered, with a status
+// summary for the whole library.
+//
+// Guard: controls.read (default roles: admin, ciso, risk_analyst,
+// security_consultant, IAM, IAO, soc_analyst, security_architect). Not
+// department-scoped: the library is organisation-wide. Read-only.
+// Reads controls, v_control_status (derived status), v_control_reference
+// (display reference), control_mappings / standard_controls / standards,
+// soa_entries / soa_entry_scopes / scopes (via applicability.js), users.
+
 const { query } = require('../../db/pool');
 const { APPLICABILITY_COLUMNS, APPLICABILITY_RANK } = require('./applicability');
 
@@ -15,6 +25,7 @@ const VALID_TYPES      = new Set(['preventive', 'detective', 'corrective', 'dete
 // its maturity rating; there is no stored column.
 const VALID_STATUSES   = new Set(['not_decided', 'not_applicable', 'not_assessed', 'adopted']);
 
+// Fallback summary. In practice never used: a COUNT(*) query always returns one row.
 const EMPTY_SUMMARY = {
   total: 0, adopted: 0, not_assessed: 0, not_decided: 0, not_applicable: 0, needs_rating: 0,
 };
@@ -30,6 +41,15 @@ const STANDARD_REFS_SUBQUERY = `
     WHERE cm.control_id = c.id
   ), '[]'::json) AS standard_refs`;
 
+// Query string (all optional, combined with AND):
+//   q            text to find in the title, the reference_code or any mapped standard reference
+//   framework    'cirks' | 'custom' | a standard's code (e.g. iso27001)
+//   type         a control_type (preventive, detective, ...)
+//   status       a derived status (VALID_STATUSES)
+//   needs_rating 'true' = adopted but not yet rated (same as status=not_assessed)
+// Returns 200 { controls: [...], summary: { total, adopted, not_assessed,
+// not_decided, not_applicable, needs_rating } }. The summary counts the WHOLE
+// library and ignores the filters. 400 for a malformed framework, type or status.
 async function getControls(req, res, next) {
   const { framework, type, status, needs_rating, q } = req.query;
 
@@ -46,6 +66,8 @@ async function getControls(req, res, next) {
   }
 
   try {
+    // Build the WHERE clause piece by piece. Each value goes in `params` and is
+    // referred to by its position ($1, $2, ...), never pasted into the SQL.
     const conditions = [];
     const params = [];
 
@@ -81,6 +103,7 @@ async function getControls(req, res, next) {
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
+    // Two queries in parallel: the filtered list, and the unfiltered counts.
     const [listResult, summaryResult] = await Promise.all([
       query(
         `SELECT
@@ -105,11 +128,14 @@ async function getControls(req, res, next) {
          LEFT JOIN users u  ON u.id  = c.rated_by
          LEFT JOIN users ow ON ow.id = c.owner_user_id
          ${whereClause}
+         -- What applies everywhere first, then scoped, not decided, not applicable;
+         -- alphabetical within each.
          ORDER BY
            ${APPLICABILITY_RANK},
            c.title       ASC`,
         params
       ),
+      // needs_rating is the same count as not_assessed, kept as its own name for the page.
       query(
         `SELECT
            COUNT(*)::INT                                              AS total,

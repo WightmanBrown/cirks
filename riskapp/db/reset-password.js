@@ -17,6 +17,17 @@
 // bcrypt cost 12 (matches create-admin.js and the app). Connection resolves
 // like src/db/pool.js. Only the password_hash is changed — role, department and
 // active state are left untouched.
+//
+// Who runs it: an administrator on the server, e.g.
+//   docker compose run --rm tools node riskapp/db/reset-password.js --email you@org
+// (without -T, so the hidden prompt has a terminal). In the app an admin can
+// do the same from Account Management; this is for when nobody can sign in.
+// Reads/writes: users only (password_hash, password_set_at). It does NOT end
+// the account's existing sessions and writes no audit_log row.
+// Env: RESET_EMAIL, NEW_PASSWORD (optional), and the database connection
+// (DATABASE_URL or DB_*; under docker compose exec that is the owner's).
+// Also unlocks an account created with sign-in locked (password_set_at NULL).
+// Exit status 1 with "[reset-password] ERROR: ..." on failure.
 
 require('dotenv').config();
 const readline = require('readline');
@@ -25,8 +36,11 @@ const { pool } = require('../src/db/pool');
 const { assertPassword } = require('../src/auth/passwordPolicy');
 
 const SALT_ROUNDS = 12;
+// Loose shape check only (something@something.something).
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+// Read --email and --help (argv[0] is node, argv[1] the script); anything else
+// is ignored without a warning.
 function parseArgs(argv) {
   const out = {};
   for (let i = 2; i < argv.length; i++) {
@@ -37,12 +51,15 @@ function parseArgs(argv) {
   return out;
 }
 
+// Ask a visible question at the terminal; return the trimmed answer.
 function prompt(question) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((res) => rl.question(question, (ans) => { rl.close(); res(ans.trim()); }));
 }
 
-// Hidden prompt — echoes nothing as the user types.
+// Hidden prompt — echoes nothing as the user types. A copy of the one in
+// db/promptPassword.js (see the comments there): raw terminal mode, own line
+// editing, Enter or Ctrl-D accepts, Ctrl-C exits with status 130.
 function promptHidden(question) {
   return new Promise((res) => {
     const stdin = process.stdin;
@@ -57,9 +74,9 @@ function promptHidden(question) {
       stdin.removeListener('data', onData);
       process.stdout.write('\n');
     };
-    const onData = (ch) => {
-      const s = ch.toString('utf8');
-      for (const c of s) {
+    const onData = (chunk) => {             // one chunk of keystrokes
+      const typed = chunk.toString('utf8');
+      for (const c of typed) {
         const code = c.charCodeAt(0);
         if (code === 13 || code === 10 || code === 4) {       // Enter / Ctrl-D
           finish(); res(val); return;
@@ -76,6 +93,8 @@ function promptHidden(question) {
   });
 }
 
+// NEW_PASSWORD from the environment if set (used as is), else ask twice.
+// Throws when there is no terminal and no NEW_PASSWORD, or the entries differ.
 async function resolvePassword() {
   if (process.env.NEW_PASSWORD) return process.env.NEW_PASSWORD;
   if (!process.stdin.isTTY) {
@@ -87,6 +106,9 @@ async function resolvePassword() {
   return p1;
 }
 
+// Find the user (case-insensitive email), get and check the new password,
+// store its bcrypt hash. The user is looked up BEFORE the password is asked
+// for, so a wrong email fails at once.
 async function main() {
   const args = parseArgs(process.argv);
   if (args.help) {
@@ -106,15 +128,17 @@ async function main() {
   const user = found.rows[0];
 
   const password = await resolvePassword();
-  assertPassword(password);
+  assertPassword(password);   // the app's password policy; throws with the reason
 
   const hash = await bcrypt.hash(password, SALT_ROUNDS);
+  // password_set_at = now() also unlocks a "sign-in locked" account (v164).
   await pool.query('UPDATE users SET password_hash = $1, password_set_at = now() WHERE id = $2', [hash, user.id]);
 
   console.log(`[reset-password] Password reset for "${user.full_name}" <${email}> (${user.role}).`);
   console.log('[reset-password] Log in at the app URL with the new password.');
 }
 
+// exitCode rather than process.exit, so pool.end() in finally can finish.
 main()
   .catch((err) => { console.error(`[reset-password] ERROR: ${err.message}`); process.exitCode = 1; })
   .finally(() => pool.end().catch(() => {}));

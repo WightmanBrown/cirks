@@ -13,12 +13,35 @@
 // failing test of the application: the application may be right and the story
 // out of date. The message says so, in the log, in the CI annotation and in
 // the job summary.
+//
+// Who runs it: the CI job "Misty Isles story check" (ci.yml), after install.js
+// has built the dataset; or by hand on any freshly built instance. Read-only:
+// it runs SELECTs only. Needs DATABASE_URL (or the DB_* variables) via .env or
+// the environment, as src/db/pool.js resolves them. Exit 1 also when it cannot
+// run at all (no database, a promise naming a missing query, an SQL error),
+// with "could not run" in the message rather than "FAILED".
+//
+// Environment it reads besides the database:
+//   GITHUB_ACTIONS       set by GitHub Actions; switches on the ::error
+//                        annotations, which show on the run's summary page.
+//   GITHUB_STEP_SUMMARY  path of the job summary file Actions provides; the
+//                        failure is appended there as Markdown.
 
 require('dotenv').config();
 const fs = require('fs');
 const { pool, query } = require('../../../src/db/pool');
 const promises = require('./story-promises');
 
+// One query per key of promises.counts; each returns one row with an integer n.
+// What each counts, where it is not obvious from the name:
+//   risks*                 only active risks (is_active); retired ones are history.
+//   identifiedNotAssessed  threats identified on a system (system_threats) with no
+//                          risk at all, active or retired, for that pair.
+//   actionsAwaitingAcceptance  proposed actions, not yet accepted by the CISO.
+//   exceptions*            risk exceptions only (risk_id set); a finding's
+//                          acceptance has no risk_id and is not counted.
+//   exceptionsInBreach     a risk exception that lapsed ('expired' after the sweep).
+//   reviewCyclesClosed     status 'completed' (the SIRO's sign-off, story-cycle.js).
 const COUNT_SQL = {
   departments: `SELECT count(*)::int AS n FROM departments`,
   people: `SELECT count(*)::int AS n FROM users`,
@@ -41,10 +64,11 @@ const COUNT_SQL = {
 };
 
 (async () => {
-  const broken = [];
-  const lines = [];
+  const broken = [];   // one sentence per broken promise: the failure report
+  const lines = [];    // the full report, every promise ticked or crossed
   const mark = (ok, text) => { lines.push(`${ok ? '  ✓' : '  ✗'} ${text}`); };
 
+  // 1. Counts: each must equal its promise exactly (not "at least").
   lines.push('Counts');
   for (const [key, p] of Object.entries(promises.counts)) {
     if (!COUNT_SQL[key]) throw new Error(`story-promises.js: no query for "${key}"`);
@@ -54,6 +78,8 @@ const COUNT_SQL = {
     if (!ok) broken.push(`${key} is ${n}, promised ${p.expect} (${p.why})`);
   }
 
+  // 2. Degraded parts: compare as two sets of "system / component" strings, so
+  // both a mended problem and a new, unintended degradation are reported.
   lines.push('Deliberate problems (degraded parts)');
   const { rows } = await query(`
     SELECT s.name AS system, c.name AS component
@@ -73,6 +99,7 @@ const COUNT_SQL = {
   }
   if ([...wanted].every((k) => actual.has(k)) && actual.size === wanted.size) mark(true, `all ${wanted.size} present, and no others`);
 
+  // 3. Named facts: each runs its own SQL from story-promises.js.
   lines.push('Facts the walkthrough relies on');
   for (const f of promises.facts) {
     const { rows: [{ n }] } = await query(f.sql);
@@ -108,6 +135,7 @@ const COUNT_SQL = {
           + '`riskapp/db/dataset/misty-isles/story-promises.js` and the documents that quote it in the same pull request.\n');
       }
     }
+    // exitCode, not exit(): lets pool.end() below run before Node exits with 1.
     process.exitCode = 1;
   }
   await pool.end();

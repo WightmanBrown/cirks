@@ -6,6 +6,7 @@
 //
 // Rule: highest current risk score first (1–25), then name (case-insensitive).
 
+// Rows come from GET /systems. A system with no risk ranks as 0.
 export function byMaxRiskDescThenName(a, b) {
   const ra = a.max_risk_score ?? 0;
   const rb = b.max_risk_score ?? 0;

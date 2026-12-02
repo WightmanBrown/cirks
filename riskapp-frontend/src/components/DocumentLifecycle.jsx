@@ -9,6 +9,16 @@
 //
 // The state is derived from it: a Published document past its review date reads
 // as Under review everywhere, on the day it falls due, without anyone changing it.
+//
+// The "Document" section of a policy or document's page
+// (pages/ComponentDetailPage.jsx, components of type information). Props:
+// component — the component row from GET /components/:id (document_* fields,
+// status, review_overdue, and the owner's and approver's names and roles);
+// onSaved — called after a save so the page reloads the component.
+// API: getUsers() → GET /users (for the two person pickers, loaded the first
+// time Edit is opened) and updateComponent() → PATCH /components/:id.
+// Editing needs components.write; the server refuses a published document with
+// no review date (v141) and a guideline delivering a control.
 import { HelpDot } from './HelpDot';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
@@ -19,6 +29,8 @@ import { roleLabel } from '../utils/roles';
 import styles from './DocumentLifecycle.module.css';
 import { DateField } from './DateField';
 
+// The document kinds, in the order a reader thinks of them, and a one-line
+// meaning for each.
 const KINDS = [
   { value: '',          label: 'not stated' },
   { value: 'policy',    label: 'Policy' },
@@ -33,11 +45,15 @@ const KIND_HINT = {
   guideline: 'Advisory — nobody is bound by it, so it cannot deliver a control.',
 };
 
+// fmt: a YYYY-MM-DD date as "4 Nov 2026" (read as local midnight so it never
+// shifts a day). ymd: the date part of whatever the API sent, for the form.
 const fmt = (d) => d
   ? new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
   : null;
 const ymd = (d) => (d ? String(d).slice(0, 10) : '');
 
+// Shows the document's facts; Edit swaps them for a form holding a copy
+// (`form`) that is sent whole on Save.
 export function DocumentLifecycle({ component, onSaved }) {
   const { hasCapability } = useAuth();
   const canEdit = hasCapability('components.write');
@@ -50,6 +66,8 @@ export function DocumentLifecycle({ component, onSaved }) {
   useEffect(() => { if (editing && !users.length) getUsers().then(u => setUsers(u || [])).catch(() => {}); },
     [editing, users.length]);
 
+  // Start editing from the component as it is now. Blank pickers are '' here;
+  // the API stores '' as empty (null).
   function open() {
     setForm({
       // Status sits with the review date so a document can be published and
@@ -65,6 +83,7 @@ export function DocumentLifecycle({ component, onSaved }) {
     });
     setErr(''); setEditing(true);
   }
+  // A change handler for one field of the form.
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
 
   async function save(e) {
@@ -77,6 +96,7 @@ export function DocumentLifecycle({ component, onSaved }) {
 
   const overdue = component.review_overdue;
   // "Name — Role": owner and approver are role-driven.
+  // The API sends the names; the loaded user list is the fallback.
   const userName = (id, name, role) => {
     const n = name || users.find(u => u.id === id)?.full_name;
     const r = role || users.find(u => u.id === id)?.role;

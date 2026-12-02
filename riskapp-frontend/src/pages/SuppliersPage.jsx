@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SuppliersPage.jsx
+//
+// The supplier list, at /suppliers: each supplier with its relationships,
+// the departments that contract it, its criticality and how well its
+// control objectives are evidenced; a summary ring and a "gaps only" filter
+// above; a form to record a new supplier, which then opens its page.
+// Access: any signed-in user reaches the route; reading needs suppliers.read
+//   (checked by the API; without it the page shows its load error).
+//   Recording a supplier needs suppliers.write; without it the form is
+//   hidden and a read-only badge shows.
+// API: GET /suppliers (getSuppliers) → an array of suppliers with their
+//   counts; POST /suppliers (createSupplier) → the new supplier, whose id the
+//   page navigates to (/suppliers/:id, SupplierDetailPage).
+// Built from: Shell, BackButton, ReadOnlyBadge, ViewModeToggle (words or
+//   numbers for the criticality chip), RatingChip, CompletenessRing,
+//   SortableTh, HelpDot; useScrollRestore so Back from a supplier returns to
+//   the same place in the list; sorting kept in the address.
+
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -26,10 +44,12 @@ import { useUrlSortState } from '../hooks/useUrlState';
 // How well a supplier's live relationships have their control objectives met
 // by current evidence (v144): met, evidenced once but expired, never evidenced —
 // and whether anyone has answered the gap.
+// The words on the assurance rings (this page's summary ring and each row's).
 const RING_LABELS = { complete: 'met', partial: 'evidence expired', missing: 'not evidenced' };
 
 // The percentage of a supplier's expected control objectives met, rounded down as
 // the ring shows it; null (sorts last) when it has no live relationship or none expected.
+// Exported, but only used in this file (by SUPPLIER_ACCESSORS).
 export function assurancePercent(s) {
   if (!s.live_count) return null;
   const total = (s.objectives_met || 0) + (s.objectives_expired || 0) + (s.objectives_missing || 0);
@@ -37,6 +57,7 @@ export function assurancePercent(s) {
 }
 
 // Column key → value, for sorting the list by a header (useTableSort).
+// Exported for SuppliersPage.sort.test.jsx.
 export const SUPPLIER_ACCESSORS = {
   name:          (s) => s.name,
   relationships: (s) => s.relationship_count,
@@ -45,6 +66,9 @@ export const SUPPLIER_ACCESSORS = {
   assurance:     assurancePercent,
 };
 
+// The Assurance column for one supplier `s`: a note when there is nothing to
+// measure, otherwise its ring, plus how many live relationships have gaps and
+// whether each gap has been answered (by an action or an exception).
 function AssuranceCell({ s }) {
   if (s.live_count === 0) {
     return <span className={styles.muted}>no live relationship</span>;
@@ -67,6 +91,9 @@ function AssuranceCell({ s }) {
   );
 }
 
+// The page. State: `rows` (the suppliers, null until loaded), `error` (load
+// or create failure), `name` (the new-supplier field), `busy` (create in
+// flight), `gapsOnly` (the filter checkbox).
 export function SuppliersPage() {
   const navigate = useNavigate();
   const { hasCapability } = useAuth();
@@ -79,18 +106,22 @@ export function SuppliersPage() {
   const [busy, setBusy]   = useState(false);
   const [gapsOnly, setGapsOnly] = useState(false);
 
+  // The rows after the gaps-only filter; these are what the table sorts.
   const shown = useMemo(() => (gapsOnly ? (rows || []).filter(s => s.gap_count > 0) : (rows || [])), [rows, gapsOnly]);
   // Sorted by a header, the sort kept in the address so Back returns to it.
   const sortState = useUrlSortState();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(shown, { accessors: SUPPLIER_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // Load the list once on mount.
   const load = useCallback(async () => {
     try { setRows(await getSuppliers()); setError(''); }
     catch { setError('Could not load suppliers.'); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Record a supplier by name and open its page to add relationships. On
+  // success the page is left, so `busy` is only reset on failure.
   async function create(e) {
     e.preventDefault();
     if (!name.trim()) { setError('A supplier needs a name.'); return; }
@@ -136,6 +167,9 @@ export function SuppliersPage() {
           </form>
         )}
 
+        {/* An inline function so the summary figures below are worked out
+            only once the rows have loaded. They count every supplier, not
+            just the filtered ones. */}
         {rows && (() => {
           const withGaps   = rows.filter(s => s.gap_count > 0);
           const unanswered = withGaps.filter(s => s.unanswered_gaps > 0).length;

@@ -25,7 +25,17 @@ import styles from './SystemRisksDiagram.module.css';
 // picture opens that risk's page at the record, as it does on the risk page.
 //
 // `risks` is GET /systems/:id's risk_paths: [{ risk_id, risk_score, threat_name }].
+//
+// Used on pages/SystemDetailPage.jsx (its Risks tab). bandStripe, the band
+// colour, is reused by the other risk pictures (ServiceRisksDiagram,
+// AssetRisksDiagram, ComponentRisksDiagram, ServiceSystemsDiagram) and the
+// service, asset and component pages; systemRisksNodes is exported for its
+// test. API: getRiskAnswer →
+// GET /risks/:id/answer, once per risk selected, kept for the visit.
+// CLAUDE.md: RelationDiagram is THE box-and-stick diagram; this only supplies
+// its boxes and lines.
 
+// The band's word on each risk box, and the box's tone for the worse bands.
 const BAND = { low: 'Low', medium: 'Medium', high: 'High', critical: 'Critical', catastrophic: 'Catastrophic', none: 'Not scored' };
 const TONE = { high: 'warn', critical: 'bad', catastrophic: 'bad' };
 // A risk's colour: its band's. The box, the chip naming it and its row in the
@@ -36,8 +46,17 @@ export function bandStripe(score) {
   return level === 'catastrophic' ? 'var(--band-catastrophic-edge)' : `var(--band-${level}-fg)`;
 }
 
+// The boxes and lines for the picture: the risks in column 0, and the selected
+// risk's "How bad is it?" picture (from RiskScoreDiagram) shifted one column
+// right with its threat box replaced by the risk itself.
+//   risks      — rows as described above, already in the order to draw
+//   selectedId — the chosen risk; an id not in the list falls back to the first
+//   answer     — that risk's GET /risks/:id/answer, or undefined while loading
+//   onSelect(riskId) — a risk box is clicked
+//   onGo(section, element) — a box in the picture is clicked
+// Returns { nodes, links, label }, label being the words a screen reader hears.
 export function systemRisksNodes(risks, selectedId, answer, { onSelect = () => {}, onGo = () => {} } = {}) {
-  const sel = Math.max(0, risks.findIndex((r) => r.risk_id === selectedId));
+  const sel = Math.max(0, risks.findIndex((r) => r.risk_id === selectedId));   // index of the selected risk
   const picture = answer ? riskScoreNodes(answer, onGo) : null;
   const threat = picture?.nodes.find((n) => n.id === 'threat');
   // Line the picture's threat row up with the selected risk where it can.
@@ -56,6 +75,8 @@ export function systemRisksNodes(risks, selectedId, answer, { onSelect = () => {
   });
   const links = [];
   if (picture) {
+    // Copy the picture in, minus its threat box; lines that started at the
+    // threat now start at the selected risk's box.
     const riskId = `r-${risks[sel].risk_id}`;
     for (const n of picture.nodes) {
       if (n.id === 'threat') continue;
@@ -70,12 +91,16 @@ export function systemRisksNodes(risks, selectedId, answer, { onSelect = () => {
 }
 
 // `onPick(id)` tells the page which risk was chosen (it unfolds that risk in its list).
+// Other props: risks (as above), title (the heading), helpKey (its help point).
+// The first risk is selected on arrival. The caller keys it by system id, so
+// moving to another system starts afresh.
 export function SystemRisksDiagram({ risks, title = 'Risks on this system', helpKey, onPick }) {
   const navigate = useNavigate();
   const [selected, setSelected] = useState(risks[0]?.risk_id ?? null);
-  const [answers, setAnswers] = useState({});
-  const [failed, setFailed] = useState(null);
+  const [answers, setAnswers] = useState({});   // risk id → its answer, so going back to a risk is instant
+  const [failed, setFailed] = useState(null);   // the risk id whose answer failed to load
 
+  // Fetch the selected risk's answer unless it is already held.
   useEffect(() => {
     if (!selected || answers[selected]) return undefined;
     let live = true;

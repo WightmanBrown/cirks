@@ -5,12 +5,20 @@
 // Misty Isles: the security solution pattern each solution implements (v176,
 // src/lib/solutionPatterns.js), proposed from each solution's parts and shown to
 // the owner in the mock-up of 2026-11-09, which the owner approved on 2026-11-10.
-// build.js writes them for the solutions it builds; objective-solutions.js sets
-// them on the ones it creates through the API.
+// build.js writes them for the solutions it builds; objective-solutions.js and
+// solution-library.js set them, through the API, on the ones they create (and on
+// an existing one that has no pattern yet). Data plus one lookup; the exported
+// names are read by the integration tests, so do not rename them.
+//
+// The key is the security solution's exact name. A solution missing from this
+// list simply has no pattern (it shows under "no pattern" on the patterns page);
+// nothing fails.
 //
 // [pattern, slots this solution does not need]. A network-only service (a
 // scanner, a firewall, an identity service) has no part on the system.
 
+// "slots not needed" for a solution with nothing installed on the protected
+// system: its on_system slot is declared unnecessary rather than left as a gap.
 const NETWORK_ONLY = ['on_system'];
 
 const MIG_SOLUTION_PATTERNS = {
@@ -60,6 +68,8 @@ const MIG_SOLUTION_PATTERNS = {
   'Risk register (CIRKS)': ['P3'],
   // P2 — managed process
   'Information security management (ISMS) process': ['P2'],
+  // Listed under P2 but it is P3, a register: CIRKS is the supplier register
+  // here (build.js ISMS). Deliberate as far as can be told; the heading misleads.
   'Information Security Management and Information Risk Knowledge': ['P3'],
   // P1 — governing document (owner, 2026-11-16; solution-library.js)
   'Acceptable Use Policy': ['P1'],
@@ -116,7 +126,11 @@ const MIG_SOLUTION_PATTERNS = {
   'Provided by the supplier': ['P7'],
 };
 
-/** { solution_pattern, slots_not_needed } for a solution, or nulls when it has none. */
+// { solution_pattern, slots_not_needed } for a solution, by exact name: the
+// pattern code ('P1'…'P8') or null when it has none, and the list of slots it
+// does not need ([] when none). The object is sent as-is in
+// PATCH /controls/solutions/:id, so its keys are the API's field names.
+// (Corrected comment: slots_not_needed is [], never null.)
 function patternFor(name) {
   const [code, notNeeded = []] = MIG_SOLUTION_PATTERNS[name] || [];
   return { solution_pattern: code || null, slots_not_needed: notNeeded };

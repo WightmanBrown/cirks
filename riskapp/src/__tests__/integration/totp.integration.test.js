@@ -64,6 +64,7 @@ describe('setting it up', () => {
        VALUES ($1, 'totp-test-other-session', gen_random_uuid(), now() + interval '1 day')`, [ME]);
     const r = await as('post', '/auth/totp/confirm').send({ code: codeAt(secret) });
     expect(r.status).toBe(200);
+    expect(r.body.recovery_codes).toHaveLength(10);   // v187
     const { rows: [u] } = await query(
       'SELECT totp_enabled, totp_secret, totp_pending_secret, totp_enabled_at FROM users WHERE id = $1', [ME]);
     expect(u.totp_enabled).toBe(true);
@@ -73,7 +74,7 @@ describe('setting it up', () => {
     const other = await query(`SELECT revoked_at FROM refresh_tokens WHERE token_hash = 'totp-test-other-session'`);
     expect(other.rows[0].revoked_at).not.toBeNull();
     const audit = await query(
-      `SELECT 1 FROM audit_log WHERE entity_id = $1 AND human_narrative = 'Two-factor sign-in switched on.'`, [ME]);
+      `SELECT 1 FROM audit_log WHERE entity_id = $1 AND human_narrative = 'Two-factor sign-in switched on; 10 recovery codes issued.'`, [ME]);
     expect(audit.rowCount).toBe(1);
   });
 

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Grouping SoA findings by type and control.
+// Run this file alone: npx vitest run src/utils/soaFindings.test.js
 import { groupFindings } from './soaFindings';
 
 const mirror = (sys, risks) => ({ finding_type: 'deployed_where_not_applicable', control_id: 'c1', ref: 'ID.RA-09',

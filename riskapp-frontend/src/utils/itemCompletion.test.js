@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Who may complete a security-action item (mirrors the server rule).
+// Run this file alone: npx vitest run src/utils/itemCompletion.test.js
 import { describe, it, expect } from 'vitest';
 import { mayCompleteItem } from './itemCompletion';
 

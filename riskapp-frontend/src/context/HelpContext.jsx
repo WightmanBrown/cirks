@@ -14,6 +14,13 @@
  *
  * Phase 1 is single-locale ('en'); the locale axis already exists end-to-end
  * (API + table PK) so Phase 2 only adds a locale picker here.
+ *
+ * API calls: GET /help, PUT /help/:key, POST /help/keys.
+ * Used by: App.jsx (the provider), HelpDot (reads the text), Shell (the edit
+ *          mode switch). Admin's help editor page is pages/HelpContentPage.
+ *
+ * The draft text shipped in src/help/defaults/ is applied by HelpDot when the
+ * database has no entry for a key (`drafts: true` below allows that).
  */
 import { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react';
 import { useAuth } from './AuthContext';
@@ -23,6 +30,10 @@ const HelpContext = createContext(null);
 
 const LOCALE = 'en'; // Phase 1
 
+// State: entries   — the saved help text, keyed by help key.
+//        knownKeys — keys the server has registered (written or not); used
+//                    so a dot in edit mode registers its key only once.
+//        editMode  — the admin's "edit help" switch, for this tab only.
 export function HelpProvider({ children }) {
   const { user, hasCapability } = useAuth();
   const [entries,   setEntries]   = useState({});      // key -> { title, body, placement, ... }
@@ -31,6 +42,8 @@ export function HelpProvider({ children }) {
 
   const canEditHelp = hasCapability('admin.manage');
 
+  // Fetch the whole catalogue. A failure is ignored: the dots fall back to the
+  // shipped drafts, and nothing is shown to the user or logged.
   const load = useCallback(async () => {
     try {
       const data = await getHelp(LOCALE);
@@ -50,8 +63,11 @@ export function HelpProvider({ children }) {
   // Leaving edit mode whenever the user can no longer edit (role switch / logout).
   useEffect(() => { if (!canEditHelp) setEditMode(false); }, [canEditHelp]);
 
+  // The saved entry for a key, or null (HelpDot then uses the draft, if any).
   const help = useCallback((key) => entries[key] || null, [entries]);
 
+  // Save an admin's text. Errors are NOT caught here, so the editor that
+  // called it can show them.
   const saveHelp = useCallback(async (key, payload) => {
     await apiSaveHelp(key, { locale: LOCALE, ...payload });
     await load(); // refresh the catalogue so the dot reflects the new text
@@ -90,6 +106,7 @@ const NO_HELP = {
   drafts: false,
 };
 
+// Read the help catalogue from any component; never throws.
 export function useHelp() {
   return useContext(HelpContext) || NO_HELP;
 }

@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/MyRisksWidget.jsx — the "My Risks" dashboard widget for the
+// Information Asset Owner and Information Asset Manager (ROLE_WIDGETS in
+// pages/DashboardPage.jsx). Shows two small heat maps (current = validated
+// risks, future = new risks not yet validated), the changes since the last
+// security working group (SWG) meeting, and the five highest risks.
+//
+// Props: none. API calls: getCurrentRisks() and getFutureRisks()
+// (GET /operations/risk-heatmap/current and /future, scoped by the API to the
+// caller's department or own risks) and getMyRiskTrends()
+// (GET /operations/my-risk-trends).
+// CLAUDE.md: the grids are RiskGrid, THE one probability-impact grid.
 import { useState, useEffect, useMemo }                   from 'react';
 import { useNavigate }                                    from 'react-router-dom';
 import { getCurrentRisks, getFutureRisks, getMyRiskTrends } from '../api';
@@ -36,6 +48,9 @@ import { HelpDot } from './HelpDot';
 // with the four list pages. Originally these matched on department NAME because
 // the heatmap endpoint returned no id; it now returns department_id, so the
 // widget matches on the identifier like everything else.
+// departmentsOf: the department names present in a list of risks.
+// filterByDepartment: the risks in one department; a null id keeps them all.
+// Both exported for MyRisksWidget's tests.
 export function departmentsOf(risks) {
   return departmentsIn(risks).map(d => d.name);
 }
@@ -44,6 +59,9 @@ export function filterByDepartment(risks, departmentId) {
   return (risks ?? []).filter(r => inDepartment(r, departmentId));
 }
 
+// A risk's score: the worst of its three C/I/A dimensions, probability ×
+// impact. Uses the residual impact where the row has one, else the system's
+// impact. Used only to pick and label the top five.
 function riskScore(r) {
   return Math.max(
     (r.prob_c ?? 0) * (r.residual_impact_c ?? r.impact_c ?? 0),
@@ -52,10 +70,15 @@ function riskScore(r) {
   );
 }
 
+// A small RiskGrid fed from a matrix built by buildCurrentRiskMatrix, which is
+// keyed [probability][impact]; RiskGrid asks countAt(impact, likelihood).
+// Clicking the grid opens the risk register.
 function MiniGrid({ matrix, onClick, ariaLabel }) {
   return <RiskGrid size="small" countAt={(i, p) => matrix[p]?.[i] ?? 0} onClick={onClick} ariaLabel={ariaLabel} />;
 }
 
+// "Since last SWG": four counts from GET /operations/my-risk-trends. The
+// field names (new_count, increased_count, …) are the API's.
 function TrendSection({ trends }) {
   if (!trends) return null;
   const { new_count, increased_count, reduced_count, eliminated_count, last_swg_date } = trends;
@@ -84,6 +107,9 @@ function TrendSection({ trends }) {
   );
 }
 
+// The five highest-scoring risks (current and future together), each a link to
+// the register with that risk unfolded (?selected=). Risks scoring 0 (not yet
+// assessed) are left out; ties are broken by system name.
 function Top5Risks({ risks }) {
   const navigate = useNavigate();
   if (!risks.length) return null;
@@ -96,6 +122,7 @@ function Top5Risks({ risks }) {
 
   if (!top5.length) return null;
 
+  // A validated risk lives on the Current register, anything else on New.
   function riskListHref(r) {
     const view = r.validation_status === 'validated' ? 'current' : 'future';
     return `/risks/${view}?selected=${r.risk_id}`;
@@ -126,6 +153,8 @@ function Top5Risks({ risks }) {
   );
 }
 
+// The widget. Keeps the three API answers, loading/error, and whether the
+// person has widened the view to every department (showAllDepts).
 export function MyRisksWidget() {
   const [currentRisks, setCurrentRisks] = useState([]);
   const [futureRisks,  setFutureRisks]  = useState([]);
@@ -138,6 +167,8 @@ export function MyRisksWidget() {
   const myDeptId = user?.department_id   || null;
   const myDept   = user?.department_name || null;
 
+  // Load once on mount. `cancelled` stops a late answer being written into a
+  // widget that has been removed. Any one call failing shows the single error.
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -170,6 +201,8 @@ export function MyRisksWidget() {
     [currentRisks, futureRisks, myDeptId],
   );
 
+  // The department to show: the caller's own, unless widened or there is
+  // nothing to filter (null = everything the API returned).
   const activeDept    = canFilter && !showAllDepts ? myDeptId : null;
   const scopedCurrent = filterByDepartment(currentRisks, activeDept);
   const scopedFuture  = filterByDepartment(futureRisks,  activeDept);
@@ -253,6 +286,8 @@ export function MyRisksWidget() {
               <span className={grid.legendLabel}>Catastrophic</span>
             </div>
 
+            {/* Filtered to the caller's department and it has none: say so and
+                offer the wider view rather than show two empty grids silently. */}
             {activeDept && allRisks.length === 0 && (
               <p className={styles.emptyScope}>
                 No risks recorded for {myDept}.{' '}

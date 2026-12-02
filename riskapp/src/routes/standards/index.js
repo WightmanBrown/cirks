@@ -11,6 +11,18 @@
 //
 // Reads: controls.read. Enable/disable + imports: controls.import (admin).
 // Native-control import stays on POST /controls/import.
+//
+// Routes:
+//   GET   /standards                          the registry, with counts (controls.read)
+//   PATCH /standards/:id                      switch a standard on or off (controls.import)
+//   POST  /standards/:id/controls/import      CSV of a standard's requirements (controls.import)
+//   POST  /standards/mappings/import          CSV crosswalk: our controls -> requirements (controls.import)
+//
+// Tables: writes standards (is_enabled), standard_controls, control_mappings.
+// Reads standard_requirement_exclusions, soa_entries, controls.
+// No withActor and no audit_log rows: none of these writes is in the audit
+// trail apart from api_request_log. controls.import is held only by admin.
+// Not department-scoped.
 
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
@@ -25,6 +37,8 @@ const canRead   = requireCapability('controls.read');
 const canImport = requireCapability('controls.import');
 
 // Run the shared multer upload inline so we can return JSON errors.
+// (multer is the multipart/form-data parser; this one, from the controls import,
+// keeps the file in memory as req.file.buffer and caps it at 5 MB.)
 function runUpload(req, res) {
   return new Promise((resolve, reject) => {
     multerUpload(req, res, (err) => (err ? reject(err) : resolve()));
@@ -33,6 +47,14 @@ function runUpload(req, res) {
 
 // ── GET /standards ────────────────────────────────────────────────────────────
 // The registry + per-standard counts for the setup page.
+// Returns { standards: [{ id, code, name, version, publisher, license,
+// is_enabled, bundled, sort_index, reference_count, mapped_count,
+// applicable_count }] }.
+//   reference_count  = requirements loaded for the standard (rc sub-query)
+//   mapped_count     = requirements at least one of our controls maps to (mc)
+//   applicable_count = see the SQL comment below (ac)
+// Each count is a pre-grouped sub-query LEFT JOINed on, so a standard with
+// none still appears, with 0.
 router.get('/', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -69,6 +91,9 @@ router.get('/', canRead, async (req, res, next) => {
 
 // ── PATCH /standards/:id ──────────────────────────────────────────────────────
 // Enable/disable a standard (whether it shows as a SoA lens).
+// Body: { is_enabled: true|false }. Returns { standard: { id, code, is_enabled } }.
+// 400 when is_enabled is not a real boolean; 404 unknown standard. A malformed
+// id is a database error (500): this router does not use uuidParam.
 router.patch('/:id', canImport, async (req, res, next) => {
   try {
     const { is_enabled } = req.body || {};
@@ -95,6 +120,18 @@ router.patch('/:id', canImport, async (req, res, next) => {
 // with the mappings onto its objectives; an organisation that holds a licence
 // uploads its own copy here and the numbers gain their words. The order CIRKS
 // ships (sort_index) is kept; a blank uploaded field never erases a value.
+//
+// Upload: multipart form, field "file". Returns 201 { imported (new rows),
+// updated (existing rows given new wording), skipped, errors: [{ row, message }] }.
+// Rows missing ref_code or title are reported in errors and left out; an
+// implementation_group other than 1, 2 or 3 is stored as NULL, silently.
+// 400: upload problem, no file, a required column missing, or no data rows.
+// 404: unknown standard. 422: no row in the file was valid.
+// All valid rows go in ONE multi-row INSERT, so it is all or nothing.
+//
+// The code between the upload and the try block below runs outside any
+// try/catch: an error there (e.g. a malformed :id making the SELECT fail) is
+// passed to the error handler by lib/asyncErrors.js (H-07).
 router.post('/:id/controls/import', canImport, async (req, res, next) => {
   try {
     await runUpload(req, res);
@@ -113,11 +150,14 @@ router.post('/:id/controls/import', canImport, async (req, res, next) => {
   if (missing.length) return res.status(400).json({ error: `Missing required column(s): ${missing.join(', ')}.` });
   if (!rows.length)   return res.status(400).json({ error: 'File contains no data rows.' });
 
+  // get(fields, 'title'): the trimmed value of the named column in one CSV row,
+  // '' when the column is absent or the cell empty.
   const get = (fields, name) => {
     const idx = headers.indexOf(name);
     return idx >= 0 ? (fields[idx] || '').trim() : '';
   };
 
+  // valid: rows ready to insert; errors: rows refused, with their line number.
   const valid = [];
   const errors = [];
   for (const { lineNumber, fields } of rows) {
@@ -131,7 +171,10 @@ router.post('/:id/controls/import', canImport, async (req, res, next) => {
       description: get(fields, 'description') || null,
       grouping:   get(fields, 'grouping') || null,
       implementation_group: ig,
-      // Zero-padded numeric sort key from the ref (e.g. 10.3 -> 010.003.000).
+      // Sort key from the numbers in the ref: letters dropped, the first three
+      // dot-separated parts zero-padded to 3 digits, then padded to 11
+      // characters with '.0' (e.g. 10.3 -> 010.003.0.0, A.5.1 -> 000.005.001).
+      // Only used for a NEW requirement: an existing one keeps its sort_index.
       sort_index: ref_code.replace(/[^0-9.]/g, '').split('.').slice(0, 3)
         .map(n => (n || '0').padStart(3, '0')).join('.').padEnd(11, '.0'),
     });
@@ -139,12 +182,20 @@ router.post('/:id/controls/import', canImport, async (req, res, next) => {
   if (!valid.length) return res.status(422).json({ imported: 0, skipped: 0, errors, message: 'No valid rows.' });
 
   try {
+    // Build one VALUES list: $1 is the standard id (shared by every row); each
+    // row then takes the next six $n slots, starting at firstParam.
     const params = [req.params.id];
-    const placeholders = valid.map((r, i) => {
-      const b = i * 6 + 2;
-      params.push(r.ref_code, r.title, r.description, r.grouping, r.implementation_group, r.sort_index);
-      return `($1, $${b}, $${b+1}, $${b+2}, $${b+3}, $${b+4}::smallint, $${b+5})`;
+    const placeholders = valid.map((row, i) => {
+      const firstParam = i * 6 + 2;
+      params.push(row.ref_code, row.title, row.description, row.grouping, row.implementation_group, row.sort_index);
+      return `($1, $${firstParam}, $${firstParam+1}, $${firstParam+2}, $${firstParam+3}, $${firstParam+4}::smallint, $${firstParam+5})`;
     });
+    // Upsert on (standard_id, ref_code). The same ref_code twice in one file
+    // makes Postgres refuse the whole statement ("ON CONFLICT DO UPDATE command
+    // cannot affect row a second time") and the import fails with a 500.
+    // RETURNING (xmax = 0): a Postgres idiom. xmax is 0 on a freshly inserted
+    // row and non-zero on one the ON CONFLICT branch updated, so it tells new
+    // rows from updated ones.
     const result = await query(
       `INSERT INTO standard_controls (standard_id, ref_code, title, description, grouping, implementation_group, sort_index)
        VALUES ${placeholders.join(',')}
@@ -158,16 +209,23 @@ router.post('/:id/controls/import', canImport, async (req, res, next) => {
        RETURNING (xmax = 0) AS inserted`,
       params
     );
-    const imported = result.rows.filter(r => r.inserted).length;
+    const imported = result.rows.filter(row => row.inserted).length;
     const updated  = result.rows.length - imported;
+    // DO UPDATE returns every row, so skipped is in practice always 0.
     res.status(201).json({ imported, updated, skipped: valid.length - result.rows.length, errors });
   } catch (err) { next(err); }
 });
 
-// ── POST /control-mappings/import ─────────────────────────────────────────────
+// ── POST /standards/mappings/import ───────────────────────────────────────────
 // Import the native-control ⇄ standard-reference crosswalk from CSV.
 // Columns: control_title (required), standard (code, required), standard_ref (required),
 // coverage (full|partial, default full). Resolves by business keys; idempotent.
+//
+// One INSERT per row, each on its own (no transaction): a bad row is reported
+// in errors and the rest still go in. Returns 201 { imported, skipped, errors }.
+// A row that matches nothing, or is already mapped, counts as skipped and is
+// also listed in errors. An existing mapping's coverage is NOT changed.
+// 400: upload problem, no file, a required column missing, or no data rows.
 router.post('/mappings/import', canImport, async (req, res, next) => {
   try {
     await runUpload(req, res);
@@ -198,7 +256,11 @@ router.post('/mappings/import', canImport, async (req, res, next) => {
     if (!controlTitle || !stdCode || !stdRef) { errors.push({ row: lineNumber, message: 'control_title, standard, standard_ref required.' }); continue; }
     if (!['full', 'partial'].includes(coverage)) { errors.push({ row: lineNumber, message: `coverage must be full|partial.` }); continue; }
     try {
-      const r = await query(
+      // Find our control by title (case-insensitive) and the requirement by
+      // standard code + ref, and link them. The comma join is a cross join of
+      // the two lookups: normally one control x one requirement = one row, but
+      // if two controls share a title both are mapped (and counted once).
+      const insertResult = await query(
         `INSERT INTO control_mappings (control_id, standard_control_id, coverage, created_by)
          SELECT c.id, sc.id, $4, $5
          FROM controls c, standard_controls sc JOIN standards s ON s.id = sc.standard_id
@@ -207,7 +269,7 @@ router.post('/mappings/import', canImport, async (req, res, next) => {
          RETURNING id`,
         [controlTitle, stdCode, stdRef, coverage, req.user.id]
       );
-      if (r.rowCount) imported++;
+      if (insertResult.rowCount) imported++;
       else { skipped++; errors.push({ row: lineNumber, message: `No match for control "${controlTitle}" ↔ ${stdCode} ${stdRef} (or already mapped).` }); }
     } catch (e) {
       errors.push({ row: lineNumber, message: e.message });

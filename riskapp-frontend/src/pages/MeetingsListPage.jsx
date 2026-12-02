@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/MeetingsListPage.jsx — the list of Security Working Group (SWG) meetings.
+//
+// URL: /meetings, with the column sort kept in the address (useUrlSortState) so
+// Back from a meeting returns to the same order. A row click opens
+// /meetings/:id (MeetingDetailPage).
+//
+// Who can see it: App.jsx gates the route on the meetings.read capability; the
+// API (GET /meetings) checks again. The "+ Plan Meeting" buttons show only for
+// the meeting_secretary role (a role check, while the /meetings/plan route
+// itself is gated on the meetings.write capability).
+//
+// API calls: getMeetings() -> GET /meetings (answer: { meetings: [...] }).
+// Built from: Shell, SortableTh, StateBadge (below).
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -12,6 +25,9 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
 import { useUrlSortState } from '../hooks/useUrlState';
 
+// Meeting state (from the API) -> the word shown and the CSS class suffix
+// (state_<cls> in the module CSS). The key order is also the life-cycle order
+// that MEETING_ACCESSORS.state sorts by, so keep it in that order.
 const STATE_LABELS = {
   draft:          { label: 'Draft',          cls: 'draft' },
   planned:        { label: 'Planned',         cls: 'planned' },
@@ -19,17 +35,21 @@ const STATE_LABELS = {
   minutes_issued: { label: 'Minutes Issued',  cls: 'issued' },
 };
 
+// A coloured badge for a meeting's state. Props: state (a STATE_LABELS key; an
+// unknown state shows its raw name in the draft colour).
 function StateBadge({ state }) {
   const s = STATE_LABELS[state] ?? { label: state, cls: 'draft' };
   return <span className={`${styles.stateBadge} ${styles[`state_${s.cls}`]}`}>{s.label}</span>;
 }
 
+// An ISO date as e.g. "4 Nov 2026"; a dash when there is none.
 function formatDate(iso) {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 // Column key → value, for sorting the list by a header (useTableSort).
+// Exported for MeetingsListPage.sort.test.jsx.
 export const MEETING_ACCESSORS = {
   date:      (m) => m.meeting_date,
   // In the order a meeting goes through them, not alphabetically.
@@ -41,6 +61,9 @@ export const MEETING_ACCESSORS = {
   agenda:    (m) => m.agenda_item_count,
 };
 
+/**
+ * The page. No props. State: the meetings from the API, loading, and error.
+ */
 export function MeetingsListPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -48,9 +71,11 @@ export function MeetingsListPage() {
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState(null);
 
+  // Load once on arrival. A failure shows axios's own message (e.g. "Request
+  // failed with status code 403"), not the API's wording.
   useEffect(() => {
     getMeetings()
-      .then(d => setMeetings(d.meetings))
+      .then(body => setMeetings(body.meetings))
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
   }, []);
@@ -109,6 +134,7 @@ export function MeetingsListPage() {
             {sorted.map(m => (
               <tr
                 key={m.id}
+                // A closed meeting whose minutes are not yet issued is highlighted: it needs the secretary.
                 className={`${styles.row} ${m.state === 'closed' ? styles.rowNeedsAction : ''}`}
                 onClick={() => navigate(`/meetings/${m.id}`)}
               >

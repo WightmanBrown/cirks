@@ -4,6 +4,13 @@
 
 const { query } = require('../../db/pool');
 
+// Helper, not a route: called from routes/systems (POST /systems/:id/controls)
+// and routes/risks when a control is put on a system.
+// Reads control_component_links, control_components, delivery_pattern_objectives;
+// writes system_components. It uses the shared pool, not the caller's
+// transaction, so its insert stands even if the caller's own work is later
+// rolled back.
+//
 // When a control is attached to a system, provision its catalogue components
 // (control_component_links) onto the system as system_components rows, so the
 // per-system coverage gap is explicit (you can see, and later mark, which of the
@@ -24,6 +31,8 @@ const { query } = require('../../db/pool');
 // Falcon, OSSEC and Wazuh agents, "operational", and put solutions in play that
 // are not there. Its needed parts come from the solution in use instead
 // (v_system_solutions_in_use), and the component-record finding asks for them.
+// Inputs: the system, the control, and the user recorded as added_by.
+// Returns nothing; inserts zero or more system_components rows.
 async function provisionControlComponents(systemId, controlId, userId) {
   await query(
     `INSERT INTO system_components (system_id, component_id, status, added_by)
@@ -37,6 +46,7 @@ async function provisionControlComponents(systemId, controlId, userId) {
        FROM control_component_links ccl
        JOIN control_components cc ON cc.id = ccl.component_id
       WHERE ccl.control_id = $2
+        -- Skip entirely when the objective has any security solution (see above).
         AND NOT EXISTS (SELECT 1 FROM delivery_pattern_objectives o WHERE o.control_id = $2)
      ON CONFLICT (system_id, component_id) DO NOTHING`,
     [systemId, controlId, userId]

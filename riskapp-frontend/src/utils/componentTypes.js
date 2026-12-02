@@ -11,6 +11,9 @@
 // standards, procedures (ISO 27001 clause 7.5). This type is the second; calling
 // it "Information" put it next to the first and made it impossible to find.
 
+// Used by the component library and detail pages, ComponentModal, the
+// pills and badges, and every form that picks a component type.
+// These are the stored component_type values; do not rename them.
 export const COMPONENT_TYPES = ['people', 'process', 'information', 'technology', 'facility'];
 
 // Headings, filters, badges.
@@ -25,6 +28,7 @@ export const COMPONENT_TYPE_LABEL = {
 // The one-word tag shown inline beside a component's name.
 const SHORT = { information: 'document' };
 
+// Lookups that fall back to the stored value for an unknown type.
 export const componentTypeLabel = (t) => COMPONENT_TYPE_LABEL[t] || t;
 export const componentTypeShort = (t) => SHORT[t] || t;
 export const COMPONENT_TYPE_OPTIONS = COMPONENT_TYPES.map(value => ({ value, label: COMPONENT_TYPE_LABEL[value] }));
@@ -46,6 +50,8 @@ const DOCUMENT_STATUS_LABEL = {
   decommissioned: 'Withdrawn', unknown: 'Unknown', missing: 'Not published',
 };
 
+// A status in words for this type of component, e.g. ('information',
+// 'operational') → 'Published'.
 export function componentStatusLabel(type, status) {
   const map = type === 'information' ? DOCUMENT_STATUS_LABEL : STATUS_LABEL;
   return map[status] || status || 'Unknown';

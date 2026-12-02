@@ -19,6 +19,8 @@
 // includes repairing it, so the forecast uses its stated figure. That is why
 // this is not simply the current aggregate with the gaps filled in.
 
+// Input: the GET /risks/gap answer. Used by RiskDetailPage (the coverage
+// panel's summary line).
 import { coverageDrivers } from './coverageDriver';
 
 const DIMS = ['c', 'i', 'a'];
@@ -27,8 +29,14 @@ const DIMS = ['c', 'i', 'a'];
  * @param {object[]} controls  gap.controls — every control linked to the threat,
  *                             deployed or not, each with probability_c/i/a
  * @param {object}   impact    the risk's per-dimension impact (1–5)
- * @param {object}   inherent  the threat's inherent probability, the ceiling
- * @returns {{score: number|null, prob: object|null, closesTo: boolean}}
+ * @returns {{score: number|null, prob: object|null, judged: number, total: number,
+ *            restsOn?: object[], absent?: object[]}}
+ *   score    the forecast risk score (worst of C/I/A probability × impact), or
+ *            null when no control has been judged
+ *   prob     the forecast probability per dimension
+ *   judged / total  how many of the controls carry a judgement
+ *   restsOn  the judged controls that set the forecast
+ *   absent   those of restsOn not deployed on this system
  */
 export function coverageForecast(controls = [], impact = {}) {
   // ONLY controls carrying a real judgement. The gap payload reports an unjudged
@@ -78,9 +86,9 @@ export function coverageForecast(controls = [], impact = {}) {
  * distinction the one-line summary exists to make.
  */
 export function gapPlanning(controls = []) {
-  const gapCtl = controls.filter(c => c.system_status !== 'operational'
+  const gapCtl = controls.filter(c => c.system_status !== 'operational'  // objectives not working here
                                    && c.system_status !== 'not_applicable');
-  const gapCmp = controls.flatMap(c => (c.components ?? []).filter(
+  const gapCmp = controls.flatMap(c => (c.components ?? []).filter(  // components missing or not working
     cc => !cc.on_system || (cc.system_status && cc.system_status !== 'operational')));
 
   const items = [...gapCtl, ...gapCmp];
@@ -103,6 +111,7 @@ export function gapCounts(gap) {
   return { controls: ctlGap, components: cmpGap, total: ctlGap + cmpGap };
 }
 
+// Re-exported so the risk page can import both from one place.
 export { coverageDrivers };
 
 /**

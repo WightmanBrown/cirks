@@ -31,6 +31,7 @@ jest.mock('../db/pool', () => {
   return {
     pool:  { query: mockQuery, on: jest.fn() },
     query: mockQuery,
+    withActor: (_actor, fn) => fn({ query: mockQuery }),
   };
 });
 

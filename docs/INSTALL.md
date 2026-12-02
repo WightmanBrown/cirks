@@ -126,7 +126,6 @@ if [ -e .env ]; then
 else
   cp .env.docker.example .env
   sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=$(openssl rand -hex 24)|"               .env
-  sed -i "s|^APP_DB_PASSWORD=.*|APP_DB_PASSWORD=$(openssl rand -hex 24)|"       .env
   sed -i "s|^JWT_ACCESS_SECRET=.*|JWT_ACCESS_SECRET=$(openssl rand -hex 64)|"   .env
   sed -i "s|^JWT_REFRESH_SECRET=.*|JWT_REFRESH_SECRET=$(openssl rand -hex 64)|" .env
   chmod 600 .env
@@ -134,10 +133,14 @@ fi
 ```
 
 - `DB_PASSWORD` is the database owner's password.
-- `APP_DB_PASSWORD` turns on the **restricted database role**: the running
-  application connects as `cirks_app`, which can read and write data but cannot
-  change or drop the database's structure. Upgrades still run as the owner.
-  Keep it on.
+- The running application never uses `DB_PASSWORD`. It connects as the
+  **restricted database role** `cirks_app`, which can read and write data but
+  cannot change the database's structure, read a password or two-factor secret,
+  or alter the audit trail. CIRKS makes that role's password itself, so there
+  is nothing to set. Upgrades run as the owner, in a separate `migrate`
+  container that runs before the application and then stops, and so do the
+  admin commands, in the `tools` container. The application's own container
+  never holds `DB_PASSWORD`.
 - The two `JWT_` secrets sign people's sign-in tokens and must differ from each
   other. Anyone holding them can sign in as anyone: guard them like the database
   password.
@@ -198,17 +201,19 @@ cd ~/cirks
 docker compose up -d --build
 until [ "$(docker compose ps app --format '{{.Health}}')" = healthy ]; do sleep 5; done
 docker compose ps               # app and db "healthy", caddy "Up"
-docker compose logs app | grep -E "entrypoint|seed|listening"
+docker compose logs migrate app | grep -E "entrypoint|seed|listening"
 ```
 
 The `until` line waits for the application to finish starting: a minute or
 two the first time, while it creates and seeds the database. If it is still
-waiting after five minutes, press Ctrl-C and look at `docker compose logs app`.
+waiting after five minutes, press Ctrl-C and look at `docker compose logs migrate app`.
 
-On the first start the log shows the database being created and seeded —
-capabilities, standards, role permissions, the impact descriptors and the NIST
-CSF 2.0 catalogue (106 control objectives) — then `App will connect as
-restricted role 'cirks_app'` and `riskapp listening`.
+On the first start the log shows the `migrate` container creating and seeding
+the database — capabilities, standards, role permissions, the impact
+descriptors and the NIST CSF 2.0 catalogue (106 control objectives) — and
+`Database ready`; then the application's `The app connects as 'cirks_app'` and
+`riskapp listening`. The `migrate` container stops once it has finished, so
+`docker compose ps` does not list it; `docker compose ps -a` shows it `Exited (0)`.
 
 **Now save a copy of `.env`** somewhere safe, apart from the machine: it is
 complete, and a restore is much quicker with it. It holds secrets, so keep it
@@ -289,13 +294,17 @@ websites*.
 
 ## Part 3A — Training instance: load Misty Isles
 
-One command builds the whole organisation, inside the application container, in
-about six minutes:
+One command builds the whole organisation in about six minutes. It runs in the
+**tools container**, which CIRKS starts for one admin command and removes when it
+ends (`docker compose run --rm tools …`). It connects to the database as the
+owner, so the commands that need that never run in the application's own
+container, where anything that took the application over could read the
+owner's password:
 
 <!-- install.sh: 3A -->
 ```bash
 cd ~/cirks
-docker compose exec app node riskapp/db/dataset/misty-isles/install.js
+docker compose run --rm tools node riskapp/db/dataset/misty-isles/install.js
 ```
 
 First it asks for **the administrator's password** — typed twice, not shown, at
@@ -319,7 +328,7 @@ password**, then sign in as it. Even so, this instance must never hold real
 information.
 
 > For an unattended build, give the password in the environment instead of at
-> the prompt: `docker compose exec -e ADMIN_PASSWORD='…' app node riskapp/db/dataset/misty-isles/install.js`.
+> the prompt: `docker compose run --rm -e ADMIN_PASSWORD='…' tools node riskapp/db/dataset/misty-isles/install.js`.
 
 What you get (checked 2026-11-09): 12 departments, 31 people, 58 systems and 227
 risks — 69 at or above the mandatory-action score of 12, from the story's
@@ -347,7 +356,7 @@ There is no built-in account. Create yours; it asks for the password twice:
 
 ```bash
 cd ~/cirks
-docker compose exec app node riskapp/db/create-admin.js --email you@example.org --name "Your Name"
+docker compose run --rm tools node riskapp/db/create-admin.js --email you@example.org --name "Your Name"
 ```
 
 > **The password rule, wherever CIRKS sets a password** (these tools, the
@@ -359,12 +368,28 @@ docker compose exec app node riskapp/db/create-admin.js --email you@example.org 
 
 Sign in at `https://cirks.local/` with that email and password.
 
-**Turn on two-factor sign-in for this account** — it can do anything. Select
-your email address in the top bar to open **My account**, choose **Set up
-two-factor sign-in**, scan the code with an authenticator app on your phone, and
-type the code it shows. From then on signing in needs your password and a code.
-Each person can do the same for their own account; if someone loses their phone,
-an administrator clears it on **Admin → Account Management → Reset 2FA**.
+**Turn on two-factor sign-in, then require it for everyone.** CIRKS ships with
+it switched off, and `create-admin.js` and the administrator's dashboard say so
+until it is on.
+
+1. Select your email address in the top bar to open **My account**, choose
+   **Set up two-factor sign-in**, scan the code with an authenticator app on
+   your phone, and type the code it shows.
+2. CIRKS then shows ten **recovery codes**. Each signs you in once in place of a
+   code from the app, for the day you lose your phone. Print them or keep them
+   in a password manager, not on the phone. *My account* says how many are
+   left and makes new ones.
+3. On **Admin → Access control → Two-factor sign-in**, require it, giving a
+   reason. From then on everyone signs in with a password and a code, and
+   nobody can turn their own off. Someone who has not set it up yet, including
+   every new or imported account, can still sign in with their password, but
+   reaches only the page that sets it up, as often as they need; nothing else
+   in CIRKS opens until it is done.
+
+If someone loses their phone and their recovery codes, an administrator clears
+it on **Admin → Account Management → Reset 2FA**, and they set it up again at
+their next sign-in. If that someone is the only administrator, see
+[Lost two-factor sign-in](#lost-two-factor-sign-in).
 
 Creating the first administrator also loads 25 **starter policies, standards and
 procedures** — information security policy, access control policy, incident
@@ -417,7 +442,7 @@ into the container does not work: its file system is read-only.
 Check first. Every row is tried and then rolled back, so nothing is written:
 
 ```bash
-docker compose exec app node riskapp/db/import.js /import --dry-run
+docker compose run --rm tools node riskapp/db/import.js /import --dry-run
 ```
 
 Each file reports `imported / skipped / errors`, and each error names the row and
@@ -428,7 +453,7 @@ every line reads `errors 0`.
 Then load it:
 
 ```bash
-docker compose exec app node riskapp/db/import.js /import
+docker compose run --rm tools node riskapp/db/import.js /import
 ```
 
 - **Everyone loaded starts with sign-in locked.** Each account gets its own
@@ -518,7 +543,7 @@ add your SSH key.
 | When | What | How |
 |---|---|---|
 | Every night, automatically | Back up the database and the meeting attachments | [Back up](#back-up), scheduled with `cron` |
-| Every day | Copy the night's backup off the machine | Your usual backup or file-transfer tool. A backup on the same disk is lost with the disk |
+| Every day | Encrypt the night's backup and copy it off the machine | [Encrypt every backup](#encrypt-every-backup), then your usual backup or file-transfer tool. A backup on the same disk is lost with the disk |
 | Every week | Check the backup ran and CIRKS is up | `tail -3 ~/cirks/backups/backup.log`, `docker compose ps` |
 | Every month | Update Ubuntu, the database and Caddy, and check the disk | See below |
 | When a new CIRKS version is released | Upgrade | [Upgrade](#upgrade) |
@@ -531,8 +556,8 @@ The monthly update, after a backup:
 ```bash
 sudo apt-get update && sudo apt-get upgrade -y
 cd ~/cirks
-docker compose pull db caddy           # security fixes in PostgreSQL 17 and Caddy
-docker compose build --pull app        # rebuilds CIRKS on the updated base image
+docker compose pull caddy              # security fixes in Caddy
+docker compose build --pull db app     # rebuilds the database and CIRKS on their updated base images
 docker compose up -d
 docker image prune -f                  # removes the images just replaced
 df -h /                                # keep at least 5 GB free
@@ -561,8 +586,158 @@ To run it every night at 02:15, run `crontab -e` and add this line:
 
 Keep two more things off the machine, apart from the nightly backups, and
 update them whenever they change: **`.env`**, and your own certificate files in
-`deploy/certs/` if you use them (2.2). A backup holds everything in CIRKS,
-including password hashes, so store it as carefully as the system itself.
+`deploy/certs/` if you use them (2.2).
+
+#### Encrypt every backup
+
+**`backup.sh` does not encrypt what it writes, and encrypting it is your job.**
+A backup holds everything in CIRKS: the whole risk register, password hashes,
+and the secret behind each person's authenticator app, unencrypted. Anyone with
+the secret can produce that person's sign-in codes. Encrypt each backup before
+it leaves the machine, and keep the key to open it somewhere else.
+
+One way is `age` (`sudo apt-get install -y age`). Make a key pair once, on
+**another** computer, and keep its private half there and in your password safe:
+
+```bash
+age-keygen -o cirks-backup-key.txt     # prints the public key: age1…
+```
+
+On the CIRKS machine, encrypt with the public key only, then copy the `.age`
+files off:
+
+```bash
+cd ~/cirks/backups
+for f in cirks-*-<UTC>.*.gz; do age -r age1… -o "$f.age" "$f"; done
+```
+
+The machine never holds the private key, so someone who takes the machine
+cannot open older backups copied elsewhere. Lose the private key and the
+backups cannot be restored, so keep two copies of it. Your organisation's own
+backup tool is just as good, provided it encrypts and the key is not on this
+machine.
+
+### Export to spreadsheets
+
+To take the register out as spreadsheets, one CSV file per dataset in the form
+`import.js` loads (3B.4), run this on the machine:
+
+```bash
+cd ~/cirks
+docker compose run --rm -T tools node riskapp/db/export.js --zip > cirks-export.zip
+```
+
+That covers departments, people and their roles, impact tables, assets and
+their ratings, systems, services, components, threats, control objectives,
+security solutions, the Statement of Applicability, scopes, suppliers and
+access settings. It leaves out passwords, authenticator secrets, risks and
+meetings, so it is not a backup: use `backup.sh` for that. Add `--format tsv`
+for tab-separated files, or `--only users,departments` for some datasets only
+(`--list` names them all). Each export is written to the audit log.
+
+There is no export page in CIRKS. Exporting everything is a rare administrator's
+job, and as a web page it would let anyone who took over the running application
+download the whole register in one request (hardening H-18). The command uses
+the database owner's credentials from the configuration on this machine, which
+the running application does not have.
+
+### Send the audit trail to your log server
+
+CIRKS keeps its audit trail and its request log in its own database. Someone
+who took over this machine could erase both. So CIRKS can also send every row,
+as it is written, to a log server or SIEM elsewhere, where nothing on this
+machine can reach it (hardening H-21). It is off until you switch it on, and the
+database copy is kept either way.
+
+It goes one of two ways, both over TLS. Nothing is sent in plain text:
+
+- **Syslog over TLS** (RFC 5424, RFC 5425), to rsyslog, syslog-ng, Graylog,
+  Splunk or most SIEMs: `syslog+tls://logs.example.org:6514`.
+- **OpenTelemetry logs** (OTLP over HTTPS, JSON), to an OpenTelemetry collector
+  or a service that takes OTLP: `https://collector.example.org:4318/v1/logs`.
+
+A small separate container, `log-shipper`, does the sending. It has a database
+role of its own that can read only the waiting copies, and it alone has a way out:
+the application itself still cannot reach anything outside the machine.
+
+Switch it on, choosing your destination:
+
+```bash
+cd ~/cirks
+sed -i "s|^LOG_SHIPPER_DB_PASSWORD=.*|LOG_SHIPPER_DB_PASSWORD=$(openssl rand -hex 24)|" .env
+sed -i "s|^LOG_DESTINATION=.*|LOG_DESTINATION=syslog+tls://logs.example.org:6514|"   .env
+grep -q '^COMPOSE_PROFILES=' .env || echo 'COMPOSE_PROFILES=log-shipping' >> .env
+docker compose up -d
+docker compose logs log-shipper
+```
+
+On an install from before this section existed, `.env` has none of these
+lines yet: add `LOG_SHIPPER_DB_PASSWORD=` and `LOG_DESTINATION=` at the end
+first, then run the block. The log should say `sending to syslog+tls://…`, and
+**Admin → Audit log** says *A copy outside this server: On*. Switching on is
+itself the first row your log server receives.
+
+If your log server's certificate comes from your own certificate authority,
+put that CA in `deploy/log-certs/ca.pem` and add `LOG_TLS_CA=/certs/ca.pem` to
+`.env`. If it asks CIRKS for a client certificate, put it there too and add
+`LOG_TLS_CERT=/certs/client.pem` and `LOG_TLS_KEY=/certs/client-key.pem`. For an
+OTLP service that wants a token, add `LOG_OTLP_HEADERS=authorization=Bearer%20<token>`.
+After any change, run `docker compose up -d` again.
+
+What your log server receives:
+
+- Every audit row and every request-log row: who, what, when, from where. Each
+  is the row as the database holds it, in JSON, with a sequence number `seq`.
+  Delivery is at least once, so a row sent again after a failure carries the
+  same `seq`.
+- The database's own audit log (hardening H-06): a line for every statement
+  anyone makes in the database other than through CIRKS (the database's owner
+  account at `psql`, an upgrade, a repair), each change CIRKS itself makes to
+  tables, roles or permissions, every statement the database refuses, every
+  failed sign-in to the database, and the database starting and stopping. Each
+  is the line as the database wrote it, in JSON, with an `id` that a line sent
+  again after a failure repeats. Passwords appear as `<REDACTED>`. Set
+  `LOG_SHIP_DB_AUDIT=false` to leave these out.
+- A heartbeat every 5 minutes (`LOG_HEARTBEAT_MIN`). **Set your log server to
+  alert when no heartbeat arrives**: that is how you hear that CIRKS has
+  stopped sending, whatever the reason.
+
+To send the audit trail only, without the request log (one row for every page
+anyone loads), set `LOG_SHIP_REQUESTS=false`. Syslog rows go to facility `local0`
+unless `LOG_SYSLOG_FACILITY` says otherwise.
+
+**If your log server cannot be reached**, nothing is dropped. The rows wait in
+the database and go once it can be reached, and **Admin → Audit log** and the
+administrator's dashboard say they are waiting. Syslog over TLS has no
+acknowledgement: a row counts as sent once it is written to a working TLS
+connection to your log server. If you need every row acknowledged, use OTLP,
+where the collector confirms each delivery.
+
+The database keeps its audit log whether or not it is sent, in seven files,
+one for each day of the week, each overwritten a week later. If the shipper is
+stopped for less than a week it catches up; beyond that the oldest days are
+gone. To read it on the machine:
+
+```bash
+docker compose exec db ls -l /var/log/cirks-db
+docker compose exec db sh -c 'grep -h AUDIT /var/log/cirks-db/*.json | tail -5'
+```
+
+Since the database keeps its log in these files, `docker compose logs db`
+shows only its first few lines at each start.
+
+Check it, or switch it off, on the machine:
+
+```bash
+docker compose run --rm tools node riskapp/db/log-shipping.js status
+docker compose stop log-shipper
+docker compose run --rm tools node riskapp/db/log-shipping.js off
+```
+
+Then take `log-shipping` out of `COMPOSE_PROFILES` in `.env`, or the next
+`docker compose up -d` starts the shipper again, and it switches shipping back on.
+`off` refuses while rows are still waiting; add `--discard` to drop them. Each
+change is written to the audit log.
 
 ### Restore onto a wiped machine
 
@@ -584,6 +759,10 @@ mkdir -p backups
 cp /path/to/saved/cirks-db-<UTC>.sql.gz /path/to/saved/cirks-attachments-<UTC>.tar.gz backups/
 ```
 
+Encrypted with `age` ([Encrypt every backup](#encrypt-every-backup))? Open
+each file first with the private key, then delete the key from this machine:
+`age -d -i cirks-backup-key.txt -o backups/<file>.gz <file>.gz.age`.
+
 Lost `.env`? Do 2.1 and 2.2 again instead. New secrets work with an old
 backup: everyone's sign-in password is in the database, not in `.env`. Put back
 `deploy/certs/` if you use your own certificate.
@@ -601,8 +780,10 @@ gunzip -c backups/cirks-db-<UTC>.sql.gz \
 ```
 
 The first `psql` replies `CREATE ROLE`. It creates the restricted role, which
-the backup grants permissions to; CIRKS sets its password as it starts. The
-load prints nothing when it succeeds. It loads all or nothing, so if it stops
+the backup grants permissions to; the migrate container sets its password
+when CIRKS starts. When the load succeeds it prints only a few small tables
+(`set_config`, `setval`, each with a number), and no error. It loads all or
+nothing, so if it stops
 with an error, nothing was loaded: fix the cause and run it again. `role
 "cirks_app" does not exist` means the `CREATE ROLE` line was skipped.
 
@@ -611,7 +792,7 @@ with an error, nothing was loaded: fix the cause and run it again. `role
 ```bash
 docker compose up -d --build
 docker compose ps                      # app and db "healthy", caddy "Up"
-docker compose logs app | grep -E "Schema present|listening"
+docker compose logs migrate app | grep -E "Schema present|listening"
 docker compose exec -T app tar -C /app/riskapp/uploads -xzf - < backups/cirks-attachments-<UTC>.tar.gz
 ```
 
@@ -630,18 +811,34 @@ certificates. Then carry on from step 3, using the `.env` already there.
 
 ```bash
 cd ~/cirks && git pull && docker compose up -d --build
-docker compose logs app | grep entrypoint
+docker compose logs migrate app | grep entrypoint
 ```
 
-Before changing the database the application backs it up (into its `backups`
-Docker volume), then applies the changes and starts. Take your own backup first
-as well: that one is off the machine.
+Before changing the database the `migrate` container backs it up, into the
+`backups` Docker volume, then applies the changes; the application starts once
+it has finished. The application cannot read that volume: the copies hold every
+password hash and two-factor secret. To take one out, `docker compose cp
+migrate:/app/backups ./pre-migrate`. Take your own backup first as well: that one
+is off the machine.
 
 ### Forgotten administrator password
 
 ```bash
-docker compose exec app node riskapp/db/reset-password.js --email you@example.org
+docker compose run --rm tools node riskapp/db/reset-password.js --email you@example.org
 ```
+
+### Lost two-factor sign-in
+
+Sign in with one of your recovery codes in place of the code from the app. If
+those are lost too, and no other administrator can use **Reset 2FA** for you,
+clear it on the machine:
+
+```bash
+docker compose run --rm tools node riskapp/db/reset-totp.js --email you@example.org
+```
+
+It clears the account's authenticator and recovery codes, ends its sessions and
+writes that to the audit log. Sign in with your password and set it up again.
 
 ### Changing the generated secrets
 
@@ -653,7 +850,7 @@ have them:
   folder, or included in a copied disk image or VM snapshot.
 - Someone who could read it has left or changed role. That is anyone with
   `sudo` on this machine or in the `docker` group, because
-  `docker compose exec app env` shows every secret.
+  `docker compose config` shows every secret.
 - You suspect CIRKS or this machine has been compromised.
 
 If in doubt, change all four. Each change is made from `~/cirks`.
@@ -673,14 +870,19 @@ holding them could have acted as any user, and CIRKS cannot tell their actions
 apart from real sign-ins. Review **Admin → Audit log** for the period, and
 revoke and re-issue any API keys.
 
-**`APP_DB_PASSWORD`.** Edit it and restart. The application sets the
-restricted role's new password itself as it starts:
+**The restricted role's password** is not in `.env`. The migrate container
+makes it the first time and keeps it in the `app-db` volume, which only the
+migrate and app containers can read, and sets it on the role every time CIRKS
+starts. To change it, remove it and start again; a new one is made:
 
 ```bash
 cd ~/cirks
-sed -i "s|^APP_DB_PASSWORD=.*|APP_DB_PASSWORD=$(openssl rand -hex 24)|" .env
-docker compose up -d
+docker compose run --rm --no-deps --entrypoint rm migrate -f /app/app-db/password
+docker compose up -d --force-recreate migrate app
 ```
+
+An `APP_DB_PASSWORD` line left in an older `.env` is no longer read, and can be
+deleted.
 
 **`DB_PASSWORD`.** **Do not just edit `.env`.** The database records this
 password once, when it is first created, and ignores the value in `.env` after
@@ -714,7 +916,12 @@ do not contain these secrets.
 | `tlsv1 alert internal error` | `CIRKS_DOMAIN` is an IP address or a placeholder. Use a host name (2.2), then `docker compose up -d --force-recreate caddy`. |
 | The browser says the certificate is not trusted | Expected with `tls internal`: continue, or trust Caddy's certificate authority (2.4). |
 | `http://<machine>:8080` does not answer | Expected — CIRKS is reached only through Caddy on 443 (2.2). |
-| Sign-in answers *Too many requests* | The sign-in throttle: 20 attempts per 15 minutes from one address. Wait, or raise `AUTH_RATE_LIMIT_MAX` in `.env` and run `docker compose up -d app`. |
+| Sign-in answers *Too many requests* | The sign-in throttle: 50 attempts per 15 minutes from one address. Wait, or raise `AUTH_RATE_LIMIT_MAX` in `.env` and run `docker compose up -d app`. |
+| Sign-in answers *Too many failed sign-in attempts* | The account is held: 10 failed attempts (wrong password, code or recovery code) within 15 minutes hold it for 15 minutes, then it works again. An email nobody has is held the same way. To let someone in sooner: Admin → Account Management, *Lift hold* on their row. Change the numbers with `SIGNIN_HOLD_FAILURES`, `SIGNIN_HOLD_WINDOW_MIN` and `SIGNIN_HOLD_MIN` in `.env`. |
+| Pages say *Too many requests: more than 600 in a minute* | The per-person request limit, which a person working normally never reaches; each time it is reached the audit log records it, since a session doing this may be stolen. Raise or switch it off (`0`) with `USER_RATE_LIMIT_PER_MIN` in `.env`, then `docker compose up -d app`. Machine API keys have their own: `API_KEY_RATE_LIMIT_PER_MIN` (600) and `API_KEY_FAILURE_LIMIT` (20 wrong keys per address in 15 minutes). |
+| **Admin → Audit log** says *the log shipper finds no database log* | The database is not running the CIRKS database image, which writes its audit log where the shipper reads it. Run `docker compose up -d --build`: it builds the image (PostgreSQL with pgaudit) and restarts the database on it. Nothing in the database changes. |
+| **Admin → Audit log** says the audit trail is *not being delivered* | The log shipper cannot reach `LOG_DESTINATION`; the message gives the last error. The rows wait and go once it can. Check with `docker compose logs log-shipper`: a name that does not resolve, a port closed by a firewall, or `self-signed certificate` / `unable to verify` (put your CA in `deploy/log-certs/` and set `LOG_TLS_CA`, as in *Send the audit trail to your log server*). |
+| **Admin → Audit log** says *the log shipper has not been heard from* | The `log-shipper` container is not running: `docker compose ps`. `COMPOSE_PROFILES=log-shipping` missing from `.env`, or the shipper stopped on a setting it cannot use — `docker compose logs log-shipper` says which. |
 | `docker compose cp` into the app says *read-only* | Expected. Put files in `~/cirks/import/` instead (3B.3). |
 | The Misty Isles install says the database already has departments | It only goes into an empty instance. Start again from nothing (3A) — on a training machine only. |
 | A person loaded from the workbook cannot sign in | Expected until their password is set: Admin → Account Management, *Set password* on their row (3B.4). |

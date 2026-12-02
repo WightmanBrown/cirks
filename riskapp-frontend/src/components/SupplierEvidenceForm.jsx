@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierEvidenceForm.jsx — used by components/SupplierAssurance.jsx
+// (a supplier relationship's assurance panel), both to add evidence and to
+// edit it. Borrows SupplierRelationshipForm's stylesheet. Makes no API call
+// itself: it hands the body to onSubmit, which saves it (POST
+// /suppliers/relationships/:rid/evidence or PATCH /suppliers/evidence/:eid).
 import { HelpDot } from './HelpDot';
 import { useState } from 'react';
 import styles from './SupplierRelationshipForm.module.css';
 import { DateField } from './DateField';
 
+// Every field the API takes besides control_ids. Blank fields are sent as
+// null, never as empty strings.
 const EMPTY = { kind: '', title: '', reference: '', url: '', issued_on: '', expires_on: '' };
 
 // Record (or edit) ONE piece of assurance evidence — an assurance report, or
@@ -12,15 +20,26 @@ const EMPTY = { kind: '', title: '', reference: '', url: '', issued_on: '', expi
 // covers. One piece rarely covers everything: the relationship can hold as many
 // as it needs, and a control objective is covered when any current one covers it.
 // So the list separates what no other evidence covers yet from what it already does.
+/**
+ * Props: objectives (the relationship's expected objectives: control_id, ref,
+ * title); evidence (its current evidence, to say which objectives are already
+ * covered); editingId (the evidence being edited, left out of that test);
+ * initial (its values, including control_ids); onSubmit(body), which may
+ * throw an API error whose message is shown; onCancel; submitLabel.
+ * State: the fields, the ticked objective ids, the error shown and busy.
+ * The checks below give the message at once; the server makes the same ones.
+ */
 export function SupplierEvidenceForm({ objectives, evidence = [], editingId = null, initial = null, onSubmit, onCancel, submitLabel = 'Save evidence' }) {
   const [form, setForm] = useState(() => ({ ...EMPTY, ...(initial || {}) }));
   const [ticked, setTicked] = useState(() => new Set(initial?.control_ids || []));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // set('title') is an onChange handler for that one field.
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
   const toggle = (id) => setTicked(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const isReport = form.kind === 'report';
+  // The word the form's questions use for the thing being recorded.
   const noun = isReport ? 'report' : form.kind === 'contract_terms' ? 'contract' : 'evidence';
   // Covered by some OTHER current evidence (this one excluded when editing it).
   const coveredElsewhere = (o) => evidence.some(e => e.id !== editingId && e.is_current && e.control_ids.includes(o.control_id));

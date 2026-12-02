@@ -1,5 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/InformationAssetDetailPage.jsx — one information asset: create it, or
+// view and edit it, apply impact tables and rate it.
+//
+// URLs: /assets/new — the create form. ?system=<id> or ?service=<id> says
+// where the user came from: after creating, a system id also links the asset
+// to that system; either way the user is taken back there.
+// /assets/:id — the asset, in four tabs: Risks (opens first), Details,
+// Linked Services, Impact & Rating.
+//
+// Who can see it: App.jsx only requires a signed-in user; the API (GET
+// /assets/:id, assets.read) decides who may read an asset, and a refusal shows
+// as the error message. Who can edit is decided from the active ROLE
+// (CAN_EDIT below, the default holders of assets.write) and, for a
+// department-scoped role with department isolation on, the asset's
+// department (seatCanWrite). Deactivate is offered to CISO and admin only
+// (assets.delete). The API is the real authority.
+//
+// API calls: getAsset (GET /assets/:id), createAsset (POST /assets),
+// updateAsset (PUT /assets/:id), deactivateAsset (DELETE /assets/:id),
+// rateAsset (PUT /assets/:id/rate), linkSystemInformationAsset (POST
+// /systems/:id/information-assets), getSuggestedImpactTables (GET
+// /assets/:id/suggested-impact-tables), linkAssetImpactTables /
+// unlinkAssetImpactTable (POST / DELETE /assets/:id/impact-tables),
+// getImpactTables (GET /bil/impact-tables), getDepartments, getUsers.
+//
+// Built from: AssetSummaryCard (the header), RatingFindingBanner (the asset is
+// not rated against every mandatory table), AssetRisksDiagram and
+// AssetServicesDiagram (the pictures on the Risks and Linked Services tabs),
+// FilterChip, RatingChip, ViewModeToggle + useViewMode (business view shows
+// words and one 1dBIL picker per table; expert view numbers and the C/I/A
+// pickers), and two local parts: ImpactTablesSection and RatingPanel.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -29,9 +60,16 @@ import { useViewMode } from '../hooks/useViewMode';
 import { seatCanWrite } from '../utils/seatScope';
 import styles from './InformationAssetDetailPage.module.css';
 
+// The roles that may create and edit assets (the default assets.write
+// holders). A fixed list, so an RBAC change on the admin page does not reach it.
 const CAN_EDIT   = new Set(['ciso', 'admin', 'security_consultant', 'information_asset_manager']);
 const DIM_LABELS = { c: 'Confidentiality', i: 'Integrity', a: 'Availability' };
 
+// The editable rating state, keyed by impact table id, from the asset's saved
+// ratings (asset.impact_ratings: each applied table with its rating, if any).
+// level is the 1dBIL level; c/i/a_level an explicit level for one dimension
+// (null = follow the 1dBIL level). The *_dropped flags are from the retired
+// "not applicable" toggle; they are read for old rows but always saved false.
 function initRatings(asset) {
   const init = {};
   (asset.impact_ratings || []).forEach(t => {
@@ -48,6 +86,11 @@ function initRatings(asset) {
   return init;
 }
 
+// The level one dimension contributes from one table's rating, or null if
+// none — the same rule as the API's recomputeAssetCia: an explicit level wins;
+// otherwise the 1dBIL level counts only when the table has wording for this
+// dimension at that level. (The API then floors a dimension with nothing to 1;
+// this preview shows it as Unrated.)
 function effectiveDim(r, dim, table) {
   if (r[`${dim}_dropped`]) return null;
   if (r[`${dim}_level`])   return r[`${dim}_level`];
@@ -55,6 +98,12 @@ function effectiveDim(r, dim, table) {
   return ciaEntry?.statement?.trim() ? r.level : null;
 }
 
+// The rating form: the asset's resulting C/I/A, then for each applied table a
+// 1dBIL picker and (expert view) a picker per dimension, and Save Ratings.
+// Props: asset, canEdit (buttons disabled and no Save when false), onSaved
+// (reload the asset), isExpert (from the page's view toggle).
+// State: tableRatings (the edits, from initRatings), saving, saved (shows
+// "✓ Saved" for 2.5 s), error (the API's message on a failed save).
 function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
   // View mode is driven by the page-level toggle (passed in as isExpert).
   const hasRatings = (asset.impact_ratings || []).length > 0;
@@ -63,8 +112,11 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
   const [saved,        setSaved]        = useState(false);
   const [error,        setError]        = useState('');
 
+  // A reloaded asset (after any save on the page) replaces the edits with what
+  // was saved, so unsaved picks are lost when something else reloads it.
   useEffect(() => { setTableRatings(initRatings(asset)); }, [asset]);
 
+  // Clicking the selected level again clears it (both pickers).
   function setLevel(tableId, lvl) {
     setTableRatings(prev => ({
       ...prev,
@@ -82,6 +134,9 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
     }));
   }
 
+  // Expert view only: a warning when a table's dimensions add up to less than
+  // its own 1dBIL level (or to nothing), since the asset's C/I/A would then
+  // record less impact than the level chosen.
   function tableWarning(table) {
     const r = tableRatings[table.id];
     if (!r?.level) return null;
@@ -95,6 +150,8 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
     return null;
   }
 
+  // The asset's C/I/A as the edits stand: per dimension, the highest level any
+  // table contributes (effectiveDim). Shown in the three cards at the top.
   function computeMax() {
     let c = null, i = null, a = null;
     (asset.impact_ratings || []).forEach(t => {
@@ -107,6 +164,8 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
     return { c, i, a };
   }
 
+  // Send every table with a 1dBIL level (a table with none is left unrated).
+  // impact_table_id is an integer in the API; the state's keys are strings.
   async function handleSave() {
     setSaving(true); setError('');
     try {
@@ -216,8 +275,10 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
                   const explicit = r[`${dim}_level`] ?? null;
                   const dimStmts = ciaMap[dim] || {};
                   // Every dimension is always rated (min BIL 1). There is no
-                  // "not applicable" — an unset dimension defaults to the 1dBIL
-                  // level, and anything a table doesn't describe floors to 1.
+                  // "not applicable" — an unset dimension shows the 1dBIL level
+                  // as selected, but it counts at that level only where the
+                  // table has wording for the dimension (effectiveDim); a
+                  // dimension nothing counts for floors to 1 in the API.
                   return (
                     <div key={dim} className={styles.ciaRatingRow}>
                       <div className={styles.ciaRatingRowHead}>
@@ -276,6 +337,10 @@ function RatingPanel({ asset, canEdit, onSaved, isExpert = false }) {
 // come from the Service → assets → impact tables relationship; further tables can
 // be added from the department / organisation set. Selecting a table links it
 // (unrated); it then appears in the rating panel below ready to be rated.
+//
+// Props: asset, canEdit, onChanged (reload the asset after a link or unlink).
+// State: suggested and available (the two table lists from the API), busy
+// (an add or remove is in flight; disables every button), err (its failure).
 function ImpactTablesSection({ asset, canEdit, onChanged }) {
   const [suggested, setSuggested] = useState([]);
   const [available, setAvailable] = useState([]);
@@ -284,6 +349,10 @@ function ImpactTablesSection({ asset, canEdit, onChanged }) {
 
   const linked    = asset.impact_ratings || [];
 
+  // Re-runs whenever the asset object is replaced (every reload), so the lists
+  // follow what is now applied. Available = the organisation-wide tables plus
+  // the asset's department's. A failure is ignored and leaves the lists as
+  // they were (empty on first load), so the Required group would not appear.
   useEffect(() => {
     Promise.all([
       getSuggestedImpactTables(asset.id),
@@ -293,6 +362,7 @@ function ImpactTablesSection({ asset, canEdit, onChanged }) {
       .catch(() => {});
   }, [asset]);
 
+  // Run one link/unlink and reload the asset; the API's message on failure.
   async function run(fn) {
     setBusy(true); setErr('');
     try { await fn(); await onChanged(); }
@@ -313,6 +383,7 @@ function ImpactTablesSection({ asset, canEdit, onChanged }) {
   const sugIds        = new Set(sugUnlinked.map(t => t.id));
   const availUnlinked = available.filter(
     t => !linkedIds.has(t.id) && !sugIds.has(t.id) && !requiredIds.has(t.id));
+  // Mandatory tables that are applied but have no 1dBIL level yet.
   const unratedRequired = linked.filter(t => t.mandatory && !t.rating?.level).length;
   const scope = t => (t.scope === 'organisation' ? 'Organisation' : (t.department_name || 'Department'));
 
@@ -430,14 +501,19 @@ function ImpactTablesSection({ asset, canEdit, onChanged }) {
   );
 }
 
+// The page. With no :id it is the create form; with one, the asset's tabs. It
+// keeps the Details form's fields in their own state (resetForm fills them
+// from the loaded asset) and reloads the asset after any change on any tab.
 export function InformationAssetDetailPage() {
   const { id }    = useParams();
   const isNew     = !id;
   const navigate  = useNavigate();
   const [searchParams] = useSearchParams();
+  // Where /assets/new was opened from (see the header); ignored on an existing asset.
   const fromSystemId   = isNew ? (searchParams.get('system')  || null) : null;
   const fromServiceId  = isNew ? (searchParams.get('service') || null) : null;
   const { user, departmentIsolation } = useAuth();
+  // One view mode for the whole page, passed down to the card and RatingPanel.
   const viewMode = useViewMode();
   const isExpert = viewMode.isExpert;
 
@@ -472,16 +548,23 @@ export function InformationAssetDetailPage() {
   // Seat eligibility: dept-scoped roles edit only their own dept's assets.
   // Creating a new asset is allowed (no existing row to scope against).
   const canEdit    = CAN_EDIT.has(user?.role) && (isNew || seatCanWrite(user, departmentIsolation, asset?.department_id));
+  // Only a role that works across departments may move the asset to another
+  // department; anyone else sees the department as fixed text.
   const isCrossDept = CROSS_DEPT_ROLES.has(user?.role);
 
+  // Load once per :id: the departments and (for editors) the people for the
+  // owner and manager pickers, plus the asset itself unless creating. Only id
+  // is listed: canEdit is read as it is on that first render (see the
+  // eslint-disable below). A failure shows the API's message, and with no
+  // asset loaded the page shows only that message.
   useEffect(() => {
     if (isNew) {
       Promise.all([
         getDepartments(),
         canEdit ? getUsers() : Promise.resolve([]),
-      ]).then(([d, u]) => {
-        setDepts(d);
-        setAllUsers(u);
+      ]).then(([deptList, userList]) => {
+        setDepts(deptList);
+        setAllUsers(userList);
       }).catch(err => {
         setError(err.response?.data?.error || 'Failed to load form');
       }).finally(() => setLoading(false));
@@ -493,17 +576,18 @@ export function InformationAssetDetailPage() {
       canEdit ? getUsers() : Promise.resolve([]),
         // The full service list fed the retired link picker only; a service
         // composes systems in v104, so an asset's services are derived.
-    ]).then(([a, d, u]) => {
-      setAsset(a);
-      setDepts(d);
-      setAllUsers(u);
-      resetForm(a);
+    ]).then(([loadedAsset, deptList, userList]) => {
+      setAsset(loadedAsset);
+      setDepts(deptList);
+      setAllUsers(userList);
+      resetForm(loadedAsset);
     }).catch(err => {
       setError(err.response?.data?.error || 'Failed to load asset');
     }).finally(() => setLoading(false));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  // Fill the Details form from an asset as loaded, discarding unsaved edits.
   function resetForm(a) {
     setName(a.name);
     setDesc(a.description || '');
@@ -515,12 +599,16 @@ export function InformationAssetDetailPage() {
     setIsShared(Boolean(a.is_shared));
   }
 
+  // Fetch the asset again after a change; every tab and the card redraw from
+  // it. Not caught here: callers that await it report its failure as theirs.
   async function reload() {
     const updated = await getAsset(id);
     setAsset(updated);
     resetForm(updated);
   }
 
+  // Create, then go back where the user came from (linking the asset to the
+  // system first when there is one), or to the new asset's page.
   async function handleCreate(e) {
     e.preventDefault();
     if (!name.trim()) { setError('Name is required'); return; }
@@ -553,6 +641,7 @@ export function InformationAssetDetailPage() {
     }
   }
 
+  // Save the Details tab, then reload so the card and the other tabs agree.
   async function handleSave(e) {
     e.preventDefault();
     if (!name.trim()) { setError('Name is required'); return; }
@@ -580,6 +669,8 @@ export function InformationAssetDetailPage() {
     }
   }
 
+  // Deactivate (soft delete, DELETE /assets/:id) after a browser confirm, then
+  // go to the list.
   async function handleDeactivate() {
     if (!window.confirm(`Deactivate "${asset.name}"? It will be hidden from lists.`)) return;
     try {
@@ -681,6 +772,10 @@ export function InformationAssetDetailPage() {
   if (!asset && error) return <Shell><p className={styles.errorMsg}>{error}</p></Shell>;
   if (!asset) return null;
 
+  // The Risks tab's data: the systems holding the asset, each with its risks.
+  // layer = the system drawn in the picture (the first until one is chosen);
+  // allRisks = every risk, highest score first; listSystem = the system the
+  // list is narrowed to, if any.
   const assetSystems = assetSystemsOf(asset);
   const layer = assetSystems.find(s => s.id === riskLayer) || assetSystems[0] || null;
   const allRisks = assetSystems.flatMap(s => s.risks)
@@ -693,6 +788,8 @@ export function InformationAssetDetailPage() {
     setRiskList(cur => (cur === sid && !keepOpen ? 'all' : sid));
   }
 
+  // The Linked Services tab: svcPick holds the picture's node id ("svc:<id>"),
+  // so the matching service is found by building the same string.
   const linkedServices = asset.linked_services || [];
   const pickedService = svcPick ? linkedServices.find(s => `svc:${s.id}` === svcPick) : null;
   const listedServices = pickedService ? [pickedService] : linkedServices;

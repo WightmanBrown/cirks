@@ -13,6 +13,10 @@
 // That is the model working as designed, but it is invisible, and invisible
 // derivations get read as bugs. These helpers name the control (per dimension)
 // that is setting the floor so the panel can say so out loud.
+//
+// Probabilities here are 1–5 per dimension (c, i, a); lower is better.
+// Input: the controls of GET /risks/gap. Used by RiskDetailPage,
+// RiskControlsDiagram and coverageForecast.js.
 
 const DIMS = ['c', 'i', 'a'];
 
@@ -33,6 +37,8 @@ export function effectiveContribution(control, inherent) {
   for (const d of DIMS) {
     const raw = control[`probability_${d}`];
     if (raw == null) return null;
+    // Never worse than the threat's own (inherent) probability: with no
+    // inherent value known, the penalised figure stands.
     out[d] = Math.min(inherent?.[d] ?? raw + penalty, raw + penalty);
   }
   return out;

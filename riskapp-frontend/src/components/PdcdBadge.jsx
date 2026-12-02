@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/PdcdBadge.jsx — a badge of four pips for how many controls of
+// each category (preventive, detective, corrective, deterrent) are linked.
+// Nothing imports it at present. No API calls.
 import styles from './PdcdBadge.module.css';
 
+// The four categories in display order. Detective and Deterrent share the
+// letter D; the tooltip tells them apart.
 const PDCD_TYPES = [
   { key: 'preventive', letter: 'P', label: 'Preventive',
     tip: 'Preventive — stops an incident from happening (e.g. access controls, encryption).' },

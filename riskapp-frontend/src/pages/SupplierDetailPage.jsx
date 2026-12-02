@@ -1,5 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/SupplierDetailPage.jsx
+//
+// One supplier, at /suppliers/:id (:id is the supplier's id), with three tabs:
+//   Relationships (the default) — a diagram of each relationship, the systems
+//     it reaches and the information assets in them, then the relationships
+//     table with Edit/Delete and "Record a relationship".
+//   Assurance — how well each live relationship's control objectives are
+//     met by evidence, a diagram per relationship, and the evidence panel
+//     (SupplierAssurance) for the chosen one.
+//   Criticality — why the supplier is as critical as it is.
+// Address: ?relationship=<id> opens on the Assurance tab with that
+//   relationship chosen and scrolled into view (findings link here so).
+// Access: any signed-in user reaches the route; reading needs
+//   suppliers.read (checked by the API). Editing the supplier needs
+//   suppliers.write. Editing a relationship also needs the user's seat to
+//   cover its department (seatCanWrite: with department isolation on, an
+//   IAM or IAO edits only their own department's relationships). The API
+//   applies the same rules.
+// API: GET /suppliers/:id (getSupplier); PATCH and DELETE /suppliers/:id
+//   (updateSupplier, deleteSupplier — the Delete button only shows when the
+//   supplier has no relationships); POST /suppliers/:id/relationships,
+//   PATCH and DELETE /suppliers/relationships/:id (createSupplierRelationship,
+//   updateSupplierRelationship, deleteSupplierRelationship). Evidence is
+//   recorded inside SupplierAssurance. Deletes happen at once, with no
+//   confirmation step.
+// Built from: Shell, BackButton, ReadOnlyBadge, EntityKind, ViewModeToggle,
+//   SupplierRelationshipForm, SupplierRelationshipsTable,
+//   SupplierCriticality, SupplierRelationshipsDiagram,
+//   SupplierAssuranceDiagram, SupplierAssurance, CompletenessRing,
+//   FilterChip, RatingChip, HelpDot.
+
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -30,10 +61,9 @@ import { departmentColour } from '../utils/departmentColour';
 import styles from './ScopesPage.module.css';
 import own from './SupplierDetailPage.module.css';
 
-// One supplier and the relationships we have with it. Each relationship is
-// owned by the department that contracts it; an IAM/IAO records and edits their
-// own department's. A relationship that has run its course is ENDED — deleting
-// is for one recorded in error.
+// A list of information assets as buttons, each opening the asset's page,
+// highest impact first as given. Props: assets, isExpert (impact as a number
+// rather than a word), navigate, empty (the text when the list is empty).
 function AssetRows({ assets, isExpert, navigate, empty }) {
   if (!assets.length) return <p className={styles.muted}>{empty}</p>;
   return (
@@ -50,8 +80,20 @@ function AssetRows({ assets, isExpert, navigate, empty }) {
   );
 }
 
+// An asset's highest C/I/A rating (0 when unrated). Defined after AssetRows,
+// which is fine: it is only called when AssetRows renders.
 const topImpact = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
 
+// One supplier and the relationships we have with it. Each relationship is
+// owned by the department that contracts it; an IAM/IAO records and edits their
+// own department's. A relationship that has run its course is ENDED — deleting
+// is for one recorded in error.
+//
+// State: `data` (the supplier, null until loaded), `error`, `editing` with
+// `name`/`notes` (the supplier's edit form), `adding` (new-relationship form
+// open), `editRel` (the relationship being edited), `tab`, `relPick` (what is
+// chosen in the Relationships picture, see below), `assuranceRel` and
+// `assurancePick` (the Assurance tab's chosen relationship and objective).
 export function SupplierDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -77,15 +119,17 @@ export function SupplierDetailPage() {
   const [relPick, setRelPick]   = useState(null);
   // The Assurance tab: the relationship drawn as a layer, and the objective
   // (or No evidence) lit in it.
-  const [assRel, setAssRel]     = useState(focusRel);
-  const [assPick, setAssPick]   = useState(null);
+  const [assuranceRel, setAssuranceRel]   = useState(focusRel);
+  const [assurancePick, setAssurancePick] = useState(null);
 
+  // Load (or reload after a change); a 404 gets its own message.
   const load = useCallback(async () => {
     try { setData(await getSupplier(id)); setError(''); }
     catch (err) { setError(err?.response?.status === 404 ? 'Supplier not found.' : 'Could not load the supplier.'); }
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
+  // Run one change, then reload. The API's error text is shown if it refuses.
   const run = async (fn) => {
     setError('');
     try { await fn(); await load(); }
@@ -95,6 +139,11 @@ export function SupplierDetailPage() {
   if (!data) {
     return <Shell><div className={styles.page}><BackButton fallback="/suppliers" />{error && <div className={styles.error} role="alert">{error}</div>}</div></Shell>;
   }
+  // Everything below is worked out afresh on each render from `data`.
+  // relPick holds one choice in the Relationships picture, as a tagged string:
+  //   'rel:<relationship id>', 'sys:<system id>', 'assets' (the "N more"
+  //   assets box), or null (nothing chosen: every relationship shown).
+  // Choosing the same thing again clears it.
   const canEditRel = (r) => canWrite && seatCanWrite(user, departmentIsolation, r.department_id);
   const { level } = criticalityNarrative(data.name, data.relationships);
   const pickedId = relPick?.startsWith('rel:') ? relPick.slice(4) : null;
@@ -107,15 +156,21 @@ export function SupplierDetailPage() {
   // A system chosen in the picture or a list: what it holds that the supplier may reach.
   const pickSys = (sid) => setRelPick(cur => (cur === `sys:${sid}` ? null : `sys:${sid}`));
   const pickedSysId = relPick?.startsWith('sys:') ? relPick.slice(4) : null;
-  const sysById = new Map(data.relationships.flatMap(r => r.systems || []).map(y => [y.id, y]));
+  const sysById = new Map(data.relationships.flatMap(r => r.systems || []).map(sys => [sys.id, sys]));
   const pickedSys = pickedSysId ? sysById.get(pickedSysId) || null : null;
+  // The reachable assets that match `pred`, highest impact first, then by name.
   const assetsOf = (pred) => reachable.filter(pred)
     .sort((x, y) => topImpact(y) - topImpact(x) || x.name.localeCompare(y.name));
   const pickedAssets = picked ? assetsOf(a => (a.relationship_ids || []).includes(picked.id))
     : pickedSys ? assetsOf(a => (a.system_ids || []).includes(pickedSys.id)) : [];
-  const reachingSys = pickedSys ? data.relationships.filter(r => (r.systems || []).some(y => y.id === pickedSys.id)) : [];
+  // The relationships that reach the chosen system.
+  const reachingSys = pickedSys ? data.relationships.filter(r => (r.systems || []).some(sys => sys.id === pickedSys.id)) : [];
+  // Assurance totals across the live relationships, and the relationship the
+  // Assurance tab shows: the one chosen, else the first in assurance order
+  // (live before ended, then most unmet objectives first; the same order
+  // SupplierAssuranceDiagram draws them in).
   const counts = assuranceCounts(data.relationships);
-  const assChosen = relationshipsByAssurance(data.relationships).find(r => r.id === assRel)
+  const assChosen = relationshipsByAssurance(data.relationships).find(r => r.id === assuranceRel)
     || relationshipsByAssurance(data.relationships)[0] || null;
   const TABS = [
     { key: 'relationships', label: 'Relationships', count: data.relationships.length },
@@ -190,9 +245,9 @@ export function SupplierDetailPage() {
               </p>
             </div>
             <div className={own.picture}>
-              <SupplierAssuranceDiagram supplier={data} selected={assChosen?.id} active={assPick}
-                onSelect={(rid) => { setAssRel(rid); setAssPick(null); }}
-                onObjective={(k) => setAssPick(cur => (cur === k ? null : k))} />
+              <SupplierAssuranceDiagram supplier={data} selected={assChosen?.id} active={assurancePick}
+                onSelect={(rid) => { setAssuranceRel(rid); setAssurancePick(null); }}
+                onObjective={(k) => setAssurancePick(cur => (cur === k ? null : k))} />
               <p className={styles.note}>
                 Select a relationship to draw its control objectives and the evidence covering each; select an objective
                 to light its evidence, or No evidence to light every objective nothing covers.{' '}
@@ -200,7 +255,8 @@ export function SupplierDetailPage() {
               </p>
             </div>
             {assChosen && (
-              <SupplierAssurance key={assChosen.id} relationship={assChosen} canEdit={canEditRel(assChosen)}
+              /* keyed by relationship, so choosing another starts it afresh */
+            <SupplierAssurance key={assChosen.id} relationship={assChosen} canEdit={canEditRel(assChosen)}
                 onChanged={load} defaultOpen focus={assChosen.id === focusRel} />
             )}
           </section>
@@ -234,12 +290,12 @@ export function SupplierDetailPage() {
                   empty={picked.status === 'active' ? 'The systems it reaches hold no information asset.' : 'Not a live relationship, so it reaches nothing now.'} />
                 <h3 className={own.listHead}>Systems it reaches <span className={own.count}>{(picked.systems || []).length}</span></h3>
                 <div className={own.assetRows}>
-                  {(picked.systems || []).map(y => (
-                    <button key={y.id} type="button" className={own.assetRow} title="Show what this system holds"
-                      style={{ borderLeftColor: departmentColour(y.department_id) }} onClick={() => pickSys(y.id)}>
-                      <RatingChip value={y.impact} scale="impact" variant={viewMode.isExpert ? 'number' : 'word'} />
-                      <span className={own.assetName}>{y.name}</span>
-                      <span className={own.assetMeta}>{y.department_name || 'No department'}</span>
+                  {(picked.systems || []).map(sys => (
+                    <button key={sys.id} type="button" className={own.assetRow} title="Show what this system holds"
+                      style={{ borderLeftColor: departmentColour(sys.department_id) }} onClick={() => pickSys(sys.id)}>
+                      <RatingChip value={sys.impact} scale="impact" variant={viewMode.isExpert ? 'number' : 'word'} />
+                      <span className={own.assetName}>{sys.name}</span>
+                      <span className={own.assetMeta}>{sys.department_name || 'No department'}</span>
                     </button>
                   ))}
                   {!(picked.systems || []).length && <p className={styles.muted}>It reaches no active system.</p>}

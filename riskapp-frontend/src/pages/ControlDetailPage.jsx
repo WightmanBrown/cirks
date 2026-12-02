@@ -1,5 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/ControlDetailPage.jsx — one control objective: what it asks, how well it
+// is met, its SoA decision, and "our control" (implementation, owner, threats).
+// URL: /controls/:id[?decide=1]  (?decide=1 opens the decision form at once;
+// the page then removes it from the address).
+// Who: the route is open to any signed-in user (App.jsx), but GET /controls/:id
+// needs controls.read, so without it the page shows the API's refusal. Every
+// edit button (wording, reference, decision, Edit control, Withdraw, threat
+// links, owner) shows only with controls.write (canWrite). The API is the real
+// authority and checks controls.write on each write.
+// API: getControl (GET /controls/:id — the objective plus threats, soa,
+// readout, deployments, delivery_patterns, cirks, delivery_by_system in one
+// response), getThreats (GET /threats, for the link picker), getUsers (GET
+// /users, for the owner picker; a refusal is ignored), updateControl (PATCH
+// /controls/:id, wording and reference), linkControlThreat / unlinkControlThreat
+// (POST / DELETE /controls/:id/threats), updateControlMaturityCap (PATCH
+// /controls/:id/maturity-cap, the responsible owner). The child components below
+// make their own calls (decision, implementation, findings, withdrawal,
+// security solutions).
+// Built from: Shell, BackButton, EntityKind, Spinner, ApplicabilityBadge,
+// MaturityChip, HelpDot, DecisionForm / ImplementationForm / ImplementationView
+// (ObjectiveDecision), SoaFindingsPanel, WithdrawControlDialog,
+// ControlDeployments, DeliveryPatternsSection, and Readout,
+// MaturityCeilingSection, DeliveredOnce, Section, Th and StatusPill below.
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { useAuth }          from '../context/AuthContext';
@@ -33,6 +57,7 @@ import { DeliveryPatternsSection } from '../components/DeliveryPatternsSection';
 // objectives nobody had adopted — including governance objectives such as GV.OC-01,
 // where components and a component graph mean nothing.
 
+// Badge text for the objective's source; any other standard shows its own label.
 const FRAMEWORK_LABELS = {
   cirks:    'CIRKS',
   iso27001: 'ISO 27001',
@@ -42,6 +67,7 @@ const FRAMEWORK_LABELS = {
 };
 
 
+// The SoA implementation status → the words in the read-out.
 const IMPL_LABEL = {
   not_implemented: 'Not implemented',
   planned:         'Planned',
@@ -65,10 +91,21 @@ function revealDecision(el) {
   if (typeof el?.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+// The page. No props; the objective id comes from the address. State, in groups:
+// - what getControl returned: control, threats (the linked threats), soa (the
+//   SoA decision), readout (derived figures), deployments, deliveryPatterns,
+//   cirks, deliveryBySystem; plus users and allThreats for the pickers;
+// - loading / error for the first load (an error replaces the whole page);
+// - which editors are open: editingControl ("Our control"), editingDecision,
+//   withdrawing, wordsEditing, refEditing, showLinkForm, each with its own
+//   draft, busy flag and error so one failure does not hide the rest;
+// - reloadKey, bumped to fetch everything again after a change whose
+//   consequences the server works out (delivery mode, withdrawal).
 export function ControlDetailPage() {
   const { id }     = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const { hasCapability } = useAuth();
+  // Shows every edit control on the page; the API checks the same capability.
   const canWrite   = hasCapability('controls.write');
   const [control,  setControl]  = useState(null);
   const [threats,  setThreats]  = useState([]);
@@ -90,6 +127,8 @@ export function ControlDetailPage() {
   // `?decide=1` — a finding says "change the decision", so it links straight to
   // the open form rather than to the page it is somewhere on (owner, 2026-09-24).
   useEffect(() => {
+    // Runs when the address changes; after opening the form it removes ?decide so a
+    // reload or Back does not reopen it. Ignored for a reader who cannot decide.
     if (searchParams.get('decide') !== '1' || !canWrite) return;
     setEditingDecision(true);
     const next = new URLSearchParams(searchParams);
@@ -99,6 +138,9 @@ export function ControlDetailPage() {
   }, [searchParams, setSearchParams, canWrite]);
 
   // A new identity whenever the facts a finding depends on change (v130).
+  // A fresh empty object is a cheap "something changed" signal for
+  // SoaFindingsPanel's refreshKey: the dependencies are the inputs, not values
+  // used inside, hence the lint override.
   const findingsKey = useMemo(() => ({}), [soa, threats, control?.delivery]); // eslint-disable-line react-hooks/exhaustive-deps
   // The objective's own words — editable after creation (a typo used to be
   // permanent). A failed save keeps what was typed.
@@ -107,6 +149,8 @@ export function ControlDetailPage() {
   const [descDraft, setDescDraft]       = useState('');
   const [wordsErr, setWordsErr]         = useState('');
   const [wordsBusy, setWordsBusy]       = useState(false);
+  // Save the title and description. Only those two fields are merged back, so
+  // other unsaved state on the page is untouched.
   async function saveWords() {
     if (!titleDraft.trim()) { setWordsErr('The title cannot be blank.'); return; }
     setWordsBusy(true); setWordsErr('');
@@ -128,6 +172,8 @@ export function ControlDetailPage() {
   const [linkBusy,        setLinkBusy]        = useState(false);
 
 
+  // Link the chosen threat (with optional notes) and add the returned row to
+  // the table; the API's error text is shown under the form.
   async function handleLinkThreat() {
     setLinkErr('');
     if (!linkForm.threat_id) { setLinkErr('Select a threat.'); return; }
@@ -144,6 +190,7 @@ export function ControlDetailPage() {
     }
   }
 
+  // Unlink by the link row's id (not the threat's id).
   async function handleUnlinkThreat(linkId) {
     try {
       await unlinkControlThreat(id, linkId);
@@ -154,10 +201,14 @@ export function ControlDetailPage() {
   }
 
   useEffect(() => {
+    // Load everything for the page. Re-runs when the id or reloadKey changes;
+    // cancelled stops a slow, outdated response from overwriting a newer one
+    // (e.g. after moving to another objective). A missing users list is not an
+    // error (getUsers needs users.read); any other failure becomes the page error.
     let cancelled = false;
     async function load() {
       try {
-        const [data, allT, allU] = await Promise.all([
+        const [data, threatList, userList] = await Promise.all([
           getControl(id),
           getThreats(),
           getUsers().catch(() => []),
@@ -171,8 +222,8 @@ export function ControlDetailPage() {
           setDeliveryPatterns(data.delivery_patterns || []);
           setCirks(data.cirks || null);
           setDeliveryBySystem(data.delivery_by_system || []);
-          setAllThreats(allT);
-          setUsers(Array.isArray(allU) ? allU : (allU?.users || []));
+          setAllThreats(threatList);
+          setUsers(Array.isArray(userList) ? userList : (userList?.users || []));
         }
       } catch (err) {
         if (!cancelled) {
@@ -195,6 +246,8 @@ export function ControlDetailPage() {
   const [refEditing, setRefEditing] = useState(false);
   const [refDraft, setRefDraft]     = useState('');
   const [refError, setRefError]     = useState('');
+  // Save the custom reference; the merged row's framework_ref is set from it
+  // because the header shows framework_ref.
   async function handleRefSave() {
     setRefError('');
     try {
@@ -230,6 +283,10 @@ export function ControlDetailPage() {
     );
   }
 
+  // Derived values for the render: dates as "04 Nov 2026" (null when missing),
+  // the SoA page to link to (the custom objectives have their own), and whether
+  // the objective is adopted (judged applicable), which decides whether "Our
+  // control" can be built.
   const fmtDate = (d) => d
     ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
     : null;
@@ -281,6 +338,7 @@ export function ControlDetailPage() {
                   here; read from the decision this page holds, so it follows a
                   change made on the page at once (the rule is the API's,
                   src/routes/controls/applicability.js). */}
+              {/* The badge's value: not decided → ruled out → limited to scopes → everywhere. */}
               <ApplicabilityBadge
                 applicability={!soa?.decided ? 'not_decided' : !soa.applicable ? 'not_applicable'
                   : (soa.scopes || []).length ? 'scopes' : 'organisation'}
@@ -345,10 +403,10 @@ export function ControlDetailPage() {
                 </p>
               ) : (
                 <ul className={styles.reqList}>
-                  {control.standard_refs.map(r => (
-                    <li key={`${r.standard}-${r.ref}`}>
-                      <span className={styles.reqStd}>{r.standard_name ?? r.standard}</span>
-                      <Link className={styles.reqRef} to={`/soa/${r.standard}`}>{r.ref}</Link>
+                  {control.standard_refs.map(mapping => (
+                    <li key={`${mapping.standard}-${mapping.ref}`}>
+                      <span className={styles.reqStd}>{mapping.standard_name ?? mapping.standard}</span>
+                      <Link className={styles.reqRef} to={`/soa/${mapping.standard}`}>{mapping.ref}</Link>
                     </li>
                   ))}
                 </ul>
@@ -370,11 +428,15 @@ export function ControlDetailPage() {
         <div className={styles.cols}>
           <div className={styles.col}>
             <Section title="Security solutions" helpKey="control_detail.security_solutions">
+              {/* A change to the security solutions can change what reaches each
+                  system, which the server works out, so reload everything. */}
               <DeliveryPatternsSection controlId={id} patterns={deliveryPatterns} cirks={cirks}
                 canEdit={canWrite} onChanged={(p) => { setDeliveryPatterns(p); setReloadKey(k => k + 1); }} />
               {/* One list per system: how it is delivered there, and why it is
                   there. Was two panels over the same systems (owner, 2026-10-06). */}
               <h3 className={styles.subHeading}>On each system: how it is delivered, and why it is there <HelpDot k="control_detail.on_each_system" placement="bottom" /></h3>
+              {/* Delivered once (organisation or group) is said in one line; otherwise
+                  one row per system it is recorded on. */}
               {control?.delivery === 'organisation' || control?.delivery === 'group'
                 ? <DeliveredOnce control={control} readout={readout} deployments={deployments} deliveryBySystem={deliveryBySystem} />
                 : deployments.length === 0
@@ -407,6 +469,7 @@ export function ControlDetailPage() {
               onCancel={() => setEditingDecision(false)}
               onSaved={(saved, status) => {
                 setSoa(prev => ({ ...(prev || {}), ...saved }));
+                // The decision can change the derived status, which the form passes back.
                 if (status) setControl(prev => ({ ...prev, status }));
                 setEditingDecision(false);
               }}
@@ -452,6 +515,7 @@ export function ControlDetailPage() {
               risks rise when it goes (v131). Only where there is something to
               withdraw, and never for a control delivered once — that is an SoA
               decision, which the endpoint refuses. */}
+          {/* Withdraw needs something to withdraw: a system it is on, or a linked threat. */}
           {canWrite && !editingControl && control?.delivery !== 'organisation' && control?.delivery !== 'group'
             && (readout?.deployed_systems > 0 || threats.length > 0) && (
             <button type="button" className={styles.btnDanger} onClick={() => setWithdrawing(true)}>
@@ -475,11 +539,11 @@ export function ControlDetailPage() {
               {editingControl ? (
                 <ImplementationForm
                   controlId={id} soa={soa} control={control}
-                  onSaved={({ soa: s2, control: c2 }) => {
-                    if (s2) setSoa(prev => ({ ...(prev || {}), ...s2 }));
-                    if (c2) setControl(prev => ({ ...prev, ...c2 }));
+                  onSaved={({ soa: savedSoa, control: savedControl }) => {
+                    if (savedSoa) setSoa(prev => ({ ...(prev || {}), ...savedSoa }));
+                    if (savedControl) setControl(prev => ({ ...prev, ...savedControl }));
                     // The reach it reports is derived on the server from the mode.
-                    if (c2 && 'delivery' in c2) setReloadKey(k => k + 1);
+                    if (savedControl && 'delivery' in savedControl) setReloadKey(k => k + 1);
                   }}
                 />
               ) : (
@@ -518,6 +582,7 @@ export function ControlDetailPage() {
                       onChange={(e) => setLinkForm((f) => ({ ...f, threat_id: e.target.value }))}
                     >
                       <option value="">— select —</option>
+                      {/* Offer only threats not already linked. */}
                       {allThreats
                         .filter((t) => !threats.some((linked) => linked.threat_id === t.id))
                         .map((t) => (
@@ -605,6 +670,9 @@ export function ControlDetailPage() {
 // Nothing here is edited on this page: adoption, justification, implementation
 // and maturity are recorded in the Statement of Applicability, deployment on the
 // systems themselves.
+// Props: control, soa, readout (the derived figures from getControl), soaPath
+// (where "See it in the SoA" goes), fmtDate. No state. byStatus counts the
+// systems by deployment status; excluded is how many have been ruled out.
 function Readout({ control, soa, readout, soaPath, fmtDate }) {
   const adopted = !!soa?.applicable;
   const byStatus = readout?.by_status || {};
@@ -724,22 +792,28 @@ function Readout({ control, soa, readout, soaPath, fmtDate }) {
   );
 }
 
-// Responsible owner + maturity ceiling. The owner declares the highest maturity any
-// deployment of this control may claim, with a reason — a hard cap enforced server-
-// side on the per-system maturity ratings. Editable by a control editor (controls.write)
-// or the control's named owner; (re)assigning the owner needs controls.write.
+// The control's responsible owner (the name keeps "MaturityCeiling" from the
+// retired per-system maturity ceiling; the API route is still /maturity-cap, but
+// only the owner is set now). Assigning the owner needs controls.write, checked
+// by the API. Shown only while editing the control, which already needs
+// controls.write, so canWrite is always true here in practice.
+// Props: control, users (the Owner choices), canWrite, onSaved(patch) with the
+// API's updated control fields. Keeps whether the form is open, the chosen
+// owner id ('' = the CISO by default), a saving flag and an error message.
 function MaturityCeilingSection({ control, users, canWrite, onSaved }) {
   const [editing, setEditing] = useState(false);
   const [ownerId, setOwnerId] = useState(control.owner_user_id ?? '');
   const [saving, setSaving]   = useState(false);
   const [err, setErr]         = useState('');
 
+  // Open the form starting from the saved owner, not a stale draft.
   function open() {
     setOwnerId(control.owner_user_id ?? '');
     setErr('');
     setEditing(true);
   }
 
+  // '' (the CISO default) is sent as null, which clears the owner.
   async function save() {
     setSaving(true); setErr('');
     try {
@@ -801,19 +875,23 @@ function MaturityCeilingSection({ control, users, canWrite, onSaved }) {
 // (owner, 2026-11-23), so it is said once, and only the systems where it counters
 // an identified risk are listed.
 const STATE_WORD = { operational: 'operational', degraded: 'degraded', missing: 'missing', unknown: 'not yet known' };
+// Props: control, readout (for the group names), deployments (one per system
+// it reaches), deliveryBySystem (passed on to ControlDeployments). No state.
+// Every reached system shares the one state, so the first row's status is used.
+// Only the systems where it counters an identified risk (reason 'risk') are listed.
 function DeliveredOnce({ control, readout, deployments, deliveryBySystem }) {
   const groups = (readout?.groups || []).map(g => g.name);
   if (control.delivery === 'group' && !groups.length) {
     return <p className={styles.readoutNote}>Delivered once for a group, but with no group linked it counts on no system.</p>;
   }
-  const n = deployments.length;
+  const systemCount = deployments.length;
   const state = deployments[0]?.status;
   const where = control.delivery === 'organisation' ? 'the organisation' : groups.join(', ');
   const treating = deployments.filter(d => d.reason === 'risk');
   return (
     <>
       <p className={styles.readoutNote}>
-        Delivered once for {where}, so it counts on {control.delivery === 'organisation' ? 'all ' : 'the '}{n} system{n === 1 ? '' : 's'}
+        Delivered once for {where}, so it counts on {control.delivery === 'organisation' ? 'all ' : 'the '}{systemCount} system{systemCount === 1 ? '' : 's'}
         {control.delivery === 'group' ? ` in ${groups.length === 1 ? 'it' : 'them'}` : ''}
         {state ? <>, in the state the Statement of Applicability gives it: <strong>{STATE_WORD[state] || state}</strong>.</> : '.'}
         {' '}Nothing is recorded on the systems themselves.
@@ -823,13 +901,15 @@ function DeliveredOnce({ control, readout, deployments, deliveryBySystem }) {
           <p className={styles.readoutNote}>It counters identified risks on {treating.length} of them:</p>
           <ControlDeployments deployments={treating} deliveryBySystem={deliveryBySystem} />
         </>
-      ) : n > 0 && (
+      ) : systemCount > 0 && (
         <p className={styles.readoutNote}>It counters no identified risk on any of them.</p>
       )}
     </>
   );
 }
 
+// A titled panel. Props: title, children, helpKey (optional help dot),
+// helpPlacement, anchorRef (a ref on the panel, so the page can scroll to it).
 function Section({ title, children, helpKey, helpPlacement = 'bottom', anchorRef }) {
   const dot = helpKey && (
     <HelpDot k={helpKey} placement={helpPlacement} label={typeof title === 'string' ? `About ${title}` : undefined} />
@@ -842,6 +922,7 @@ function Section({ title, children, helpKey, helpPlacement = 'bottom', anchorRef
   );
 }
 
+// A table heading with an optional help dot.
 function Th({ children, center, helpKey, helpPlacement = 'bottom' }) {
   return (
     <th className={`${styles.th} ${center ? styles.thCenter : ''}`}>

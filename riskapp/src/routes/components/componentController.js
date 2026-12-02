@@ -2,12 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// Handlers for /api/v1/components (routes wired in ./index.js).
+//
+// Tables: writes control_components (the library itself — the name is
+// historical) and component_ip_addresses; writes audit_log on delete. Reads
+// users, risks, risk_components (components an analyst marked as a reason a
+// risk's threat succeeds), system_components, v_component_presence (which
+// systems a component is on, counting organisation-wide ones as on every
+// system that relies on them), v_component_state, control_component_links,
+// controls, control_mappings, standard_controls, standards, security_actions,
+// exceptions, and the tables listed in COMPONENT_USES.
+//
+// withActor: PATCH (a trigger on instantiation audits and withdraws work) and
+// DELETE. POST and the IP routes write without it and are not audited.
+//
 const net = require('net');
 const { query, withActor } = require('../../db/pool');
 const { can } = require('../../auth/permissions');
 const { ROLES } = require('../../lib/systemPatterns');
 
-// Policies & documents lifecycle (v139): API field → column.
+// Policies & documents lifecycle (v139): API field → column. Today every field
+// has the same name as its column; the map is the list of fields allowed.
 const DOCUMENT_FIELDS = {
   document_kind: 'document_kind', document_version: 'document_version',
   document_owner_id: 'document_owner_id', document_approved_by: 'document_approved_by',
@@ -15,34 +30,41 @@ const DOCUMENT_FIELDS = {
   document_url: 'document_url',
 };
 // Dates returned as text — see the search query.
+// DOCUMENT_RETURN is the column list for a RETURNING clause.
 const DOCUMENT_RETURN = Object.values(DOCUMENT_FIELDS)
-  .map(c => (['document_approved_on', 'document_next_review'].includes(c) ? `${c}::text AS ${c}` : c)).join(', ');
+  .map(col => (['document_approved_on', 'document_next_review'].includes(col) ? `${col}::text AS ${col}` : col)).join(', ');
 const DOCUMENT_KINDS = new Set(['policy', 'standard', 'procedure', 'guideline']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // v141: the database refuses a published document with no review date. Say so
 // plainly rather than surface a constraint name.
 const NEEDS_REVIEW_DATE = 'A published policy or document must have a review date — set its next review date (it can be saved together with publishing it).';
+// True when err is that CHECK constraint (23514 = check_violation) failing.
+// Exported along with NEEDS_REVIEW_DATE, though nothing else requires them today.
 function isReviewDateRule(err) {
   return err?.code === '23514' && err?.constraint === 'chk_published_document_has_review_date';
 }
 
-function validateDocumentFields(f) {
-  if (f.document_kind != null && !DOCUMENT_KINDS.has(f.document_kind)) {
+// Check the document fields a caller sent ({ column: value }). Returns an
+// error message for a 400, or null when they are all acceptable. null values
+// (clearing a field) always pass. Owner/approver user ids are not checked here.
+function validateDocumentFields(fields) {
+  if (fields.document_kind != null && !DOCUMENT_KINDS.has(fields.document_kind)) {
     return 'document_kind must be policy, standard, procedure or guideline.';
   }
   for (const col of ['document_approved_on', 'document_next_review']) {
-    if (f[col] != null && (!ISO_DATE.test(f[col]) || isNaN(new Date(f[col]).getTime()))) {
+    if (fields[col] != null && (!ISO_DATE.test(fields[col]) || isNaN(new Date(fields[col]).getTime()))) {
       return `${col} must be a date (YYYY-MM-DD).`;
     }
   }
-  if (f.document_url != null && !/^https?:\/\//i.test(f.document_url)) {
+  if (fields.document_url != null && !/^https?:\/\//i.test(fields.document_url)) {
     return 'document_url must be an http(s) link to where the document lives.';
   }
-  if (f.document_version != null && typeof f.document_version !== 'string') return 'document_version must be text.';
+  if (fields.document_version != null && typeof fields.document_version !== 'string') return 'document_version must be text.';
   return null;
 }
 
+// The five PPITF component types (control_components.component_type).
 const VALID_TYPES = new Set(['people', 'process', 'information', 'technology', 'facility']);
 
 // Accepts a host address (IPv4/IPv6) or a CIDR range (addr/maskbits). The DB inet
@@ -54,9 +76,9 @@ function isValidInet(value) {
   const fam = net.isIP(addr);            // 0 = invalid, 4 = IPv4, 6 = IPv6
   if (fam === 0) return false;
   if (mask !== undefined) {
-    const m = Number(mask);
+    const maskBits = Number(mask);
     const max = fam === 6 ? 128 : 32;
-    if (!Number.isInteger(m) || m < 0 || m > max) return false;
+    if (!Number.isInteger(maskBits) || maskBits < 0 || maskBits > max) return false;
   }
   return true;
 }
@@ -78,6 +100,13 @@ function isValidInet(value) {
 
 // GET /components?q=...&type=...&limit=...&all=1
 // Returns { components: [...] }. Pass `all=1` to remove the limit.
+// q: case-insensitive "name contains" match (ILIKE; a % or _ typed by the user
+// acts as a wildcard). type: one of VALID_TYPES, else 400. limit: default 15,
+// capped at 500 (a negative number is not caught and makes the query fail).
+// Ordered by type then name. Each row carries its effective status, IP
+// addresses, the systems it is on, the objectives it helps deliver, and two
+// risk signals (see the SQL comments: indirect = worst risk on a system it is
+// on; direct = risks it was named as vulnerable on).
 async function searchComponents(req, res, next) {
   const { q, type, limit, all } = req.query;
   const wantAll  = all === '1' || all === 'true';
@@ -185,6 +214,14 @@ async function searchComponents(req, res, next) {
 }
 
 // POST /components — create a new library component
+// Body: { component_type, name (both required), description?, status?
+// (default 'unknown'), notes?, is_host?, hostname? (kept only when is_host),
+// roles? (needs architecture.write if non-empty), document_* fields? (only
+// for 'information' components) }. Returns 201 with the new row.
+// 400: bad type, missing name, host on a non-technology component, document
+// fields on the wrong type or invalid, bad roles, or a published document with
+// no review date. 403: roles given without architecture.write. An unknown
+// status value is a database enum error (500).
 async function createComponent(req, res, next) {
   const { component_type, name, description, status, notes, is_host, hostname } = req.body || {};
 
@@ -203,6 +240,9 @@ async function createComponent(req, res, next) {
 
   // A new policy or document can carry its lifecycle from the start (v139), so
   // it can be created Published with its review date in one step (v141).
+  // docFields: { column: value } for each document field actually sent
+  // (empty strings ignored). docCols then adds those columns to the INSERT,
+  // with parameters $10, $11, ... after the nine fixed ones.
   const docFields = {};
   for (const [key, col] of Object.entries(DOCUMENT_FIELDS)) {
     if (req.body?.[key] != null && req.body[key] !== '') docFields[col] = req.body[key];
@@ -218,8 +258,9 @@ async function createComponent(req, res, next) {
   // them later is (PUT /architecture/components/:id/roles).
   let roles = [];
   if (req.body?.roles != null) {
-    if (!Array.isArray(req.body.roles) || req.body.roles.some(r => !ROLES.some(x => x.key === r))) {
-      return res.status(400).json({ error: `roles is a list of: ${ROLES.map(x => x.key).join(', ')}.` });
+    // Every entry must be the key of one of the known roles (lib/systemPatterns).
+    if (!Array.isArray(req.body.roles) || req.body.roles.some(roleKey => !ROLES.some(known => known.key === roleKey))) {
+      return res.status(400).json({ error: `roles is a list of: ${ROLES.map(known => known.key).join(', ')}.` });
     }
     if (req.body.roles.length && !can(req.user.role, 'architecture.write').allowed) {
       return res.status(403).json({ error: 'Saying which questions a component answers needs the architecture permission (architecture.write).' });
@@ -258,6 +299,13 @@ async function createComponent(req, res, next) {
 
 // PATCH /components/:id — edit a library component (name/type/description/status,
 // plus host marker + hostname). Gated by capability only — no owning department.
+// Body: any of { component_type, name, description, status, is_host, hostname,
+// instantiation, document_* }. Fields left out are kept; description '' clears
+// it. Roles are changed on the architecture route instead.
+// Returns the updated row. 400: invalid values (as for POST); 404: not found;
+// 409: making it a guideline while it still delivers objectives — a guideline
+// is advisory and cannot deliver one (trigger fn_guideline_delivers_no_control,
+// hint 'guideline_no_control'; its message is passed on).
 async function updateComponent(req, res, next) {
   const { id } = req.params;
   const { component_type, name, description, status, is_host, hostname } = req.body || {};
@@ -308,12 +356,13 @@ async function updateComponent(req, res, next) {
       }
       for (const col of ['document_owner_id', 'document_approved_by']) {
         if (docFields[col]) {
-          const { rows: u } = await query('SELECT 1 FROM users WHERE id = $1', [docFields[col]]);
-          if (!u.length) return res.status(400).json({ error: `${col} is not a known user.` });
+          const { rows: userRows } = await query('SELECT 1 FROM users WHERE id = $1', [docFields[col]]);
+          if (!userRows.length) return res.status(400).json({ error: `${col} is not a known user.` });
         }
       }
     }
     const docCols = Object.keys(docFields);
+    // docSet: "col = $10, col2 = $11, ..." for the document fields sent.
     const docSet = docCols.map((col, i) => `${col} = $${10 + i}`).join(',\n         ');
 
     // is_host/hostname use ($n IS NULL ? keep : set) so an omitted field is left
@@ -361,6 +410,10 @@ async function updateComponent(req, res, next) {
 }
 
 // POST /components/:id/ips — attach an IP address to a host.
+// Body: { ip_address (IPv4/IPv6 address or CIDR), label? }. Returns 201 with
+// { id, ip_address (abbrev() = Postgres's short form), label, created_at }.
+// 400: invalid address, or the component is not marked as a host; 404: no such
+// component; 409: that address is already on this host.
 async function addComponentIp(req, res, next) {
   const { id } = req.params;
   const { ip_address, label } = req.body || {};
@@ -393,6 +446,7 @@ async function addComponentIp(req, res, next) {
 }
 
 // DELETE /components/:id/ips/:ipId — remove an IP from a host.
+// 204 when removed; 404 when that IP id does not belong to that component.
 async function removeComponentIp(req, res, next) {
   const { id, ipId } = req.params;
   try {
@@ -408,6 +462,11 @@ async function removeComponentIp(req, res, next) {
 }
 
 // GET /components/:id — full detail: component + linked systems with active risks + threats
+// Returns { component } with, besides its own columns: document owner/approver
+// names and roles, effective_status, review_overdue, review_action /
+// review_exception (the open action or active acceptance answering an overdue
+// document review), ip_addresses, vulnerable_on (risks it was named on) and
+// systems (each with its active risks). 404 when not found.
 async function getComponentDetail(req, res, next) {
   const { id } = req.params;
   try {
@@ -517,6 +576,13 @@ async function getComponentDetail(req, res, next) {
 // somewhere, so the refusal names where, and it is taken out there first (owner,
 // 2026-11-17: a duplicate typed into the wrong console could not be removed).
 // Its IP addresses go with it. Audited.
+//
+// COMPONENT_USES: one entry per table that can refer to a component —
+// [table, column holding the component id, word for one, word for many,
+// optional SQL that lists the names (for the 409 message)]. The table and
+// column names are pasted into SQL, so only fixed names belong here.
+// architecture_rules.standard_id: a rule can cite a component as the standard
+// it requires.
 const COMPONENT_USES = [
   ['system_components',          'component_id', 'system',               'systems',
     `SELECT s.name FROM system_components x JOIN systems s ON s.id = x.system_id WHERE x.component_id = $1 ORDER BY lower(s.name)`],
@@ -532,6 +598,9 @@ const COMPONENT_USES = [
   ['supplier_relationships',     'component_id', 'supplier relationship', 'supplier relationships', null],
 ];
 
+// Returns 204 when deleted. 404 when the id is not UUID-shaped or not found.
+// 409 { error, uses: [{ what, count, names }] } while anything uses it. The
+// checks run before, not inside, the delete's transaction.
 async function deleteComponent(req, res, next) {
   const { id } = req.params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ error: 'Component not found.' });
@@ -543,11 +612,12 @@ async function deleteComponent(req, res, next) {
       const { rows } = await query(`SELECT count(*)::int AS n FROM ${table} WHERE ${col} = $1`, [id]);
       const n = rows[0].n;
       if (!n) continue;
-      const listed = names ? (await query(names, [id])).rows.map(r => r.name) : [];
+      const listed = names ? (await query(names, [id])).rows.map(row => row.name) : [];
       uses.push({ what: n === 1 ? one : many, count: n, names: listed });
     }
     if (uses.length) {
-      const said = uses.map(u => `${u.count} ${u.what}${u.names.length ? ` (${u.names.slice(0, 5).join(', ')}${u.names.length > 5 ? ', …' : ''})` : ''}`).join('; ');
+      // e.g. "2 systems (Payroll, HR Portal); 1 risk" — at most five names each.
+      const said = uses.map(use => `${use.count} ${use.what}${use.names.length ? ` (${use.names.slice(0, 5).join(', ')}${use.names.length > 5 ? ', …' : ''})` : ''}`).join('; ');
       return res.status(409).json({
         error: `${found[0].name} is still in use: ${said}. Take it out of those first; a component is deleted only when nothing uses it.`,
         uses,

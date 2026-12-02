@@ -10,7 +10,11 @@ let status;
 const api = {
   getTotpStatus: vi.fn(async () => status),
   setupTotp: vi.fn(async () => ({ secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', otpauth_url: 'otpauth://totp/x', qr: 'data:image/png;base64,AAAA' })),
-  confirmTotp: vi.fn(async () => { status = { enabled: true, enabled_at: '2026-11-02T10:00:00Z', pending: false }; return { enabled: true }; }),
+  confirmTotp: vi.fn(async () => {
+    status = { enabled: true, enabled_at: '2026-11-02T10:00:00Z', pending: false, recovery_codes_left: 10 };
+    return { enabled: true, recovery_codes: ['aaaaa-bbbbb', 'ccccc-ddddd'] };
+  }),
+  newRecoveryCodes: vi.fn(async () => ({ recovery_codes: ['eeeee-fffff'] })),
   disableTotp: vi.fn(async () => { status = { enabled: false, enabled_at: null, pending: false }; return { enabled: false }; }),
   getMenuMode: vi.fn(async () => ({ menu_mode: 'full', chosen: null, role_default: 'full' })),
   putMenuMode: vi.fn(async (m) => ({ menu_mode: m || 'full', chosen: m, role_default: 'full' })),
@@ -38,6 +42,28 @@ describe('My account: two-factor sign-in', () => {
     await waitFor(() => expect(api.confirmTotp).toHaveBeenCalledWith('123456'));
     expect(await screen.findByText(/Two-factor sign-in is on\./)).toBeInTheDocument();
     expect(screen.queryByAltText(/QR code/)).toBeNull();      // the key is not shown again
+    // The recovery codes, once (v187).
+    expect(screen.getByText('aaaaa-bbbbb')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'I have saved them' }));
+    expect(screen.queryByText('aaaaa-bbbbb')).toBeNull();
+  });
+
+  test('required for everyone: no Turn off, and it says why (v187)', async () => {
+    status = { enabled: true, enabled_at: '2026-11-02T10:00:00Z', pending: false, required: true, recovery_codes_left: 2 };
+    show();
+    expect(await screen.findByText(/cannot be turned off/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Turn off…' })).toBeNull();
+    expect(screen.getByText(/Make new ones before you run out/)).toBeInTheDocument();
+  });
+
+  test('new recovery codes need a code from the app', async () => {
+    status = { enabled: true, enabled_at: '2026-11-02T10:00:00Z', pending: false, recovery_codes_left: 10 };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'New recovery codes…' }));
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '111222' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Make new recovery codes' }));
+    await waitFor(() => expect(api.newRecoveryCodes).toHaveBeenCalledWith('111222'));
+    expect(await screen.findByText('eeeee-fffff')).toBeInTheDocument();
   });
 
   test('a wrong code says so and stays on the scan step', async () => {

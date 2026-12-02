@@ -6,6 +6,13 @@ import { RiskGrid } from './RiskGrid';
 import { impactLabel, probabilityLabel } from '../utils/ratingScale';
 import { RatingChip } from './RatingChip';
 
+// components/SystemAssetsDiagram.jsx — drawn with RelationDiagram, THE
+// box-and-stick diagram (CLAUDE.md: "Do not draw another diagram style").
+// Used by pages/SystemDetailPage.jsx, which also uses departmentsOf,
+// settingDims and SETS_STRIPE to list the assets a box opens. No API calls.
+
+// The impact number chip on a box (nothing when not rated), and an asset's
+// highest C/I/A rating.
 const impactChip = (v) => (v ? <RatingChip value={v} scale="impact" variant="number" /> : null);
 const topOf = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availability ?? 0);
 
@@ -27,15 +34,23 @@ const topOf = (a) => Math.max(a.confidentiality ?? 0, a.integrity ?? 0, a.availa
 //
 //   system  GET /systems/:id (information_assets, impact_c/i/a, name)
 //   worst   GET /risks/:id/answer for the system's worst risk, or null
+//   active  the filter currently open ('dept:<id>', 'sets', 'all'), drawn selected
+//   onFilter(filter), onAsset(assetId), onRisk(section)  what a box click does
 
 const DIM = { c: 'confidentiality', i: 'integrity', a: 'availability' };
 const LETTER = { c: 'C', i: 'I', a: 'A' };
+// Beyond this many asset boxes a department's remaining assets fold into one
+// "N more" box.
 const MAX_ASSETS = 8;
+// The colour of the system box and of the list of assets that set its impact.
 export const SETS_STRIPE = 'var(--graph-asset)';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// "C3 I2 A–": a rating not given shows as a dash.
 const cia = (x) => `C${x.confidentiality ?? '–'} I${x.integrity ?? '–'} A${x.availability ?? '–'}`;
 
 // The assets on each dimension at the system's impact: what sets it.
+// Returns the dimensions ('c', 'i', 'a') on which this asset's rating equals
+// the system's; an empty list means the asset sets none of them.
 export function settingDims(asset, system) {
   return ['c', 'i', 'a'].filter((d) => {
     const v = { c: asset.confidentiality, i: asset.integrity, a: asset.availability }[d];
@@ -44,6 +59,9 @@ export function settingDims(asset, system) {
   });
 }
 
+// The system's assets grouped by the department that holds them, most assets
+// first, each with its department colour. Assets with no department form one
+// "No department" group.
 export function departmentsOf(system) {
   const by = new Map();
   for (const a of system.information_assets || []) {
@@ -56,6 +74,10 @@ export function departmentsOf(system) {
     .map((d) => ({ ...d, stripe: departmentColour(d.id === 'none' ? null : d.id) }));
 }
 
+// Builds the boxes (nodes) and lines (links) for RelationDiagram, plus a
+// sentence describing the whole picture for screen readers. Columns: 0
+// departments, 1 assets, 2 the system's impact, 3 the grid. Exported for the
+// tests.
 export function systemAssetsNodes(system, worst = null, { active = null, onFilter = () => {}, onAsset = () => {}, onRisk = () => {} } = {}) {
   const depts = departmentsOf(system);
   const nodes = [];
@@ -66,7 +88,10 @@ export function systemAssetsNodes(system, worst = null, { active = null, onFilte
 
   for (const d of depts) {
     const first = row;
+    // Assets that set the system's impact first (most dimensions first).
     const ordered = [...d.assets].sort((x, y) => settingDims(y, system).length - settingDims(x, system).length || x.name.localeCompare(y.name));
+    // Each department shows at least one asset, even past MAX_ASSETS, so every
+    // department keeps a line to the system.
     const room = Math.max(1, MAX_ASSETS - shownAssets);
     const shown = ordered.slice(0, room);
     for (const a of shown) {
@@ -86,11 +111,15 @@ export function systemAssetsNodes(system, worst = null, { active = null, onFilte
       links.push({ from: `dept-${d.id}`, to: `more-${d.id}`, arrow: false, dashed: true });
       row += 1;
     }
+    // The department box sits halfway down its own assets (rows may be
+    // fractional; RelationDiagram places them between rows).
     nodes.push({ id: `dept-${d.id}`, col: 0, row: first + (row - 1 - first) / 2, kind: 'people', stripe: d.stripe,
       selected: active === `dept:${d.id}`, tag: 'Department', title: d.name, detail: plural(d.assets.length, 'asset'),
       onClick: () => onFilter(`dept:${d.id}`) });
   }
 
+  // The system box, centred on the asset column. A system holding no asset has
+  // no impact, so its box says "Not rated" instead.
   const count = system.information_assets?.length || 0;
   const mid = count ? (row - 1) / 2 : 0;
   const impact = { c: system.impact_c, i: system.impact_i, a: system.impact_a };
@@ -109,6 +138,8 @@ export function systemAssetsNodes(system, worst = null, { active = null, onFilte
   const sCol = count ? 3 : 2;
   const gridRow = Math.max(mid + 1.75, count ? row : 2);
   if (worst) {
+    // The dimension (c/i/a) that sets the risk's score; its likelihood and
+    // impact are the ones drawn.
     const d = worst.score.driving[0];
     nodes.push({ id: 'likelihood', col: Math.max(0, sCol - 2), row: gridRow, kind: 'threat',
       tag: `Likelihood now · ${LETTER[d]}`, title: probabilityLabel(worst.score.probability[d]),
@@ -122,6 +153,7 @@ export function systemAssetsNodes(system, worst = null, { active = null, onFilte
     links.push({ from: 'likelihood', to: 'grid', label: `likelihood ${worst.score.probability[d]}` });
   }
 
+  // The whole picture in one sentence, for screen readers.
   const label = `${system.name} holds ${plural(count, 'information asset')} from ${plural(depts.length, 'department')}: `
     + depts.map((d) => `${d.name} (${d.assets.length})`).join(', ')
     + `. Its impact is C${impact.c ?? '–'} I${impact.i ?? '–'} A${impact.a ?? '–'}, ${impactLabel(top || null)} at most, set by ${plural(setters, 'asset')}.`
@@ -129,6 +161,7 @@ export function systemAssetsNodes(system, worst = null, { active = null, onFilte
   return { nodes, links, label, depts };
 }
 
+// The component: the nodes above drawn by RelationDiagram.
 export function SystemAssetsDiagram({ system, worst, active, onFilter, onAsset, onRisk }) {
   const { nodes, links, label } = systemAssetsNodes(system, worst, { active, onFilter, onAsset, onRisk });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

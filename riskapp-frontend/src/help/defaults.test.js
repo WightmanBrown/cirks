@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The shipped help drafts against the help keys the source code uses: every
+// key has a draft, every draft is used, none is defined twice. It reads the
+// source files as text, so a key is only found when written literally.
+// Run this file alone: npx vitest run src/help/defaults.test.js
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -2,6 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// /api/v1/governance — the CISO's and the SIRO's review queues.
+//
+// This file only wires URLs to controller functions; the SQL lives in the
+// controller files beside it:
+//   risksController.js    GET  /risks/pending            risks awaiting CISO validation
+//   validateController.js POST /risks/:id/validate       CISO validates or returns a risk
+//   sapController.js      GET  /sap/overdue              count of overdue security actions
+//   actionsController.js  GET  /sap/actions              security actions list
+//   siroController.js     the /siro/... routes: review cycles awaiting SIRO
+//                         approval, approving one, actions awaiting SIRO
+//                         sign-off, org impact tables published by others
+//
+// Capabilities: governance.review (ciso), risks.validate (ciso),
+// siro.review (siro). Nothing here is department-scoped: these are
+// organisation-wide queues. The :id params are not checked by uuidParam, so a
+// malformed id reaches the database and comes back as a 500.
+//
+// risks.js.bak.js in this folder is an old leftover and is not loaded.
+
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { requireCapability } = require('../../auth/permissions');

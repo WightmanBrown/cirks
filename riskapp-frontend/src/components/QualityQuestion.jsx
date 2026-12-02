@@ -9,14 +9,25 @@ import styles from './CoverageQuestion.module.css';
 // GET /reports/quality: the applicable control objectives by how well they are
 // judged to work, weak and not rated first, with the high risks leaning on each;
 // or who is to rate them. `by`: 'objective' | 'owner'. `band` narrows the list.
+//
+// Used by pages/QuestionPages.jsx inside a QuestionPage frame, which fetches
+// the answer; this part only draws it. Props: data (the GET /reports/quality
+// answer), by, band ('' for all), limit (rows shown in the objectives table).
 
+// Words for each effectiveness band the API returns.
 const BAND = { weak: 'Weak (1–2)', not_rated: 'Not rated', adequate: 'Adequate (3)', strong: 'Strong (4–5)' };
+// An objective's name: its reference without the CIRKS1. prefix, then its title.
 const label = (o) => `${o.framework_ref ? `${o.framework_ref.replace(/^CIRKS1\./, '')} ` : ''}${o.title}`;
+// A date as "5 Mar 2026", or null.
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
 
+// Sort order for the Rated column: weak first, strong last.
 const BAND_ORDER = { weak: 0, not_rated: 1, adequate: 2, strong: 3 };
+// Systems it is in place on, for sorting. An objective delivered once for the
+// organisation or a group is not counted per system, so it sorts as blank.
 const inPlaceOf = (o) => (o.delivery === 'organisation' || o.delivery === 'group' ? null : o.systems_in_place);
 
+// Owners — the objective owners table: weak and unrated objectives per owner.
 function Owners({ rows: given }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     owner: (o) => o.owner_name, weak: (o) => o.weak, not_rated: (o) => o.not_rated,
@@ -44,9 +55,10 @@ function Owners({ rows: given }) {
   );
 }
 
+// Objectives — one row per objective, sortable, cut to `limit` rows.
 function Objectives({ rows: given, limit }) {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
-    name: (o) => label(o), rated: (o) => BAND_ORDER[o.band] * 10 + (o.effectiveness ?? 0),
+    name: (o) => label(o), rated: (o) => BAND_ORDER[o.band] * 10 + (o.effectiveness ?? 0),  // band first, then the rating within it
     systems: inPlaceOf, leaning: (o) => o.high_risks_leaning,
   } });
   const sort = { sortKey, sortDir, onSort: toggleSort };
@@ -82,6 +94,8 @@ function Objectives({ rows: given, limit }) {
   );
 }
 
+// QualityQuestion — chooses the table for `by`; the empty-state words differ
+// because "no owners listed" means nothing is weak or unrated.
 export function QualityQuestion({ data, by, band = '', limit = 50 }) {
   if (by === 'owner') {
     if (!data.owners.length) return <p className={styles.note}>Every applicable objective is rated and none is weak.</p>;

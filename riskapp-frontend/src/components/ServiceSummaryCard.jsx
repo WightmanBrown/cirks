@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ServiceSummaryCard.jsx — the summary card for a business service:
+// its name, department, flags, derived C/I/A, worst risk and description. The
+// same card is the unfolded row on the services list and the header of the
+// service's own page (the unfold pattern, CLAUDE.md).
+// Used by: pages/BusinessServicesPage.jsx, pages/BusinessServiceDetailPage.jsx.
+// No API calls; `service` is a row from GET /services or GET /services/:id.
+// Props:
+//   service      — the service. Fields only the detail endpoint returns
+//                  (linked_information_assets, impact_tables, risk_paths) may
+//                  be missing on a list row; the card then says "open details".
+//   openHref     — when given, the card shows an "Open details" link.
+//   isExpert     — expert view: numbers and the per-asset C/I/A breakdown;
+//                  business view: one word for the maximum impact.
+//   showRiskPath — the "Highest risk path" strip; the detail page turns it off.
+//   compact      — the one-line header used on the service's own page.
+// A service's C/I/A is never rated directly: it is derived from the assets of
+// its systems (v61, v104), shown here as effective_c/i/a.
 import { RiskPath } from './RiskPath';
 import { RatingChip } from './RatingChip';
 import { levelClass, scoreLevel } from '../utils/riskColors';
@@ -8,6 +26,7 @@ import { EntitySummaryCard } from './EntitySummaryCard';
 import { CiaContributionTable } from './CiaContributionTable';
 import styles from './EntitySummaryCard.module.css';
 
+// Where the C/I/A came from (cia_source), in words.
 const SOURCE_LABEL = {
   none:   'No rated assets',
   assets: 'CIA derived from linked assets',
@@ -19,8 +38,10 @@ const SOURCE_LABEL = {
 // the page's tabs, so they are not repeated here.
 export function ServiceSummaryCard({ service, openHref, isExpert = true, showRiskPath = true, compact = false }) {
   if (!service) return null;
+  // The highest of C, I and A, or null when none is known.
   const maxImpact = [service.effective_c, service.effective_i, service.effective_a].some(v => v != null)
     ? Math.max(service.effective_c ?? 0, service.effective_i ?? 0, service.effective_a ?? 0) : null;
+  // The worst risk score on the service (0 when none), and its band.
   const worst = (service.risk_paths || []).reduce((m, p) => Math.max(m, p.risk_score ?? 0), 0);
   const worstLevel = worst ? scoreLevel(worst) : null;
 
@@ -32,6 +53,7 @@ export function ServiceSummaryCard({ service, openHref, isExpert = true, showRis
   const homeDept  = service.department_name;
   const showOwner = ownerDept && ownerDept !== homeDept;
 
+  // null (rather than []) means "not fetched": a list row has no detail fields.
   const linkedAssets = Array.isArray(service.linked_information_assets)
     ? service.linked_information_assets
     : null;

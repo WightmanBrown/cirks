@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The colour bands, and that they agree with the risk-band words.
+// Run this file alone: npx vitest run src/utils/riskColors.test.js
 import { describe, test, expect } from 'vitest';
 import { scoreLevel, rawLevel } from './riskColors';
 import { impactWord, probabilityWord, riskWord } from './ratingScale';

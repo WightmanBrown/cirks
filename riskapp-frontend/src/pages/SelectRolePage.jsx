@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // riskapp-frontend/src/pages/SelectRolePage.jsx
+//
+// "Select your role" at /select-role: a person who holds more than one role
+// (users.role plus rows in user_roles) picks which one to work in. Any
+// signed-in user can open it. It is reached from the home address "/"
+// (RoleHomeRedirect sends anyone with more than one role here) and from the
+// role switcher in the page frame (Shell).
+// API: POST /auth/switch-role, through switchRole() in AuthContext, which
+//   swaps the access token for one carrying the chosen role and reloads the
+//   capability list. On success the page goes to that role's home
+//   (utils/getRoleHome.js).
+// Drawn without <Shell>: there is no menu until a role is chosen.
 
 import { useState }    from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -9,6 +20,8 @@ import { getRoleHome } from '../utils/getRoleHome';
 import { HelpDot }     from '../components/HelpDot';
 import styles          from './SelectRolePage.module.css';
 
+// Display names for the role codes. A role missing from this list (e.g.
+// soc_analyst) is shown by its raw code.
 const ROLE_LABELS = {
   ciso:                      'CISO',
   risk_analyst:              'Risk Analyst',
@@ -21,12 +34,18 @@ const ROLE_LABELS = {
   admin:                     'Administrator',
 };
 
+// The page. State: `loading` holds the role being switched to (null when
+// idle), so only that button shows the spinner while every button is
+// disabled; `error` is the message shown when the switch fails.
 export function SelectRolePage() {
   const { user, switchRole } = useAuth();
   const navigate             = useNavigate();
   const [loading, setLoading] = useState(null); // role string currently loading
   const [error,   setError]   = useState(null);
 
+  // Switch to `role`, then replace this page in the history with the role's
+  // home, so Back does not return to the picker. On failure the buttons are
+  // re-enabled; the server's own error text is not shown.
   async function handleSelect(role) {
     if (loading) return;
     setError(null);
@@ -40,6 +59,8 @@ export function SelectRolePage() {
     }
   }
 
+  // Every role the person holds (unchanged by a switch); user.role is the
+  // active one, marked "current".
   const roles = user?.roles ?? [];
 
   return (

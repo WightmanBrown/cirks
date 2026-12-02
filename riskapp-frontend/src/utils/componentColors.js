@@ -3,6 +3,8 @@
 // Canonical PPITF component colour palette, as CSS colour names (styles/globals.css).
 // Used by: the walkable graph (resolved through utils/themeColours),
 // ComponentPill, and the component pages. A DOM style can use these directly.
+// Each colour is { bg, border, text } naming CSS tokens; the values themselves
+// are in styles/globals.css.
 
 const ppitf = (type, text) => ({
   bg:     `var(--ppitf-${type})`,
@@ -22,6 +24,8 @@ export const COMPONENT_COLORS = {
 
 export const COMPONENT_COLORS_FALLBACK = { bg: 'var(--graph-node)', border: 'var(--graph-node-edge)', text: 'var(--graph-node-text)' };
 
+// The colours for a component type ('people', 'technology', …); a type not
+// listed above gets the plain graph-node colours.
 export function getComponentColor(type) {
   return COMPONENT_COLORS[type] ?? COMPONENT_COLORS_FALLBACK;
 }

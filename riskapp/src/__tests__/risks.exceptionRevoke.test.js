@@ -55,9 +55,11 @@ function primeHappyPath() {
     }],
     rowCount: 1,
   });
-  // Transaction body, in order: BEGIN, UPDATE exception, UPDATE risks, SELECT actor, INSERT audit, COMMIT.
+  // Transaction body, in order: BEGIN, set the acting person (v192), UPDATE exception,
+  // UPDATE risks, SELECT actor, INSERT audit, COMMIT.
   mockClientQuery
     .mockResolvedValueOnce({})                                                       // BEGIN
+    .mockResolvedValueOnce({})                                                       // set_config cirks.actor_id
     .mockResolvedValueOnce({ rows: [{ id: EXC_ID, status: 'revoked' }], rowCount: 1 }) // UPDATE exceptions
     .mockResolvedValueOnce({ rows: [], rowCount: 1 })                                 // UPDATE risks
     .mockResolvedValueOnce({ rows: [{ full_name: 'Jane CISO' }], rowCount: 1 })       // SELECT actor

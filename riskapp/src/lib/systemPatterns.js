@@ -37,7 +37,13 @@
 //
 // `position` places the slot on the diagram (centre, top, bottom, left, right
 // and the four corners), and `arrow` joins it to the centre: `out` points from
-// the centre to the slot.
+// the centre to the slot. `types` (explicit slots only) lists the component
+// types a person may put there. Slot keys are stored
+// (system_components.slot_key, control_components.roles), so do not rename them.
+//
+// Exports: PATTERNS, ROLES, patternOf, slotOf, requiredSlots, fitOf,
+// oneAnswerSlots, buildOverlaps. Used by routes/systems (index, pattern,
+// security), routes/architecture and routes/components. No DB access here.
 
 const PATTERNS = [
   {
@@ -208,9 +214,13 @@ const PATTERNS = [
   },
 ];
 
+// Pattern code ('S1'..'S8') -> pattern.
 const BY_CODE = Object.fromEntries(PATTERNS.map((p) => [p.code, p]));
+// The pattern for a code, or null for an unknown/missing code.
 const patternOf = (code) => BY_CODE[code] || null;
+// One slot of a pattern by its key, or null.
 const slotOf = (code, key) => patternOf(code)?.slots.find((s) => s.key === key) || null;
+// The keys of a pattern's required slots ([] for an unknown code).
 const requiredSlots = (code) => (patternOf(code)?.slots || []).filter((s) => s.required).map((s) => s.key);
 // The roles a component can play: every slot key a pattern fills by role, with
 // the labels it goes by and the patterns that require it or ask it as optional.
@@ -241,9 +251,13 @@ const ROLES = (() => {
 function fitOf(s) {
   const pattern = patternOf(s.system_pattern);
   if (!pattern) return { pattern: null, state: 'no_pattern', slots: [], also: [], missing: [] };
+  // slot key -> the components (or suppliers) answering it.
   const filled = Object.fromEntries(pattern.slots.map((slot) => [slot.key, []]));
+  // Components that answer no slot of this pattern.
   const also = [];
   for (const c of s.components || []) {
+    // Placed by hand in a slot this pattern has: that slot only, nothing else.
+    // (A slot_key from another pattern is ignored and roles are used instead.)
     const entry = { id: c.id, name: c.name, component_type: c.component_type, stated: false };
     if (c.slot_key && filled[c.slot_key]) {
       filled[c.slot_key].push({ ...entry, stated: true });
@@ -255,6 +269,8 @@ function fitOf(s) {
     for (const slot of slots) filled[slot.key].push(entry);
     if (!slots.length) also.push(entry);
   }
+  // Every live supplier relationship answers the supplier slot. A pattern with
+  // no supplier slot ignores suppliers entirely (they do not appear in `also`).
   const supplierSlot = pattern.slots.find((x) => x.fill === 'supplier');
   if (supplierSlot) {
     for (const sup of s.suppliers || []) filled[supplierSlot.key].push({ id: sup.id, name: sup.name, component_type: 'supplier', stated: false });
@@ -279,7 +295,11 @@ function fitOf(s) {
 // those patterns allow several.
 const ONE_ANSWER_ROLES = ['operating_system', 'hosting'];
 const SEVERAL_ALLOWED = { S4: ['hosting'], S5: ['operating_system', 'hosting'], S6: ['hosting'] };
+// Labels used when the system has no pattern (or the pattern lacks the slot).
 const DEFAULT_LABEL = { operating_system: 'Operating system', hosting: 'Where it runs' };
+// The one-answer slots for a pattern code, as [{ key, label }]. With no or an
+// unknown pattern, both operating_system and hosting count. A pattern without
+// one of those slots (S2 SaaS has neither) drops it.
 function oneAnswerSlots(code) {
   const allowed = SEVERAL_ALLOWED[code] || [];
   return ONE_ANSWER_ROLES
@@ -301,11 +321,11 @@ function buildOverlaps(code, recorded, adding) {
   const out = [];
   for (const { key, label } of oneAnswerSlots(code)) {
     // As fitOf: a component placed in a slot by hand answers that slot only.
-    const has = recorded.filter((c) => (c.slot_key ? c.slot_key === key : (c.roles || []).includes(key)));
-    const more = adding.filter((c) => (c.roles || []).includes(key));
-    if (has.length && more.length) {
+    const alreadyAnswering = recorded.filter((c) => (c.slot_key ? c.slot_key === key : (c.roles || []).includes(key)));
+    const wouldAlsoAnswer = adding.filter((c) => (c.roles || []).includes(key));
+    if (alreadyAnswering.length && wouldAlsoAnswer.length) {
       out.push({ slot: key, label,
-        recorded: has.map(({ id, name }) => ({ id, name })), adding: more.map(({ id, name }) => ({ id, name })) });
+        recorded: alreadyAnswering.map(({ id, name }) => ({ id, name })), adding: wouldAlsoAnswer.map(({ id, name }) => ({ id, name })) });
     }
   }
   return out;

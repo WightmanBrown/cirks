@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/ThreatControlsDiagram.jsx — used by pages/ThreatDetailPage.jsx
+// (the Mitigating controls panel, folded). Draws through RelationDiagram,
+// THE box-and-stick diagram (CLAUDE.md). No API calls: the page passes the
+// two responses listed below.
+//
+// Props: threat, controls (below); active, what the page has chosen: 'all'
+// (the threat box), 'obj:<control id>' or 'none' (the No security solution
+// box); onFilter(that same value) and onSolution(solutionId).
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { SOURCE, CATEGORY, STRIPE, IN_PLACE, shortRef } from './SystemThreatsDiagram';
@@ -25,14 +34,21 @@ import { SOURCE, CATEGORY, STRIPE, IN_PLACE, shortRef } from './SystemThreatsDia
 //   controls  GET /threats/:id/controls (status = SoA standing, reference_code,
 //             on_systems with the objective's state on each, solutions)
 
+// Beyond these, objectives fold into one "N more" box at the top and
+// solutions into one "N more" box at the bottom.
 const MAX_OBJECTIVES = 12;
 const MAX_SOLUTIONS = 14;
+// Exported so the page can colour its list under the picture the same way.
 export const OBJECTIVE_STRIPE = 'var(--accent)';
 export const NO_SOLUTION_STRIPE = 'var(--red)';
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const word = (map, k) => map[k] || (k ? k[0].toUpperCase() + k.slice(1) : 'Not stated');
 
 // How far an objective protects the threat's systems.
+// Returns { tone, inPlace, of, words, short }: green only when operational on
+// every system the threat is identified on, amber when in place (operational
+// or degraded) on some, red on none; grey when the SoA rules it out, and
+// uncoloured when the threat is on no system yet.
 export function reachOf(c) {
   const on = c.on_systems || [];
   const operational = on.filter((s) => s.status === 'operational').length;
@@ -44,16 +60,25 @@ export function reachOf(c) {
   return { tone, inPlace, of: on.length, words, short: `on ${inPlace}/${on.length}` };
 }
 
+/**
+ * Builds the picture: threat, its objectives, the solutions delivering them.
+ * Returns { nodes, links, label } for RelationDiagram, plus `objectives`
+ * (all, sorted) and `unsolved` (drawn objectives with no solution) for the
+ * page. Exported for the tests.
+ */
 export function threatControlsNodes(threat, controls, { active = null, onFilter = () => {}, onSolution = () => {} } = {}) {
   const stripe = STRIPE[threat.source] || 'var(--ppitf-people)';
+  // The threat's own likelihood: the worst of C, I and A (0 when none set).
   const own = Math.max(threat.probability_c ?? 0, threat.probability_i ?? 0, threat.probability_a ?? 0);
   const objectives = (controls || []).map((c) => ({ ...c, reach: reachOf(c), solutions: c.solutions || [] }));
+  // Best covered first: good, warn, bad, uncoloured, not applicable last.
   const rank = (o) => (o.reach.tone === 'good' ? 0 : o.reach.tone === 'warn' ? 1 : o.reach.tone === 'bad' ? 2 : o.reach.tone === 'quiet' ? 4 : 3);
   const order = (x, y) => rank(x) - rank(y) || y.reach.inPlace - x.reach.inPlace || x.title.localeCompare(y.title);
   objectives.sort(order);
   // When they do not all fit, the gaps are kept and the best covered folded
   // into "N more": hiding the objectives in place nowhere would hide the point.
   const shown = objectives.length <= MAX_OBJECTIVES ? objectives
+    // Take the worst covered (reverse order), then put them back in order.
     : [...objectives].sort((x, y) => -order(x, y)).slice(0, MAX_OBJECTIVES).sort(order);
   const more = objectives.length - shown.length;
   const unsolved = shown.filter((o) => !o.solutions.length);
@@ -71,6 +96,8 @@ export function threatControlsNodes(threat, controls, { active = null, onFilter 
   }
   const centre = (s) => s.objectives.reduce((a, id) => a + oRow.get(id), 0) / s.objectives.length;
   const allSols = [...sols.values()].sort((x, y) => y.objectives.length - x.objectives.length || x.name.localeCompare(y.name));
+  // Fifteen solutions are drawn as fifteen rather than 14 and "1 more"; the
+  // ones delivering most objectives are kept.
   const shownSols = allSols.slice(0, allSols.length <= MAX_SOLUTIONS + 1 ? allSols.length : MAX_SOLUTIONS).sort((x, y) => centre(x) - centre(y) || x.name.localeCompare(y.name));
   const shownIds = new Set(shownSols.map((s) => s.id));
   const moreSols = allSols.length - shownSols.length;
@@ -90,6 +117,8 @@ export function threatControlsNodes(threat, controls, { active = null, onFilter 
   const chosen = shown.find((o) => active === `obj:${o.id}`) || null;
   const chosenSols = new Set((chosen?.solutions || []).map((s) => s.id));
   const litFor = (oid) => (chosen ? (oid === chosen.id ? { lit: OBJECTIVE_STRIPE } : { faded: true }) : {});
+  // The same for a solution box: lit when it delivers the chosen objective (or,
+  // for the No security solution box, when the chosen objective has none).
   const boxFor = (id) => (!chosen ? {} : (id === 'no-solution' ? !chosen.solutions.length : chosenSols.has(id))
     ? { lit: id === 'no-solution' ? NO_SOLUTION_STRIPE : OBJECTIVE_STRIPE } : { faded: true });
 
@@ -152,6 +181,7 @@ export function threatControlsNodes(threat, controls, { active = null, onFilter 
   return { nodes, links, label, objectives, unsolved };
 }
 
+// The component: computes the picture and draws it.
 export function ThreatControlsDiagram({ threat, controls, active, onFilter, onSolution }) {
   const { nodes, links, label } = threatControlsNodes(threat, controls, { active, onFilter, onSolution });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

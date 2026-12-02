@@ -24,6 +24,10 @@
  *
  * Always match on department_id, never department_name: names are labels, not
  * identifiers, and two departments may legitimately be renamed or share a word.
+ *
+ * Used by the risk register, the services, assets and impact-table pages, the
+ * exceptions page, MyRisksWidget, SystemCreateWizard and DepartmentScopeFilter
+ * (the scope buttons). No API calls. Tested in departmentScope.test.js.
  */
 
 /**
@@ -42,11 +46,15 @@ export const CROSS_DEPT_ROLES = new Set([
   'security_architect',
 ]);
 
+// SIRO, meeting secretary and the SOC analyst are not listed: they usually
+// have no department, so their "My Dept" scope restricts nothing (see
+// inDepartment below) and they still see every row.
 export function isCrossDeptRole(role) {
   return CROSS_DEPT_ROLES.has(role);
 }
 
 /** Scope keys shared by every list page. */
+/** These strings appear in addresses (?scope=dept), so do not change them. */
 export const SCOPE_ALL    = 'all';
 export const SCOPE_DEPT   = 'dept';
 export const SCOPE_SHARED = 'shared';

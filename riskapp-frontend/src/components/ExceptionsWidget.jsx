@@ -9,7 +9,15 @@
  * full org list here, regardless of department. The role badge is just a "who
  * am I" chip, not a scope indicator.
  *
- * Alert state when any exception is overdue (policy violation).
+ * Alert state when any exception is overdue (policy violation), or any has
+ * been escalated to the SIRO.
+ *
+ * Used by: pages/DashboardPage.jsx (CISO, risk analyst, SIRO, IAM, IAO widgets).
+ * Props: role — the role whose dashboard it is on, only for the badge.
+ * API: getExceptionStats() -> GET /exceptions/stats (counts: total, overdue,
+ * due_soon, new_count since the last SWG, oldest_age_days, siro_escalated_count)
+ * and getActiveExceptions() -> GET /exceptions/active (the rows). Each row
+ * opens its risk page.
  */
 import { useEffect, useState } from 'react';
 import { Link, useNavigate }   from 'react-router-dom';
@@ -18,6 +26,8 @@ import { scoreLevel } from '../utils/riskColors';
 import { HelpDot } from './HelpDot';
 import styles from './ExceptionsWidget.module.css';
 
+// Risk band -> pill colour. No 'catastrophic' entry, so a score of 25 is
+// drawn uncoloured.
 const LEVEL_CLASS = {
   low:      styles.levelLow,
   medium:   styles.levelMedium,
@@ -25,6 +35,7 @@ const LEVEL_CLASS = {
   critical: styles.levelCritical,
 };
 
+// Days until expiry in words: "3d overdue", "today", "in 12d".
 function fmtDays(d) {
   if (d == null) return '—';
   if (d < 0)  return `${Math.abs(d)}d overdue`;
@@ -39,6 +50,8 @@ export function ExceptionsWidget({ role = 'ciso' }) {
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
 
+  // Load the counts and the rows together, once on mount. If either fails the
+  // whole tile shows the error. `cancelled` ignores replies after unmount.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -66,6 +79,7 @@ export function ExceptionsWidget({ role = 'ciso' }) {
     return () => { cancelled = true; };
   }, []);
 
+  // Number(): Postgres counts are bigint, which the pg driver sends as text.
   const overdue       = Number(stats?.overdue             || 0);
   const dueSoon       = Number(stats?.due_soon            || 0);
   const total         = Number(stats?.total               || 0);
@@ -76,6 +90,7 @@ export function ExceptionsWidget({ role = 'ciso' }) {
   const top           = items.slice(0, 4);
   const moreCount     = Math.max(0, items.length - top.length);
 
+  // The badge names the viewer's role; any role not listed reads "CISO".
   const badgeLabel =
     role === 'siro'                       ? 'SIRO'    :
     role === 'information_asset_owner'    ? 'IAO'     :

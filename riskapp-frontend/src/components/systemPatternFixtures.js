@@ -4,6 +4,9 @@
 // Test fixtures: S2 as GET /architecture/system-patterns returns it, and two
 // Misty Isles systems against it — HR System (complete) and Billing and meter
 // reading (no service recorded).
+// Imported by SystemPatternSection.test.jsx and pages/SystemPatternsPage.test.jsx;
+// not part of the app. Field names follow the API, so a change to the API's
+// shape should be mirrored here or the tests test a shape that no longer exists.
 export const S2 = {
   code: 'S2', name: 'Supplier-run service', systems: 2,
   summary: 'A service the supplier runs from top to bottom.', complete_when: 'the service, the supplier and sign-in are recorded',
@@ -17,6 +20,8 @@ export const S2 = {
   ],
 };
 
+// Builders for a fit's slot (state follows from whether it has parts and is
+// required) and a technology part (stated = filled by hand).
 const slot = (key, label, required, fill, parts) => ({ key, label, required, fill, state: parts.length ? 'recorded' : required ? 'missing' : 'not_recorded', parts });
 const part = (id, name, stated = false) => ({ id, name, component_type: 'technology', stated });
 
@@ -31,6 +36,7 @@ export const HR_FIT = {
   ],
 };
 
+// The same fit with the service slot emptied.
 export const BILLING_FIT = {
   ...HR_FIT, state: 'incomplete', missing: ['The service'],
   slots: HR_FIT.slots.map(s => (s.key === 'service' ? { ...s, state: 'missing', parts: [] } : s)),

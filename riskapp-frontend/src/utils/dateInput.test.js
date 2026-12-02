@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Reading dates as people type them, and showing them back.
+// Run this file alone: npx vitest run src/utils/dateInput.test.js
 import { parseDateInput, formatForTyping, describeDate } from './dateInput';
 
 describe('parseDateInput — the ways people type a date', () => {

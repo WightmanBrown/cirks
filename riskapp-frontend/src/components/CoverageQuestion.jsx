@@ -12,7 +12,14 @@ import styles from './CoverageQuestion.module.css';
 // degraded controls to fix first, from GET /reports/coverage. Each row says why
 // it is low where CIRKS can tell, because the causes need different people.
 // `by`: 'objective' | 'system' | 'department' | 'degraded'. `limit` rows a side.
+//
+// A question part (CLAUDE.md, "Question parts"): hosted by
+// pages/CoverageQuestionPage.jsx, which fetches the answer; this only draws it.
+// No API calls. Props: data (the GET /reports/coverage answer), by, limit,
+// deptLink (department id → link; by default the same page by system for
+// that department).
 
+// Words for each `cause` code the API gives a low row.
 const CAUSE = {
   no_solution: 'No security solution delivers it, so it cannot be put in place yet',
   solution_not_in_place: 'Its security solution is in place on no system that needs it',
@@ -21,9 +28,13 @@ const CAUSE = {
   record_incomplete: 'Its record is incomplete against its pattern',
   nothing_in_place: 'Nothing recorded in place',
 };
+// Share in place, rounded down (100 only when all are). label: an objective's
+// reference without the CIRKS1. prefix, then its title.
 const pct = (t) => (t.total ? Math.floor((100 * t.operational) / t.total) : 0);
 const label = (o) => `${o.ref ? `${o.ref.replace(/^CIRKS1\./, '')} ` : ''}${o.title}`;
 
+// Bar — a bar of in place (then degraded) out of the row's total.
+// t: a row with operational, degraded, missing and total counts.
 function Bar({ t }) {
   return (
     <span className={styles.bar} role="img" aria-label={`${t.operational} in place, ${t.degraded} degraded, ${t.missing} not in place, of ${t.total}`}>
@@ -33,10 +44,15 @@ function Bar({ t }) {
   );
 }
 
+// The Why column: the API's cause where it gave one; otherwise, for a system,
+// how many risks score at or above the action threshold there; for a
+// department, its systems and share in place. Used for display and sorting.
 const whyOf = (r, kind, threshold) => (r.cause ? CAUSE[r.cause] : kind === 'system' && r.risks_at_or_above_action
   ? `${r.risks_at_or_above_action} risk${r.risks_at_or_above_action === 1 ? '' : 's'} scoring ${threshold} or higher here`
   : kind === 'department' ? `${r.systems} system${r.systems === 1 ? '' : 's'}, ${pct(r)}% in place` : '');
 
+// Rows — one table of objectives, systems or departments (kind), sortable.
+// A system links to its report, not its record page: this is a report.
 function Rows({ rows: given, kind, deptLink, threshold }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     name: (r) => (kind === 'objective' ? label(r) : r.name),
@@ -76,9 +92,11 @@ function Rows({ rows: given, kind, deptLink, threshold }) {
   );
 }
 
+// Degraded — controls in place but degraded, system by system, with the risks
+// each counters. Shows twice `limit`, as it is one list rather than two sides.
 function Degraded({ data, limit }) {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(data.degraded, { accessors: {
-    system: (r) => r.system_name, objective: (r) => label(r), risks: (r) => r.risks, highest: (r) => r.top_score || null,
+    system: (r) => r.system_name, objective: (r) => label(r), risks: (r) => r.risks, highest: (r) => r.top_score || null,  // 0 sorts as blank, with no risk
   } });
   const sort = { sortKey, sortDir, onSort: toggleSort };
   const rows = sorted.slice(0, limit * 2);
@@ -111,6 +129,8 @@ function Degraded({ data, limit }) {
   );
 }
 
+// CoverageQuestion — picks the view for `by`. A short list is shown whole; a
+// long one as its two ends, worst and best covered.
 export function CoverageQuestion({ data, by, limit = 10, deptLink = (id) => `?by=system&dept=${id}` }) {
   if (by === 'degraded') return <Degraded data={data} limit={limit} />;
   const all = by === 'objective' ? data.objectives : by === 'system' ? data.systems : data.departments;
@@ -119,7 +139,7 @@ export function CoverageQuestion({ data, by, limit = 10, deptLink = (id) => `?by
   if (all.length <= limit * 2) {
     return <div className={styles.side}><Rows rows={all} kind={by} deptLink={deptLink} threshold={data.action_threshold} /></div>;
   }
-  const worst = all.slice(-limit).reverse();
+  const worst = all.slice(-limit).reverse();  // the API lists best covered first, so the worst are at the end
   return (
     <div className={styles.pair}>
       <div className={styles.side}>

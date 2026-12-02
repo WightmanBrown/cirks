@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AddControlModal.jsx — the "Add control objective" dialog on
+// pages/ControlLibraryPage.jsx. API: createControl → POST /controls with
+// { title, control_type, description?, reference_code? }. A reference already
+// used (ignoring case) is refused with 409, and the server's message is shown.
 import { useState } from 'react';
 import { createControl } from '../api';
 import styles from './AddControlModal.module.css';
@@ -17,6 +22,8 @@ const CONTROL_TYPES = [
   { value: 'deterrent',  label: 'Deterrent' },
 ];
 
+// Props: onClose — cancel; onSuccess(control) — called with the new control.
+// Title and type are required, checked here before anything is sent.
 export function AddControlModal({ onClose, onSuccess }) {
   const [form, setForm] = useState({
     title:              '',
@@ -27,6 +34,7 @@ export function AddControlModal({ onClose, onSuccess }) {
   const [error, setError] = useState('');
   const [busy,  setBusy]  = useState(false);
 
+  // Change one field of the form.
   function set(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
@@ -50,6 +58,8 @@ export function AddControlModal({ onClose, onSuccess }) {
         title:        form.title.trim(),
         control_type: form.control_type,
       };
+      // Optional fields are sent only when filled in, so a blank never
+      // overwrites a server default.
       if (form.description.trim())    body.description    = form.description.trim();
       if (form.reference_code.trim()) body.reference_code = form.reference_code.trim();
 
@@ -58,6 +68,8 @@ export function AddControlModal({ onClose, onSuccess }) {
     } catch (err) {
       const status = err.response?.status;
       const msg    = err.response?.data?.error || 'Failed to create control.';
+      // Both branches give the same message: a 409 (reference already used)
+      // and any other failure both show the server's text.
       setError(status === 409 ? msg : msg);
     } finally {
       setBusy(false);

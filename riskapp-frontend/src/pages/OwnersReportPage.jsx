@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/OwnersReportPage.jsx — the "Who owns what" report (the CISO's C4).
+//
+// URL: /reporting/owners, linked from the CISO report. App.jsx lets any
+// signed-in user reach it; the page itself shows CapabilityGate unless the
+// active role has reports.read, and GET /reports/owners checks the same on the
+// server, which is the real authority. Read-only: nothing here edits.
+//
+// API calls: getOwnersReport() -> GET /reports/owners, one answer holding
+// everything: thresholds, gaps, people (with their accountable / responsible /
+// manages records and load) and departments.
+// Built from: Shell, CapabilityGate, Records and PersonDetail (below). It
+// borrows the CSS of the board summary (styles), the CISO report (rep) and the
+// department report (own), with its own module (local) for the rest.
 import { Fragment, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getOwnersReport } from '../api';
@@ -20,11 +33,16 @@ import local from './OwnersReportPage.module.css';
 // accountabilities, responsibilities and load, by department, and the gaps.
 // Every row opens the record it names, so this is also "who do I ask about X".
 
+// Small formatting helpers: "3 risks" / "1 risk"; a date as "4 Nov 2026" (null
+// when absent); and where a piece of work opens — its risk when it has one,
+// otherwise the remediation roll-up.
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const date = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
 const workLink = (x) => (x.risk_id ? `/risks/${x.risk_id}` : '/remediation');
 
 // Where each kind of gap row is put right.
+// Keyed by the gap's key from the API; each function turns one row into
+// [link, link text, detail text or null] for the "Show" list.
 const GAP_LINK = {
   siro_fallback: (x) => [`/departments/${x.department_id}`, x.department_name,
     [plural(x.risks, 'risk'), x.risks_at_threshold ? `${x.risks_at_threshold} at or above the threshold` : null, x.services ? plural(x.services, 'service') : null].filter(Boolean).join(', ')],
@@ -35,6 +53,7 @@ const GAP_LINK = {
   findings: (x) => ['/findings', x.name, [FINDING_KIND[x.kind], x.department_name].filter(Boolean).join('; ')],
   unassigned_work: (x) => [workLink(x), x.name, x.kind === 'item' ? 'item' : 'action'],
 };
+// The page for a record named in a gap row, by its kind (anything else is work).
 function recordLink(x) {
   switch (x.kind) {
     case 'system': return `/systems/${x.id}`;
@@ -46,6 +65,7 @@ function recordLink(x) {
     default: return workLink(x);
   }
 }
+// Finding kind (from the API) -> the words shown.
 const FINDING_KIND = {
   'rating-incomplete': 'asset not fully rated',
   'component-record': 'component record incomplete',
@@ -54,6 +74,8 @@ const FINDING_KIND = {
   'objective-solution': 'objective with no security solution',
 };
 
+// A titled list of records with a count, or nothing when there are none.
+// Props: title, rows, render (draws one row's contents).
 function Records({ title, rows, render }) {
   if (!rows.length) return null;
   return (
@@ -64,48 +86,51 @@ function Records({ title, rows, render }) {
   );
 }
 
+// The expanded row under a person: what they are accountable for (left) and
+// responsible for (right). Props: p (one person from the report's people) and
+// action (the action threshold score, used to say why a risk needs them).
 function PersonDetail({ p, action }) {
-  const a = p.accountable;
-  const r = p.responsible;
-  const m = p.manages;
+  const accountable = p.accountable;
+  const responsible = p.responsible;
+  const manages = p.manages;
   return (
     <div className={local.detail}>
       <div>
         <h3 className={local.detailTitle}>Accountable for</h3>
-        {a.risks_count > 0 && (
-          <Records title={`Risks needing the owner, of ${a.risks_count}`} rows={a.risks} render={(x) => (
+        {accountable.risks_count > 0 && (
+          <Records title={`Risks needing the owner, of ${accountable.risks_count}`} rows={accountable.risks} render={(x) => (
             <><Link to={`/risks/${x.id}`}>{x.system_name} — {x.threat_name}</Link>{' '}
               <span className={`${rep.score} ${rep[`band_${scoreLevel(x.score)}`]}`}>{x.score}</span>
               <span className={styles.note}> — {[x.score >= action ? `scoring ${action} or higher` : null, x.past_review ? 'past review' : null].filter(Boolean).join(', ')}</span></>
           )} />
         )}
-        <Records title="Systems" rows={a.systems} render={(x) => <Link to={`/systems/${x.id}`}>{x.name}</Link>} />
-        <Records title="Information assets" rows={a.assets} render={(x) => <Link to={`/assets/${x.id}`}>{x.name}</Link>} />
-        <Records title="Business services" rows={a.services} render={(x) => <Link to={`/services/${x.id}`}>{x.name}</Link>} />
-        <Records title="Supplier relationships" rows={a.suppliers} render={(x) => (
+        <Records title="Systems" rows={accountable.systems} render={(x) => <Link to={`/systems/${x.id}`}>{x.name}</Link>} />
+        <Records title="Information assets" rows={accountable.assets} render={(x) => <Link to={`/assets/${x.id}`}>{x.name}</Link>} />
+        <Records title="Business services" rows={accountable.services} render={(x) => <Link to={`/services/${x.id}`}>{x.name}</Link>} />
+        <Records title="Supplier relationships" rows={accountable.suppliers} render={(x) => (
           <><Link to={`/suppliers/${x.supplier_id}`}>{x.name}</Link>
             <span className={styles.note}> — {[supplierTypeLabel(x.relationship_type), x.touches].filter(Boolean).join(', ')}</span></>
         )} />
-        <Records title="Manages: systems" rows={m.systems} render={(x) => <Link to={`/systems/${x.id}`}>{x.name}</Link>} />
-        <Records title="Manages: information assets" rows={m.assets} render={(x) => <Link to={`/assets/${x.id}`}>{x.name}</Link>} />
-        <Records title="Manages: business services" rows={m.services} render={(x) => <Link to={`/services/${x.id}`}>{x.name}</Link>} />
+        <Records title="Manages: systems" rows={manages.systems} render={(x) => <Link to={`/systems/${x.id}`}>{x.name}</Link>} />
+        <Records title="Manages: information assets" rows={manages.assets} render={(x) => <Link to={`/assets/${x.id}`}>{x.name}</Link>} />
+        <Records title="Manages: business services" rows={manages.services} render={(x) => <Link to={`/services/${x.id}`}>{x.name}</Link>} />
       </div>
       <div>
         <h3 className={local.detailTitle}>Responsible for</h3>
-        <Records title="Security actions" rows={r.actions} render={(x) => (
+        <Records title="Security actions" rows={responsible.actions} render={(x) => (
           <><Link to={workLink(x)}>{x.title}</Link>
             {x.target_date && <span className={styles.note}> — due {date(x.target_date)}{x.overdue ? ', overdue' : ''}</span>}</>
         )} />
-        <Records title="Action items" rows={r.items} render={(x) => (
+        <Records title="Action items" rows={responsible.items} render={(x) => (
           <><Link to={workLink(x)}>{x.element_name || 'Item'}{x.system_name ? ` on ${x.system_name}` : ''}</Link>
             <span className={styles.note}> — {x.title}{x.overdue ? ', overdue' : ''}</span></>
         )} />
-        <Records title="Control objectives" rows={r.controls} render={(x) => <Link to={`/controls/${x.id}`}>{x.ref ? `${x.ref} ` : ''}{x.title}</Link>} />
-        <Records title="Policies and documents" rows={r.documents} render={(x) => <Link to="/policies-documents">{x.name}</Link>} />
-        <Records title="Findings to answer" rows={r.findings} render={(x) => (
+        <Records title="Control objectives" rows={responsible.controls} render={(x) => <Link to={`/controls/${x.id}`}>{x.ref ? `${x.ref} ` : ''}{x.title}</Link>} />
+        <Records title="Policies and documents" rows={responsible.documents} render={(x) => <Link to="/policies-documents">{x.name}</Link>} />
+        <Records title="Findings to answer" rows={responsible.findings} render={(x) => (
           <><Link to="/findings">{x.name}</Link><span className={styles.note}> — {FINDING_KIND[x.kind]}</span></>
         )} />
-        {!r.actions.length && !r.items.length && !r.controls.length && !r.documents.length && !r.findings.length && (
+        {!responsible.actions.length && !responsible.items.length && !responsible.controls.length && !responsible.documents.length && !responsible.findings.length && (
           <p className={styles.note}>Nothing named to them.</p>
         )}
       </div>
@@ -113,32 +138,44 @@ function PersonDetail({ p, action }) {
   );
 }
 
+/**
+ * The page. No props.
+ * State: report (the API answer; null while loading), error, openGap (the key
+ * of the gap whose rows are shown), openPerson (whose detail row is open), and
+ * the People table's filters: show ('load' = has something needing them, 'all',
+ * 'inactive') and dept (a department id, '' for all). The filters are not in
+ * the address, so they reset on Back.
+ */
 export function OwnersReportPage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.read');
-  const [r, setR] = useState(null);
+  const [report, setReport] = useState(null);
   const [error, setError] = useState(null);
   const [openGap, setOpenGap] = useState(null);
   const [openPerson, setOpenPerson] = useState(null);
   const [show, setShow] = useState('load');
   const [dept, setDept] = useState('');
 
+  // Fetch once the capability is known; re-runs if it changes (role switch).
+  // A failure shows the API's message in the red box above the panels.
   useEffect(() => {
     if (!allowed) return;
-    getOwnersReport().then(setR).catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
+    getOwnersReport().then(setReport).catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
   }, [allowed]);
 
   if (!allowed) return <Shell><CapabilityGate capability="reports.read" feature="read who owns what" /></Shell>;
 
-  const action = r?.thresholds.action;
-  const people = (r?.people || [])
+  // The action threshold (a risk score) the report counts "needing the owner" against.
+  const action = report?.thresholds.action;
+  const people = (report?.people || [])
     .filter((p) => show === 'all' || (show === 'load' ? p.load.total > 0 : !p.is_active))
     .filter((p) => !dept || p.department_id === dept);
-  const loadText = (l) => [
-    l.risks_at_threshold ? `${plural(l.risks_at_threshold, 'risk')} scoring ${action} or higher` : null,
-    l.risks_past_review ? `${l.risks_past_review} past review` : null,
-    l.actions_overdue + l.items_overdue ? `${l.actions_overdue + l.items_overdue} overdue` : null,
-    l.findings ? plural(l.findings, 'finding') : null,
+  // One person's load as a sentence, e.g. "2 risks scoring 15 or higher; 1 overdue".
+  const loadText = (load) => [
+    load.risks_at_threshold ? `${plural(load.risks_at_threshold, 'risk')} scoring ${action} or higher` : null,
+    load.risks_past_review ? `${load.risks_past_review} past review` : null,
+    load.actions_overdue + load.items_overdue ? `${load.actions_overdue + load.items_overdue} overdue` : null,
+    load.findings ? plural(load.findings, 'finding') : null,
   ].filter(Boolean).join('; ');
 
   return (
@@ -150,21 +187,21 @@ export function OwnersReportPage() {
             <h1 className={styles.title}>Who owns what <HelpDot k="owners.title" placement="bottom" /></h1>
             <p className={styles.desc}>
               When it goes wrong, whose is it? Each person’s accountabilities and responsibilities, the load in them, and the gaps where nobody is named.
-              {r && <> As at {new Date(r.generated_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, from the live register.</>}
+              {report && <> As at {new Date(report.generated_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}, from the live register.</>}
             </p>
           </div>
           <div data-print="hide">
-            <button type="button" className={styles.secondary} onClick={() => window.print()} disabled={!r}>Print</button>
+            <button type="button" className={styles.secondary} onClick={() => window.print()} disabled={!report}>Print</button>
           </div>
         </div>
         {error && <div className={styles.error} role="alert">{error}</div>}
-        {!r && !error && <p className={styles.note}>Producing the report…</p>}
-        {r && (
+        {!report && !error && <p className={styles.note}>Producing the report…</p>}
+        {report && (
           <div className={rep.stack}>
             <section className={styles.panel}>
               <h2 className={styles.panelTitle}>Where nobody is named <HelpDot k="owners.gaps" placement="bottom" /></h2>
               <ul className={own.obligations}>
-                {r.gaps.map((g) => (
+                {report.gaps.map((g) => (
                   <li key={g.key}>
                     <div className={own.obligationHead}>
                       <span className={`${rep.state} ${g.count ? rep.warn : rep.good}`}>{g.count ? g.count : 'None'}</span>
@@ -187,6 +224,7 @@ export function OwnersReportPage() {
                             </li>
                           );
                         })}
+                        {/* The API sends only the first rows of a large gap; say how many more. */}
                         {g.count > g.rows.length && <li className={styles.note}>and {g.count - g.rows.length} more.</li>}
                       </ul>
                     )}
@@ -206,7 +244,7 @@ export function OwnersReportPage() {
                 <label className={local.deptPick}>Department{' '}
                   <select value={dept} onChange={(e) => setDept(e.target.value)}>
                     <option value="">All departments</option>
-                    {r.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    {report.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 </label>
               </div>
@@ -225,11 +263,12 @@ export function OwnersReportPage() {
                   </thead>
                   <tbody>
                     {people.map((p) => {
-                      const a = p.accountable;
-                      const records = a.systems.length + a.assets.length + a.services.length + a.suppliers.length
+                      const accountable = p.accountable;
+                      // Column counts: records they own or manage, and work named to them.
+                      const records = accountable.systems.length + accountable.assets.length + accountable.services.length + accountable.suppliers.length
                         + p.manages.systems.length + p.manages.assets.length + p.manages.services.length;
-                      const res = p.responsible;
-                      const work = res.actions.length + res.items.length + res.controls.length + res.documents.length;
+                      const responsible = p.responsible;
+                      const work = responsible.actions.length + responsible.items.length + responsible.controls.length + responsible.documents.length;
                       const isOpen = openPerson === p.id;
                       return (
                         <Fragment key={p.id}>
@@ -242,7 +281,7 @@ export function OwnersReportPage() {
                               {!p.is_active && <> <span className={`${rep.state} ${rep.bad}`}>inactive</span></>}
                             </td>
                             <td>{p.department_name || '—'}</td>
-                            <td className={styles.num}>{a.risks_count || '—'}</td>
+                            <td className={styles.num}>{accountable.risks_count || '—'}</td>
                             <td className={styles.num}>{records || '—'}</td>
                             <td className={styles.num}>{work || '—'}</td>
                             <td>{loadText(p.load) || <span className={styles.note}>Nothing</span>}</td>
@@ -275,7 +314,7 @@ export function OwnersReportPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.departments.map((d) => (
+                  {report.departments.map((d) => (
                     <tr key={d.id}>
                       <td><Link to={`/departments/${d.id}`}>{d.name}</Link></td>
                       <td>

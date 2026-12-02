@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/CiaContributionTable.jsx — the impact block inside
+// SystemSummaryCard and ServiceSummaryCard. CLAUDE.md "Summary cards honour
+// business/expert view": business view shows one word for the highest impact,
+// expert view the C/I/A numbers and each information asset's contribution.
+// No API calls; the card passes everything in. Borrows its styles from
+// EntitySummaryCard.module.css so it lines up with the rest of the card.
 import { EntityKind } from './EntityKind';
 import { Gap } from './Gap';
 import { RatingChip } from './RatingChip';
 import { maxCia } from '../utils/cia';
 import styles from './EntitySummaryCard.module.css';
 
-// Expert view shows per-dimension C/I/A numbers. (Business view collapses to a
-// single max-impact word — see below.)
+// One number in the expert grid, shown as an impact-scale chip. (Business view
+// collapses to a single max-impact word — see below.)
 function CiaCellChip({ value }) {
   return (
     <span className={styles.ciaCellChip}>
@@ -25,6 +32,11 @@ function CiaCellChip({ value }) {
  *   then one row per linked information asset (same grid so columns align).
  *
  * `assets === null` means "not loaded yet"; `[]` shows the `emptyLabel` gap.
+ *
+ * Props: topLabel — the first row's label; c, i, a — the system's or
+ * service's derived ratings; assets — its information assets, each with id,
+ * name, confidentiality, integrity, availability (or null); emptyLabel — the
+ * gap's wording when there are none; isExpert — which view (default expert).
  */
 export function CiaContributionTable({ topLabel = 'Maximum impact', c, i, a, assets, emptyLabel, isExpert = true }) {
   if (!isExpert) {

@@ -16,7 +16,8 @@ beforeAll(async () => {
     `INSERT INTO impact_tables (name, scope, department_id, created_by)
      VALUES ('ITG Publish Regression', 'department', $1, $2)
      RETURNING id`,
-    [IT_DEPT, '11111111-0000-0000-0000-000000000004']
+    // Made by the CISO and published by the IAM: maker-checker (impact_table.publish, v186).
+    [IT_DEPT, '11111111-0000-0000-0000-000000000002']
   );
   tableId = rows[0].id;
 
@@ -83,7 +84,7 @@ async function makeTable(name) {
   const { rows } = await query(
     `INSERT INTO impact_tables (name, scope, department_id, created_by)
      VALUES ($1, 'department', $2, $3) RETURNING id`,
-    [name, IT_DEPT, '11111111-0000-0000-0000-000000000004'],
+    [name, IT_DEPT, '11111111-0000-0000-0000-000000000002'],   // made by the CISO; the IAM publishes (v186)
   );
   return rows[0].id;
 }
@@ -116,6 +117,21 @@ async function fill(id, dim, levels) {
 const publish = id => request(app)
   .post(`/api/v1/bil/impact-tables/${id}/publish`)
   .set('Authorization', `Bearer ${tokenFor('iam')}`);
+
+test('the person who made a table cannot publish it (maker-checker, impact_table.publish)', async () => {
+  const id = await makeTable('ITG made and published by one person');   // made by the CISO
+  try {
+    await seedBlankGrid(id);
+    await fill(id, 'a', [1, 2, 3, 4, 5]);            // complete, so only the rule can refuse it
+    const res = await request(app).post(`/api/v1/bil/impact-tables/${id}/publish`)
+      .set('Authorization', `Bearer ${tokenFor('ciso')}`);
+    expect(res.status).toBe(403);
+    expect(res.body.rule).toBe('impact_table.publish');
+    expect((await publish(id)).status).toBe(200);   // the IAM, a second person, can
+  } finally {
+    await query('DELETE FROM impact_tables WHERE id = $1', [id]);
+  }
+});
 
 describe('publish: per-dimension completeness', () => {
   const made = [];

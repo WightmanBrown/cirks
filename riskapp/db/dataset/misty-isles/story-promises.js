@@ -14,6 +14,19 @@
 // or the story has legitimately changed (update this file, and the documents
 // that quote it: the dataset README, docs/INSTALL.md, README.md and
 // docs/dataset/misty-isles-walkthrough.md, in the same pull request).
+//
+// Data only. Three sections, each read by story-check.js:
+//   counts       key → { expect, why }. Each key must have a query of the same
+//                name in story-check.js COUNT_SQL, or the check stops with
+//                'story-promises.js: no query for "<key>"'. Adding a count
+//                therefore means adding its SQL there too.
+//   degradedParts [system, component] pairs. The set must equal EXACTLY the set
+//                of system_components rows with status 'degraded': a missing
+//                pair means a deliberate problem was mended, an extra one means
+//                something degraded that the story does not mean.
+//   facts        { what, why, sql, expect }. sql must return one row with an
+//                integer column n; the fact holds when n === expect.
+// "why" is printed on failure, so say there where the promised number is quoted.
 
 module.exports = {
   // The organisation

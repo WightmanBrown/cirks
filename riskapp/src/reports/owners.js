@@ -17,16 +17,33 @@
 // (v_department_risk_owner, v108); a business service's and a supplier
 // relationship's the same through their department; a system's and an asset's
 // the stored owner_user_id, as their pages show.
+//
+// Exports computeOwners(), plus FINDINGS and OPEN_ACTION (imported by
+// audit.js). Used by GET /reports/owners (src/routes/reports/index.js). Reads
+// users, v_user_roles, departments, v_department_risk_owner, risks, systems,
+// threats, information_assets, business_services, supplier_relationships,
+// suppliers, security_actions and their items, controls, soa_entries,
+// control_components and the five finding views. Writes nothing.
 
 const { query } = require('../db/pool');
 
+// SQL fragments for an open action (alias a) and an open item (alias i).
+// OPEN_ACTION is a copy of the one in riskRows.js; keep the two the same.
 const OPEN_ACTION = `a.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')`;
 const OPEN_ITEM = `i.status NOT IN ('completed', 'withdrawn')`;
-const GAP_ROWS = 25;
+const GAP_ROWS = 25;   // rows returned per gap list
 
 // The five findings that can be acted on or accepted (src/routes/findings).
 // A finding is still to be answered while it holds with no open action and no
 // active acceptance.
+//   kind     the URL name (/findings/<kind>)
+//   origin   security_actions.origin / exceptions.origin for this finding
+//   subject  subject_type of the action or exception
+//   view     the view that lists the finding's rows
+//   key      the view's column holding the subject id
+//   name     SQL expression for a display name on alias f
+// These are written into SQL text (FINDINGS_SQL here, `answered` in
+// audit.js); they are constants, never request data.
 const FINDINGS = [
   { kind: 'rating-incomplete', origin: 'rating_incomplete', subject: 'asset', view: 'v_asset_rating_findings', key: 'asset_id', name: 'f.asset_name' },
   { kind: 'component-record', origin: 'component_record', subject: 'system', view: 'v_system_component_findings', key: 'system_id', name: 'f.system_name' },
@@ -34,6 +51,8 @@ const FINDINGS = [
   { kind: 'supplier-assurance', origin: 'supplier_assurance', subject: 'supplier_relationship', view: 'v_supplier_assurance_findings', key: 'relationship_id', name: `f.supplier_name || ' (' || f.touches || ')'` },
   { kind: 'objective-solution', origin: 'objective_solution', subject: 'control', view: 'v_objective_solution_findings', key: 'control_id', name: `COALESCE(f.reference || ' ', '') || f.objective_title` },
 ];
+// Every finding row still waiting for an answer, all five kinds in one
+// UNION ALL: { kind, id, name, owner_user_id, department_id }.
 const FINDINGS_SQL = FINDINGS.map((k) => `
   SELECT '${k.kind}' AS kind, f.${k.key} AS id, ${k.name} AS name, f.owner_user_id, f.department_id
     FROM ${k.view} f
@@ -47,6 +66,9 @@ const FINDINGS_SQL = FINDINGS.map((k) => `
 // The risk an action is about, for the link (a risk action is worked on its risk).
 const ACTION_RISK = `(SELECT sar.risk_id FROM security_action_risks sar WHERE sar.action_id = a.id ORDER BY sar.created_at LIMIT 1)`;
 
+// Builds the C4 report. No inputs. Returns { generated_at, thresholds,
+// people[], departments[], gaps[] }. Each gap is { key, label, count, who,
+// rows (first GAP_ROWS) }. Throws on a database error.
 async function computeOwners() {
   const [{ rows: [cfg] }, { rows: users }, { rows: extraRoles }, { rows: depts }, { rows: risks },
          { rows: systems }, { rows: assets }, { rows: services }, { rows: suppliers }, { rows: items },
@@ -101,6 +123,7 @@ async function computeOwners() {
   const deptById = new Map(depts.map((d) => [d.id, d]));
   const deptName = (id) => deptById.get(id)?.name || null;
   const userById = new Map(users.map((u) => [u.id, u]));
+  // user id -> every role the user holds (v_user_roles includes the primary).
   const rolesOf = new Map();
   for (const r of extraRoles) {
     if (!rolesOf.has(r.user_id)) rolesOf.set(r.user_id, new Set());
@@ -124,6 +147,8 @@ async function computeOwners() {
     }
     return people.get(id);
   };
+  // Files `row` under person `id` at path 'group.key' (e.g.
+  // 'accountable.risks'). Ignores a null id and an id with no user row.
   const add = (id, path, row) => {
     if (!id) return;
     const p = person(id);
@@ -183,6 +208,7 @@ async function computeOwners() {
     const load = {
       risks_at_threshold: a.risks.filter((x) => x.score >= action).length,
       risks_past_review: a.risks.filter((x) => x.past_review).length,
+      // An item counts as overdue when its ACTION's target date has passed.
       items_overdue: r.items.filter((x) => x.overdue).length,
       actions_overdue: r.actions.filter((x) => x.overdue).length,
       findings: r.findings.length,
@@ -204,6 +230,7 @@ async function computeOwners() {
   }).sort((x, y) => (y.load.total - x.load.total) || x.name.localeCompare(y.name));
 
   // ── Departments, folded ────────────────────────────────────────────────────
+  // How many of `rows` belong to department deptId.
   const count = (rows, deptId) => rows.filter((x) => x.department_id === deptId).length;
   const departments = depts.map((d) => {
     const dRisks = risks.filter((r) => r.department_id === d.id);
@@ -218,6 +245,7 @@ async function computeOwners() {
 
   // ── The gaps ───────────────────────────────────────────────────────────────
   const gap = (key, label, rows, who) => ({ key, label, count: rows.length, who, rows: rows.slice(0, GAP_ROWS) });
+  // Truthy when id names a user whose account is inactive.
   const inactive = (id) => id && userById.get(id) && !userById.get(id).is_active;
   const nameOf = (id) => userById.get(id)?.full_name || null;
 
@@ -252,6 +280,8 @@ async function computeOwners() {
   for (const d of depts) {
     for (const id of d.owner_user_ids || []) if (inactive(id)) gone.push({ kind: 'department', id: d.id, name: d.name, as: 'risk owner', person_name: nameOf(id), department_name: d.name });
   }
+  // Give action and item entries the risk they are about, for the link.
+  // (For an item, g.id was set to its action's id above.)
   const goneLinks = new Map(actions.map((a) => [a.id, a.risk_id]));
   for (const g of gone) if (g.kind === 'action' || g.kind === 'item') g.risk_id = goneLinks.get(g.id) || null;
 

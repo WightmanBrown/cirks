@@ -10,18 +10,26 @@
 #
 # Bring-your-own-cert mode: drop cert.pem + key.pem into deploy/certs/ (the dir
 # is mounted read-only at /certs) and set CIRKS_TLS=tls /certs/cert.pem /certs/key.pem
+#
+# docs/INSTALL.md 2.2 makes this overlay permanent by writing
+#   COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.tls.yml
+# into .env, so a plain `docker compose …` already includes it. Check what is
+# in effect with `docker compose config`.
 
 services:
   caddy:
     # An exact release, for the same reason as postgres in docker-compose.yml.
-    image: caddy:2.11.7
+    image: caddy:2.11.9
     restart: unless-stopped
+    # Starts after the app container STARTS (not once it is healthy), so the
+    # first requests can get a 502 for a few seconds.
     depends_on:
       - app
     ports:
       - "80:80"
       - "443:443"
     environment:
+      # ${X:?msg} makes compose refuse to start, printing msg, when X is unset.
       CIRKS_DOMAIN: ${CIRKS_DOMAIN:?set CIRKS_DOMAIN in .env}
       CIRKS_TLS: ${CIRKS_TLS:-}
     # Caddy is the only container with a route out — it needs one for ACME.
@@ -33,7 +41,8 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./deploy/certs:/certs:ro
-      - caddy_data:/data
+      - caddy_data:/data         # certificates and ACME account: keep it
+      # (deleting it forces new certificates, and Let's Encrypt rate-limits them)
       - caddy_config:/config
 
   app:
@@ -45,4 +54,6 @@ volumes:
   caddy_config:
 
 networks:
+  # An ordinary (non-internal) network: Caddy's route to the internet. It only
+  # needs declaring; `backend` comes from docker-compose.yml.
   edge:

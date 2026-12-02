@@ -11,6 +11,127 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.5.1
+
+Security hardening. Nothing changes in how CIRKS models risk, and the screens
+look the same apart from the name under the logo, now *Cyber Knowledge
+Console*. This release fixes a fault that could stop the server: upgrade
+promptly.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. The first
+start after the upgrade takes a few minutes longer than usual, because it also
+builds CIRKS's own database image (PostgreSQL 17.12 with pgaudit). Nine
+migrations run by themselves (v186 to v194), and the database is backed up
+before they do: on the Misty Isles training data the whole upgrade took under
+a minute. Then:
+
+- **Everyone signs in again once.** The sign-in is now kept in a cookie the
+  page cannot read (see *Sign-in*), so sessions from before the upgrade end.
+- **Admin commands run in the `tools` container**, never with
+  `docker compose exec app`. For example:
+  `docker compose run --rm tools node riskapp/db/reset-password.js --email you@example.org`.
+  The application container no longer holds the database owner's password, and
+  the commands refuse to run there.
+- **`APP_DB_PASSWORD` is no longer used.** The application always connects as
+  the restricted database role, with a password made when CIRKS first starts.
+  You can delete the line from `.env`; it is ignored if left.
+- **The *Data export* page is gone.** The export is a command run on the
+  machine: `docker compose run --rm -T tools node riskapp/db/export.js --zip > cirks-export.zip`.
+  See *Export to spreadsheets* in the install guide.
+- **Separation of duties is switched on** (five rules, see below). Someone who
+  identified a risk can no longer validate it, for example. An administrator
+  can switch a rule off on **Admin → Access Control**, giving a reason.
+- **Going back to v1.5.0 means restoring the backup** taken before the upgrade.
+  v1.5.0 refuses to start on the upgraded database. See *Restore onto a wiped
+  machine* in the install guide.
+- **The monthly maintenance has changed.** The database image is now built on
+  the machine, so `docker compose pull db` fails with "pull access denied for
+  cirks-db". Use `docker compose pull caddy`, then
+  `docker compose build --pull db app` (see *Regular maintenance*).
+- **Integrations:** a program that renews its sign-in through
+  `POST /api/v1/auth/refresh` with the token in the request body must now use
+  the cookie. Machine API keys (`X-API-Key`) are not affected.
+
+### Sign-in
+
+- **The sign-in is kept out of reach of the page's scripts.** The long-lived
+  token is in an HttpOnly cookie, and the short-lived one only in the page's
+  memory. Two tabs renewing at once no longer sign each other out.
+- **Two-factor sign-in can be required for everyone.** An administrator
+  switches it on, with a reason, on **Admin → Access Control**. A password
+  alone then only opens the two-factor setup, and nobody can turn their own
+  off. Each person gets ten one-time recovery codes. A lost authenticator can
+  be cleared by another administrator (**Reset 2FA**) or on the machine
+  (`db/reset-totp.js`).
+- **An account that keeps failing to sign in is held, never locked.** After
+  ten failures in fifteen minutes, that sign-in name is refused for fifteen
+  minutes, whether or not an account has it. An administrator can lift a hold
+  early. At the next sign-in the person is told how many attempts failed.
+- **Requests are limited per person and per API key** (600 a minute by
+  default), and repeated wrong API keys from one address are refused.
+- **Tokens are signed and accepted only with HS256.**
+
+### The audit trail
+
+- **Changes to access control are recorded by the database itself**: accounts,
+  roles, role permissions, API keys and department isolation, each with the
+  person who made it.
+- **Ratings, impact-table levels and risk judgements are recorded** with who
+  changed what, from what, to what.
+- **The database keeps its own audit log** (pgaudit): every statement of every
+  account except the application's and the log shipper's, which record their
+  schema, role and permission changes.
+- **A copy of the audit trail can leave the machine** as it is written, to your
+  log server over syslog with TLS or OpenTelemetry over HTTPS. Off unless you
+  switch it on. See *Send the audit trail to your log server* in the install
+  guide.
+
+### Records that cannot be rewritten
+
+The application's database account can no longer:
+
+- **change or delete the audit trail**;
+- **rewrite decisions**: an acceptance once given, an accepted security action
+  and its items, issued minutes;
+- **make any write CIRKS never makes**, such as deleting a risk, a system or a
+  user, which CIRKS retires instead.
+
+So a fault in the application, or someone who takes it over, cannot quietly
+alter the record.
+
+### Separation of duties
+
+All five rules are on:
+
+- a risk cannot be validated by the person who identified it;
+- an action cannot be marked complete by the person who created it;
+- an exception cannot be accepted by the owner of what it is about;
+- an impact table cannot be published by the person who created it;
+- nobody can grant a role to themselves.
+
+A refusal names the rule. Switching a rule off needs a reason, and is recorded.
+
+### Requests
+
+- **A malformed request gets a clear answer.** A wrong type or a value the
+  database cannot read is refused with a message naming the field, instead of
+  an error, and an error inside a request no longer stops the server.
+
+### Also
+
+- **Faster:** the security record is recalculated only when something it reads
+  has changed. Saving a risk went from about 200 ms to under 10 ms on Misty
+  Isles.
+- **Caddy 2.11.9 and Node.js 24.23.0**, which clear most of the known flaws a
+  daily scan found in the images v1.5.0 ships (Caddy: 19 fixable critical
+  flaws down to 1). PostgreSQL moves from 17.11 to 17.12, in CIRKS's own
+  database image.
+- **Dependencies:** react-router 7.18.7 and minimatch 11.0.10, for published
+  advisories; the build and test tools are on vite 8, vitest 4 and jsdom 29.
+- **The console is called *Cyber Knowledge Console*** on the sign-in page, in
+  the top bar and in the browser tab (it was *Governance Console*).
+- **Plain-English comments** throughout the code.
+
 ## v1.5.0
 
 Pictures: the risk, system, asset, service, threat, component and supplier

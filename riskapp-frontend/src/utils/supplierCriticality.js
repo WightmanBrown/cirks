@@ -6,6 +6,8 @@
 // system the supplier has access to that holds the most important information —
 // named, with how the supplier reaches it and on which dimension it is rated.
 
+// Input: the relationships of GET /suppliers/:id, each with max_impact and
+// criticality_systems. Used by SupplierCriticality and SupplierDetailPage.
 import { impactLabel } from './ratingScale';
 
 const DIMENSIONS = [['impact_c', 'confidentiality'], ['impact_i', 'integrity'], ['impact_a', 'availability']];
@@ -43,8 +45,8 @@ export function criticalityNarrative(supplierName, relationships) {
   const level = Math.max(...counted.map(r => r.max_impact));
   const reasons = counted.filter(r => r.max_impact === level).map(r => {
     const systems = r.criticality_systems || [];
-    const shown = systems.slice(0, 3);
-    const others = systems.length - shown.length;
+    const shown = systems.slice(0, 3);             // at most three are named
+    const others = systems.length - shown.length;  // the rest are counted
     const many = systems.length > 1;
     let text;
     if (!many) {

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: Component type and status words, including information shown as Policies &
+// documents.
+// Run this file alone: npx vitest run src/utils/componentTypes.test.js
 import { componentStatusLabel, componentStatusOptions, componentTypeLabel, componentTypeShort } from './componentTypes';
 
 describe('component types', () => {

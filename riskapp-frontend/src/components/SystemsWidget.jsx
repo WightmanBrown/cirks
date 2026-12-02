@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// SystemsWidget — "Systems in my remit" dashboard tile for the information
+// asset owner and manager (and other roles in ROLE_WIDGETS, pages/DashboardPage.jsx):
+// the systems their department owns or holds information in, worst risk first.
+// A row opens the Systems list with that system unfolded (/systems?selected=id,
+// the unfold pattern), sorted by the same comparator the list uses so its place
+// matches. No props. API: getSystems({ mine: true }) (GET /systems?mine=1).
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getSystems } from '../api';
@@ -11,6 +17,8 @@ import styles from './WidgetShared.module.css';
 import pageStyles from '../pages/SystemsPage.module.css';
 import { HelpDot } from './HelpDot';
 
+// Pill colour for each band word scoreLevel() returns. There is no entry for
+// 'catastrophic' (a score of 25), so that pill is drawn uncoloured.
 const RISK_CLASS = {
   critical: styles.riskCritical,
   high:     styles.riskHigh,
@@ -18,6 +26,7 @@ const RISK_CLASS = {
   low:      styles.riskLow,
 };
 
+// The roles whose tile is narrowed to their department's remit.
 const DEPT_SCOPED = new Set(['information_asset_owner', 'information_asset_manager']);
 
 // "Mine" = my department owns it, OR my department actually holds information
@@ -46,6 +55,7 @@ export function SystemsWidget() {
   const navigate = useNavigate();
   const { user } = useAuth();
 
+  // Load once. `cancelled` stops a late answer being written after the tile has gone.
   useEffect(() => {
     let cancelled = false;
     getSystems({ mine: true })

@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/UserManagementWidget.jsx — the admin's "User Management" dashboard
+// widget (ROLE_WIDGETS in pages/DashboardPage.jsx): every account with its
+// primary role and an Activate/Deactivate button, changed in place. The full
+// tool is AccountManagementPage (/admin/users).
+//
+// Props: none. API calls: getAdminUsers() (GET /admin/users) and
+// patchAdminUser(id, { role } | { is_active }) (PATCH /admin/users/:id).
+// CLAUDE.md "self-edit pattern": the admin's own row cannot be changed here
+// (the API also refuses a PATCH to yourself), and machine accounts are shown
+// read only.
 import { useEffect, useRef, useState } from 'react';
 import { getAdminUsers, patchAdminUser }  from '../api';
 import { useAuth }                        from '../context/AuthContext';
@@ -8,6 +19,8 @@ import { HelpDot }                         from './HelpDot';
 import styles                             from './UserManagementWidget.module.css';
 
 // ── Role display labels ───────────────────────────────────────────────────────
+// The roles offered in each row's primary-role menu, with short labels to fit
+// the widget.
 
 const ROLES = [
   { value: 'admin',                     label: 'Admin' },
@@ -30,6 +43,8 @@ const ROLE_LABEL = ROLE_LABELS;
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
+// The widget. Keeps the user list, loading/error, and a save state per row so
+// each row shows its own spinner, tick or cross.
 export function UserManagementWidget() {
   const { user: self }    = useAuth();
   const [users,  setUsers]  = useState([]);
@@ -38,6 +53,8 @@ export function UserManagementWidget() {
 
   // Per-row save state: Map<userId, 'saving' | 'saved' | 'error'>
   const [rowState, setRowState] = useState({});
+  // One timer per user for clearing the "saved" tick, so a second save on the
+  // same row restarts its timer instead of being cleared by the first.
   const savedTimers = useRef({});
 
   useEffect(() => {
@@ -76,13 +93,15 @@ export function UserManagementWidget() {
       await patchAdminUser(userId, { role: newRole });
       flashSaved(userId);
     } catch {
-      // Roll back
+      // Roll back: rather than undo the one change, reload the list so the row
+      // shows what the server actually holds.
       setRowState(s => ({ ...s, [userId]: 'error' }));
       const fresh = await getAdminUsers().catch(() => null);
       if (fresh) setUsers(fresh);
     }
   }
 
+  // Same shape as handleRoleChange: optimistic, then reload on failure.
   async function handleToggleActive(userId, newActive) {
     setRowState(s => ({ ...s, [userId]: 'saving' }));
     setUsers(prev => prev.map(u => u.id === userId ? { ...u, is_active: newActive } : u));
@@ -134,6 +153,8 @@ export function UserManagementWidget() {
               const isSelf    = user.id === self?.id;
               const isSystem  = SYSTEM_ROLES.has(user.role);
               const state     = rowState[user.id];
+              // Locked while a save is in flight, on your own row, and for
+              // machine accounts.
               const disabled  = state === 'saving' || isSelf || isSystem;
 
               return (

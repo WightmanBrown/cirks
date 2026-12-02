@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SystemPatternAdoption.jsx — the panel on a system's page
+// (pages/SystemDetailPage.jsx) for adopting a STANDARD BUILD: a named set of
+// components copied onto the system in one step. It opens when a component
+// being added belongs to a build, or when someone asks to adopt one.
+//
+// Exports: PatternAdoptionPanel (the panel) and PatternDiagram (its picture —
+// NOT the same thing as components/PatternDiagram.jsx, THE pattern diagram for
+// system and solution patterns; nothing imports this one from outside).
+// API calls: previewSystemBuild (GET /systems/:id/builds/:buildId/apply — what
+// adopting would add, its overlaps and pattern check) and applySystemBuild
+// (POST to the same address with the required status, confirm_overlap and
+// set_pattern). The API refuses a pattern mismatch (409 pattern_mismatch) and
+// a second answer to a once-only question until confirmed (409 build_overlaps).
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { previewSystemBuild, applySystemBuild } from '../api';
@@ -8,19 +22,27 @@ import { HelpDot } from './HelpDot';
 import { componentTypeShort } from '../utils/componentTypes';
 import styles from './SystemPatternAdoption.module.css';
 
+// "1 component" / "3 components"; `many` for irregular plurals.
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // (The system profile strip that stood here was retired in v178: a system's
 // questions are its pattern's slots, answered in SystemPatternSection.)
 
+// What each component's state is called, in the picture and the list.
+// adding = the component the person was adding when this opened;
+// on = already recorded; would = adopting would add it.
 const STATE_WORD = { adding: 'adding now', on: 'on this system', would: 'would be added' };
 
 // A pattern drawn as what it is: one named set fanning out to its components,
 // each marked as on the system, being added, or what adopting would add.
+// Props: name — the build's name; components — rows with id, name and state.
+// Drawn in SVG: the build's box on the left, one curved line to each component
+// on the right, one row per component (`step` px apart).
 export function PatternDiagram({ name, components }) {
   const W = 660, top = 26, step = 34;
   const H = top * 2 + step * Math.max(components.length - 1, 0);
   const cy = H / 2;
+  // A long name is broken onto two lines at the last space before character 26.
   const label = name.length > 26 ? [name.slice(0, name.lastIndexOf(' ', 26)), name.slice(name.lastIndexOf(' ', 26) + 1)] : [name];
   return (
     <div className={styles.scroll}>
@@ -57,6 +79,15 @@ export function PatternDiagram({ name, components }) {
 // asks to adopt one directly. Adopting copies the pattern's components on, in a
 // state the person must give — there is no default, because a component that is
 // not operational becomes a remediation candidate on the system's risks.
+//
+// Props: systemId; builds — the standard builds on offer (at least one);
+// component — the component being added, or null when adopting directly;
+// onAddOnly(component) — add just that component instead; onAdopted(result,
+// build) — called with the API's answer after adopting; onClose — Cancel.
+// State: the chosen build, the API's preview of it, picture or list view, the
+// state to give the new components (no default), whether a second answer to a
+// once-only question is confirmed, whether to take the build's pattern for a
+// system with none, and busy/error.
 export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, onAdopted, onClose }) {
   const [buildId, setBuildId] = useState(builds[0].id);
   const [preview, setPreview] = useState(null);
@@ -68,6 +99,9 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
   const [error,   setError]   = useState('');
   const build = builds.find(b => b.id === buildId) || builds[0];
 
+  // Ask the API what this build would do whenever the chosen build changes.
+  // Earlier confirmations are cleared: they were about a different build.
+  // `live` drops an answer that arrives after the choice has moved on.
   useEffect(() => {
     let live = true;
     setPreview(null); setError(''); setConfirmed(false); setTakePattern(false);
@@ -77,6 +111,15 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
     return () => { live = false; };
   }, [systemId, build.id]);
 
+  // Derived from the preview (field names are the API's):
+  //   rows      the build's components, each given its STATE_WORD key
+  //   adding    how many it would add
+  //   cand      how many components and risks would gain remediation work if
+  //             the new components are not operational
+  //   overlaps  once-only questions it would answer a second time
+  //   pattern   the build's pattern against the system's: state is 'mismatch'
+  //             (adopting is refused), 'offer' (system has none; may take the
+  //             build's), 'build_none' (build states none), or a match
   const rows = (preview?.components || []).map(c => ({
     ...c, state: c.already ? 'on' : component && c.id === component.id ? 'adding' : 'would',
   }));
@@ -87,6 +130,9 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
   const pattern = preview?.pattern;
   const mismatch = pattern?.state === 'mismatch';
 
+  // Adopt the build. confirm_overlap is only sent when there are overlaps and
+  // the person ticked the box; set_pattern only when the pattern was offered
+  // and accepted.
   async function adopt() {
     setBusy(true); setError('');
     try {

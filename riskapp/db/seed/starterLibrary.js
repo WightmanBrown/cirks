@@ -27,15 +27,25 @@
 //
 // Links whose objective is not in the library (an installation on its own
 // objectives) are skipped, never failed.
+//
+// Both loaders take a pg client (one connection, not the pool) that is NOT
+// already inside a transaction: each runs its own BEGIN/COMMIT, so it loads
+// all or nothing. A failure (a malformed CSV value, a constraint) rolls back
+// and is re-thrown to the caller (seed.js or create-admin.js).
+// STARTER_DIR is exported for starterLibrary.test.js, which checks the files.
 
 const fs = require('fs');
 const path = require('path');
 const { parse } = require('../csv');
 
 const DIR = path.join(__dirname, 'starter');
+// Read one starter CSV into an array of { column: text } records.
 const read = (file) => parse(fs.readFileSync(path.join(DIR, file), 'utf8')).records;
+// Trimmed text, or null for an empty / missing cell.
 const blank = (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim());
 
+// The id of the control objective with exactly this title, or null when there
+// is none (or, oddly, more than one): a link to it is then skipped.
 async function controlIdByTitle(client, title) {
   const { rows } = await client.query('SELECT id FROM controls WHERE title = $1', [title]);
   return rows.length === 1 ? rows[0].id : null;
@@ -49,8 +59,12 @@ async function loadStarterThreats(client) {
 
   await client.query('BEGIN');
   try {
-    const ids = new Map();
+    const ids = new Map();                // threat name → new id
     for (const t of read('threats.csv')) {
+      // The ::threat_category / ::threat_source casts turn the CSV text into
+      // the enum types; an unknown value fails the whole load. A blank
+      // probability becomes Number('') = 0. is_active is true unless the
+      // cell says exactly "false".
       const { rows: [row] } = await client.query(
         `INSERT INTO threats (name, description, threat_category, source, probability_c, probability_i,
                               probability_a, probability_notes, default_baseline_probability,
@@ -63,14 +77,14 @@ async function loadStarterThreats(client) {
       ids.set(t.name, row.id);
     }
     let links = 0;
-    for (const l of read('control-threats.csv')) {
-      const control = await controlIdByTitle(client, l.control_title);
-      const threat = ids.get(l.threat_name);
+    for (const link of read('control-threats.csv')) {
+      const control = await controlIdByTitle(client, link.control_title);
+      const threat = ids.get(link.threat_name);
       if (!control || !threat) continue;
-      const r = await client.query(
+      const inserted = await client.query(
         `INSERT INTO control_threats (control_id, threat_id, notes) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [control, threat, blank(l.notes)]);
-      links += r.rowCount;
+        [control, threat, blank(link.notes)]);
+      links += inserted.rowCount;           // 0 when the link was already there
     }
     await client.query('COMMIT');
     return { threats: ids.size, links };
@@ -90,26 +104,27 @@ async function loadStarterDocuments(client, userId) {
 
   await client.query('BEGIN');
   try {
-    const ids = new Map();
-    for (const d of read('components.csv')) {
+    const ids = new Map();                // document name → new component id
+    for (const doc of read('components.csv')) {
+      // component_type is fixed to 'information' (a policy or document).
       const { rows: [row] } = await client.query(
         `INSERT INTO control_components (name, component_type, status, description, notes, created_by,
                                          instantiation, document_kind)
          VALUES ($1, 'information', $2::component_status, $3, $4, $5, $6, $7) RETURNING id`,
-        [d.name, d.status, blank(d.description), blank(d.notes), userId, blank(d.instantiation),
-         blank(d.document_kind)]);
-      ids.set(d.name, row.id);
+        [doc.name, doc.status, blank(doc.description), blank(doc.notes), userId, blank(doc.instantiation),
+         blank(doc.document_kind)]);
+      ids.set(doc.name, row.id);
     }
     let links = 0;
-    for (const l of read('control-component-links.csv')) {
-      const control = await controlIdByTitle(client, l.control_title);
-      const component = ids.get(l.component_name);
+    for (const link of read('control-component-links.csv')) {
+      const control = await controlIdByTitle(client, link.control_title);
+      const component = ids.get(link.component_name);
       if (!control || !component) continue;
-      const r = await client.query(
+      const inserted = await client.query(
         `INSERT INTO control_component_links (control_id, component_id, role, created_by)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-        [control, component, blank(l.role), userId]);
-      links += r.rowCount;
+        [control, component, blank(link.role), userId]);
+      links += inserted.rowCount;
     }
     await client.query('COMMIT');
     return { documents: ids.size, links };

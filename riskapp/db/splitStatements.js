@@ -17,12 +17,29 @@
 // Respects the three things that make a naive split on ';' wrong: single-quoted
 // strings (with '' escaping), dollar-quoted bodies ($$ … $$ / $tag$ … $tag$,
 // which is how every function in this schema is written), and comments.
+//
+// Used only by migrate.js, only for files carrying `-- migrate:no-transaction`.
+// Input: the whole file as a string. Output: an array of statement strings
+// WITHOUT their terminating ';' (comments are kept inside the statement they
+// precede). Never throws: an unterminated quote or comment simply runs to the
+// end of the file, and Postgres then reports the syntax error when it is run.
+//
+// Known limits (none occur in the migrations today, and
+// migrate.splitStatements.test.js would catch a lossy split of an existing file):
+//   * dollar-quote tags containing digits ($body1$) are not recognised — the
+//     regex allows only letters and underscores — so a ';' inside such a body
+//     would split it;
+//   * E'…' strings using backslash escapes (E'it\'s') are not understood;
+//   * nested /* /* */ */ comments are not understood.
 function splitStatements(sql) {
-  const out = [];
-  let buf = '';
-  let i = 0;
+  const out = [];   // finished statements
+  let buf = '';     // the statement being collected
+  let i = 0;        // position in `sql`
   while (i < sql.length) {
     const ch = sql[i];
+    // The text from here on, so the patterns below can anchor at ^. (Copying
+    // the rest of the file per character is slow in theory, but migration files
+    // are small.)
     const rest = sql.slice(i);
 
     if (ch === "'") {                                   // single-quoted string
@@ -30,6 +47,7 @@ function splitStatements(sql) {
       if (m) { buf += m[0]; i += m[0].length; continue; }
     }
     if (ch === '$') {                                   // dollar-quoted body
+      // $$ or $tag$ opens a body; it ends at the next identical tag.
       const open = /^\$[A-Za-z_]*\$/.exec(rest);
       if (open) {
         const tag = open[0];
@@ -52,7 +70,7 @@ function splitStatements(sql) {
 
     buf += ch; i += 1;
   }
-  out.push(buf);
+  out.push(buf);  // whatever follows the last ';' (often just a newline)
   // Keep only statements with something executable in them.
   return out.filter((st) => st.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
 }

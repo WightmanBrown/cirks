@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/ScopesPage.jsx
+//
+// The list of scopes at /scopes, with a form to create one. A scope is a
+// named set of systems that a control objective can be narrowed to (see the
+// comment above the component). Each row links to /scopes/:id.
+// Access: any signed-in user reaches the route. Reading needs controls.read
+//   (the API checks it; without it the page shows "Could not load scopes.").
+//   Creating needs scopes.manage (admin, CISO and SIRO by default,
+//   migration 0126); without it the form is hidden and a read-only badge
+//   shows.
+// API: GET /scopes (getScopes) returns { scopes: [{ id, name, description,
+//   system_count, objective_count }], organisation_system_count };
+//   POST /scopes (createScope).
+// Built from: Shell, BackButton, HelpDot, ReadOnlyBadge, SortableTh, with
+//   sorting from useTableSort and the sort column kept in the address
+//   (useUrlSortState), so Back returns to the same order.
+
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { getScopes, createScope } from '../api';
@@ -14,16 +31,24 @@ import { useUrlSortState } from '../hooks/useUrlState';
 
 // Column key → value, for sorting the scopes by a header (useTableSort). The
 // whole-organisation row is not a scope and stays first.
+// Exported for ScopesPage.sort.test.jsx; the keys are the `column` names on
+// the SortableTh headers below.
 export const SCOPE_ACCESSORS = {
   scope:      (s) => s.name,
   systems:    (s) => s.system_count,
   objectives: (s) => s.objective_count,
 };
+// (This import sits below the constant; imports are hoisted, so it still
+// loads first.)
 import styles from './ScopesPage.module.css';
 
 // Scopes (v126): named sets of systems in which a control objective can apply —
 // e.g. the cardholder data environment. The whole organisation is the default and
 // needs no scope. Drawing one is a governance statement: scopes.manage.
+//
+// State: `data` is the API reply (null until loaded); `error` is shown above
+// the table for both load and create failures; `name`/`desc` are the create
+// form; `busy` disables the button while a create is in flight.
 export function ScopesPage() {
   const { hasCapability } = useAuth();
   const canManage = hasCapability('scopes.manage');
@@ -37,12 +62,16 @@ export function ScopesPage() {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(data?.scopes || [], { accessors: SCOPE_ACCESSORS, state: sortState });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // (Re)load the list; called on mount and after a create.
   const load = useCallback(async () => {
     try { setData(await getScopes()); setError(''); }
     catch { setError('Could not load scopes.'); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Submit the create form. A blank name is refused here before calling the
+  // API; the API's own error text (e.g. a duplicate name) is shown if it
+  // refuses. The name is sent as typed, not trimmed.
   async function create(e) {
     e.preventDefault();
     if (!name.trim()) { setError('A scope needs a name.'); return; }

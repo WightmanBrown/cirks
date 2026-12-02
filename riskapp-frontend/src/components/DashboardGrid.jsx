@@ -16,7 +16,19 @@
  *   - Only POSITION/ORDER (x/y/w per breakpoint) is persisted, to
  *     users.dashboard_layout. NULL there = use the role default.
  *   - Dragging is gated behind an explicit "Customise layout" edit mode so the
- *     default experience stays calm for non-expert users. Save / Reset / Done.
+ *     default experience stays calm for non-expert users. Save layout / Reset
+ *     to default / Cancel.
+ *
+ * Used by: pages/DashboardPage.jsx, which passes the role's widgets
+ * (ROLE_WIDGETS). Exported helpers (gridAt, defaultPositions, mergePositions,
+ * MIN_WIDGET_W) are tested in DashboardGrid.test.jsx.
+ * Props: widgets — an array of React elements, each with a stable string `key`
+ * (the key is what the saved layout refers to).
+ * API: getDashboardLayout() GET /users/me/dashboard-layout,
+ *      putDashboardLayout()  PUT /users/me/dashboard-layout (null = role default).
+ *
+ * Terms: a "breakpoint" (bp) is a named width band (three / two / one columns);
+ * "units" are react-grid-layout's grid units (12 across, or 1 in the one-column band).
  */
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
@@ -26,8 +38,8 @@ import { getDashboardLayout, putDashboardLayout }    from '../api';
 import 'react-grid-layout/css/styles.css';
 import styles from './DashboardGrid.module.css';
 
-const ROW_H  = 8;
-const MARGIN = 16;
+const ROW_H  = 8;    // px per grid row unit; small, so auto-fit heights are close to the content
+const MARGIN = 16;   // px gap between widgets, and around the edge
 
 // The narrowest a widget may be (owner, 2026-11-18: squeezed below a certain
 // width the content "looks terrible"). The dashboard shows as many columns as fit
@@ -49,6 +61,7 @@ const GRID = {
   one:   { cols: 1,  w: 1, columns: 1 },
 };
 const BREAKPOINTS = { three: widthFor(MAX_COLUMNS), two: widthFor(2), one: 0 };
+// The column count per breakpoint, in the shape react-grid-layout wants.
 const COLS = Object.fromEntries(Object.entries(GRID).map(([bp, g]) => [bp, g.cols]));
 
 // Per-widget width overrides (key → { bp: w }). Anything not listed uses the GRID default.
@@ -60,6 +73,8 @@ const WIDGET_W = {
 export function gridAt(width) {
   const bp = width >= BREAKPOINTS.three ? 'three' : width >= BREAKPOINTS.two ? 'two' : 'one';
   const { cols, columns } = GRID[bp];
+  // One grid unit's width: the width less the gaps between units and the two
+  // edge margins, shared equally.
   const colWidth = (width - MARGIN * (cols - 1) - 2 * MARGIN) / cols;
   return { bp, columns, widthOf: (w) => Math.round(w * colWidth + (w - 1) * MARGIN) };
 }
@@ -103,6 +118,8 @@ export function mergePositions(keys, saved) {
   if (!Object.keys(GRID).some(bp => saved[bp])) {
     const old = saved.lg || saved.md || saved.sm || saved.xs;
     if (!old) return defaults;
+    // Old layout: rank each widget by its reading order (top to bottom, then
+    // left to right); widgets it does not mention go last.
     const rank = Object.fromEntries([...old].sort((a, b) => a.y - b.y || a.x - b.x).map((it, n) => [it.i, n]));
     const order = [...keys].sort((a, b) => (rank[a] ?? Infinity) - (rank[b] ?? Infinity));
     return defaultPositions(order);
@@ -138,10 +155,19 @@ function withH(positions, heights) {
   return out;
 }
 
+// The grid. State:
+//   positions — x/y/w per widget per breakpoint (what is saved)
+//   heights   — each widget's measured height in px (derived, never saved)
+//   measured  — the first measurement has happened, so the grid may be shown
+//   editMode  — "Customise layout" is on, so dragging is allowed
+//   dirty     — a drag has happened since the last save, enabling Save
+//   saving    — a save or reset is in flight (buttons disabled)
 export function DashboardGrid({ widgets }) {
   const keys = widgets.map(w => w.key);
   const keysSig = keys.join('|'); // stable dependency for effects
 
+  // The grid's own width, kept up to date by react-grid-layout's hook; 1280 is
+  // only a guess for the very first render.
   const { width, containerRef } = useContainerWidth({ initialWidth: 1280 });
 
   const [positions, setPositions] = useState(() => defaultPositions(keys));
@@ -151,12 +177,15 @@ export function DashboardGrid({ widgets }) {
   const [dirty,     setDirty]     = useState(false);
   const [saving,    setSaving]    = useState(false);
 
-  // Baseline to revert to on "Done" without saving.
+  // Baseline to revert to on "Cancel" (leaving edit mode without saving).
   const baselineRef = useRef(null);
   // Refs to each widget's measuring wrapper.
   const measureRefs = useRef({});
 
   // ── Load saved layout once ──────────────────────────────────────────────
+  // Re-runs only if the set of widgets changes (keysSig). If the load fails the
+  // role default simply stays. `keys` is left out of the dependencies on
+  // purpose: it is a new array every render, keysSig stands for it.
   useEffect(() => {
     let cancelled = false;
     getDashboardLayout()
@@ -223,6 +252,7 @@ export function DashboardGrid({ widgets }) {
     };
   }, [keysSig]);
 
+  // What is drawn: the positions with the measured heights added.
   const renderLayouts = withH(positions, heights);
   const grid = gridAt(width);
 
@@ -246,6 +276,8 @@ export function DashboardGrid({ widgets }) {
     setEditMode(false);
   };
 
+  // Save and leave edit mode. There is no catch: a failed save leaves the
+  // dashboard in edit mode with no message (see the bug list).
   const saveLayout = async () => {
     setSaving(true);
     try {
@@ -258,6 +290,8 @@ export function DashboardGrid({ widgets }) {
     }
   };
 
+  // Clear the saved layout on the server (null = role default) and show the
+  // default. Same missing error handling as saveLayout.
   const resetToDefault = async () => {
     const def = defaultPositions(keys);
     setSaving(true);

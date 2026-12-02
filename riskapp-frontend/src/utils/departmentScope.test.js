@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// Tests: The department scope filter used by the list pages.
+// Run this file alone: npx vitest run src/utils/departmentScope.test.js
 
 /**
  * departmentScope — the single department-scoping predicate shared by the

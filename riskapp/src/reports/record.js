@@ -12,16 +12,33 @@
 //   used     who reads CIRKS, by role, and the lookups it answers (the
 //            knowledge search and the SOC enrichment), from the request log
 // Derived on read; nothing is stored.
+//
+// Exports computeRecord() and KINDS (the list of record kinds and their checks).
+// Used by GET /reports/record (src/routes/reports/index.js). Reads systems,
+// business_services, information_assets, control_components and their link
+// tables, api_request_log and users. Writes nothing.
+//
+// Surprising: "last change through CIRKS" is worked out from the request log
+// (api_request_log) by cutting the URL apart, not from an audit table. A
+// change the log does not see — a database repair, an import, a trigger — only
+// shows through the record's own updated_at.
 
 const { query } = require('../db/pool');
 
-const CURRENT_MONTHS = 12;
-const USE_DAYS = 90;
-const ROWS = 25;
+const CURRENT_MONTHS = 12;  // a record changed within this many months counts as current
+const USE_DAYS = 90;        // the "who reads CIRKS" window
+const ROWS = 25;            // at most this many gap rows per kind are returned
 
 // Each kind: its table, the URL area its API lives under (for the request
 // log), its page, and what "written down" asks of it. Every check is SQL on
 // alias t returning a boolean.
+//   kind/label  the code and display name of the record kind
+//   table       the table queried (interpolated into SQL: it comes only from
+//               this constant, never from a request)
+//   area        the /api/v1/<area>/ path segment its API lives under
+//   page        the frontend page prefix for links (null: no page of its own)
+//   active      SQL condition selecting live rows ('TRUE' = all rows)
+//   checks      [key, words shown when missing, SQL boolean on alias t]
 const KINDS = [
   {
     kind: 'system', label: 'Systems', table: 'systems', area: 'systems', page: '/systems/', active: 't.is_active',
@@ -62,10 +79,20 @@ const KINDS = [
   },
 ];
 
+// Builds one kind's part of the report.
+//   k  one entry of KINDS
+// Returns { kind, label, page, total, written: { complete, partial, missing,
+// checks, gaps, gaps_count }, current: { months, changed, untouched, stalest } }.
 async function kindReport(k) {
   const checks = k.checks.map(([key, words, sql]) => `${sql} AS "${key}"`).join(', ');
   // The last change made through CIRKS to this record or beneath it: the
   // request log names the record's id in the path (/api/v1/<area>/<id>/…).
+  // split_part on '/' of '/api/v1/systems/<id>/x' gives '' | api | v1 |
+  // systems | <id>, so part 4 is the area and part 5 the record's id. Only
+  // successful writes count (status < 400). GREATEST ignores a NULL, so a
+  // record with no logged write keeps its own updated_at. The endpoint column
+  // holds the full URL with any query string, so '/api/v1/systems/<id>?x'
+  // gives '<id>?x' and does not match; writes rarely carry a query string.
   const { rows } = await query(`
     WITH writes AS (
       SELECT split_part(l.endpoint, '/', 5) AS id, MAX(l.requested_at) AS at
@@ -97,7 +124,8 @@ async function kindReport(k) {
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - CURRENT_MONTHS);
   const changedRecently = rows.filter((r) => r.last_change && new Date(r.last_change) >= cutoff).length;
-  // Never changed since it was recorded: no later change than its creation.
+  // Never changed since it was recorded: no later change than its creation
+  // (within a minute, to allow for the writes that create a record).
   const untouched = rows.filter((r) => !r.last_change || new Date(r.last_change) - new Date(r.created_at) < 60000).length;
   const stalest = [...rows]
     .sort((a, b) => new Date(a.last_change || a.created_at) - new Date(b.last_change || b.created_at))
@@ -111,6 +139,9 @@ async function kindReport(k) {
   };
 }
 
+// Builds the whole C8 report. No inputs. Returns { generated_at, headline,
+// kinds[], used: { days, readers[], searches, enrichments, by_machine } }.
+// The kinds are read one after another, not in parallel.
 async function computeRecord() {
   const kinds = [];
   for (const k of KINDS) kinds.push(await kindReport(k));
@@ -118,7 +149,13 @@ async function computeRecord() {
   // Who reads CIRKS, by role: people who opened anything in it in the last
   // USE_DAYS days, and the knowledge lookups it answered. A machine (an API
   // key) is counted under the role it assumes. Unauthenticated requests (the
-  // public /meta) are no one reading the record.
+  // public /meta) are no one reading the record. Sign-in, a person's own
+  // settings and the organisation banner (auth, users, org, meta) are not
+  // reading the record either. USE_DAYS is a constant, so writing it into the
+  // SQL text is safe. by_machine is meant to count enrichment calls made with an
+  // API key (no user_id). In practice requestLogger tries to store the API
+  // key's id as user_id, the users foreign key refuses it, and the row is never
+  // written, so machine calls are missing from api_request_log and this reads 0.
   const [{ rows: readers }, { rows: [lookups] }, { rows: [people] }] = await Promise.all([
     query(`SELECT l.role, COUNT(DISTINCT l.user_id)::int AS people, COUNT(*)::int AS reads
              FROM api_request_log l

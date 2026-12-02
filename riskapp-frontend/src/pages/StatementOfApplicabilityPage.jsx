@@ -1,5 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/StatementOfApplicabilityPage.jsx
+ *
+ * The Statement of Applicability (SoA): for every control objective, whether
+ * it applies to the organisation, why, and how far it is implemented.
+ *
+ * URLs and the three kinds of view (the `framework` value):
+ *   /soa                 'all'     the record itself: every objective
+ *   /soa/custom          'custom'  the record, only objectives mapped to no standard
+ *   /soa/<standard code> e.g. /soa/iso27001: a standard's requirements, each
+ *                        DERIVED on the server from the objectives mapped to
+ *                        it. A requirement records only an exclusion.
+ * The View drop-down switches between them. Approved versions are shown on
+ * /soa only, because a version is a snapshot of the whole record.
+ *
+ * Who can see it: any signed-in user can open the route; every call below
+ * needs controls.read on the API (not held by the SIRO or meeting secretary
+ * by default), so without it the page shows its load error.
+ * Who can edit: controls.write (by default admin, CISO, risk analyst). On the
+ * record views the only edit here is deciding several objectives at once (the
+ * bulk bar) and setting how they are delivered; each objective is otherwise
+ * edited on its own page (/controls/:id). On a standard's view the only edit
+ * is excluding a requirement, with a reason, or withdrawing that exclusion.
+ *
+ * API calls (api/index.js):
+ *   getSoa(framework)            GET   /soa?framework=        the rows, grouped
+ *   getSoaCoverage(framework)    GET   /soa/coverage?framework= risk traceability
+ *   updateSoaEntry(id, body)     PATCH /soa/:id               exclude a requirement
+ *   decideSoaBulk(body)          POST  /soa/decisions         the bulk decision
+ *   setDeliveryBulk(ids, mode)   POST  /controls/delivery     bulk delivery mode
+ *   getSoaVersions()             GET   /soa/versions
+ *   createSoaVersion(note)       POST  /soa/versions          approve a version
+ *   downloadSoaExport(framework) GET   /soa/export            CSV
+ *   downloadSoaVersionExport(id) GET   /soa/versions/:id/export
+ *   getStandards()               GET   /standards             for the View list
+ *   getScopes()                  GET   /scopes                "Applies in" filter
+ * SoaFindingsPanel makes its own call for the SoA findings.
+ *
+ * Built from: Shell, BackButton, ReadOnlyBadge, Spinner, HelpDot,
+ * ControlStatusPill, MaturityChip, SoaFindingsPanel, and the local Stat,
+ * RegisterRow and RequirementRow below.
+ *
+ * Filters (summary figures, gap toggle, traceability band, scope) are page
+ * state, not in the address, so they reset on reload.
+ */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { getSoa, getSoaCoverage, updateSoaEntry, downloadSoaExport, getSoaVersions, createSoaVersion, downloadSoaVersionExport, getStandards, decideSoaBulk, getScopes, setDeliveryBulk } from '../api';
@@ -27,6 +72,9 @@ const BANDS = {
   untraced:       { label: 'Untraced', hint: 'Applicable and not yet implemented, with no risk link — feeds the action plan.' },
   not_applicable: { label: 'Excluded', hint: 'Excluded from the ISMS.' },
 };
+// The traceability band for one objective (c is a row merged with its
+// coverage figures in load() below). Order matters: excluded first, then
+// "treats a risk", then "implemented anyway".
 function deriveBand(c) {
   if (!c.applicable) return 'not_applicable';
   if ((c.risks_treated ?? 0) > 0) return 'treated';
@@ -42,12 +90,14 @@ const REQ_STATES = {
   excluded: { label: 'Excluded',       hint: 'Excluded for this standard, with a reason.' },
   gap:      { label: 'Gap',            hint: 'None of the control objectives mapped to this requirement is implemented or under way, or none is mapped, and it is not excluded.' },
 };
+// implementation_status value → words, e.g. 'partial' → its label.
 const STATUS_LABEL = IMPLEMENTATION_LABEL;
 
 // Clicking a summary figure narrows the register to the rows it counted — the
 // figure and the list are then the same question asked twice (owner, 2026-09-24).
 // "Applicable, not implemented" is the existing gap toggle, not a second
 // mechanism, and the traceability figures drive the existing band filter.
+// Exported (tests use it); each key is a figure, each value the rows it counts.
 export const STAT_FILTERS = {
   all:                   () => true,
   applicable:            c => !!c.applicable,
@@ -61,6 +111,8 @@ export const STAT_FILTERS = {
   gap:                   c => c.requirement_state === 'gap',
 };
 
+// The figures for the record views, counted from the loaded rows. (A
+// standard's view uses the summary the server sends instead.)
 function computeSummary(controls) {
   const applicable = controls.filter(c => c.applicable);
   return {
@@ -77,9 +129,12 @@ function computeSummary(controls) {
 // framework: 'all' — the record itself, one entry per control — or the code of any
 // standard in the registry, which is a derived lens on that record. Approved
 // versions snapshot the record, so they live on the 'all' view.
+// Props: framework, given by the /soa route ('all'); on /soa/:framework the
+// code comes from the address instead.
 export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   const params = useParams();
   const framework = frameworkProp || params.framework || 'all';
+  // isIso only picks which help text the title's ⓘ shows.
   const isIso = framework === 'iso27001';
   // 'all' and 'custom' are the record itself (editable); anything else is a
   // standard's derived lens. Approved versions snapshot the WHOLE record, so they
@@ -91,7 +146,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   const navigate = useNavigate();
   const canEdit = hasCapability('controls.write');
 
-  const [controls, setControls] = useState([]);   // flat, each tagged with .group (+ band on ISO)
+  const [controls, setControls] = useState([]);   // flat, each tagged with .group and its traceability .band
   const [groupOrder, setGroupOrder] = useState([]);
   const [coverage, setCoverage] = useState(null);  // { appetite_score, untreated_risks, controls }
   const [viewLabel, setViewLabel] = useState('');
@@ -148,6 +203,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     return () => window.removeEventListener('beforeunload', warn);
   }, [hasPendingWork]);
 
+  // busy: the CSV export is being prepared.
   const [busy, setBusy]       = useState(false);
 
   // The register is read-only; its one editing act is deciding several objectives
@@ -171,11 +227,14 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   const [approveNote, setApproveNote] = useState('');
   const [approving, setApproving] = useState(false);
 
+  // Approved versions (on /soa only). A failure leaves the list as it was.
   const loadVersions = useCallback(async () => {
     if (!isWholeRecord) return;
     try { const d = await getSoaVersions(); setVersions(d.versions); } catch { /* ignore */ }
   }, [isWholeRecord]);
 
+  // Once: the standards for the View list and the scopes for "Applies in".
+  // Either failing just leaves its list empty.
   useEffect(() => {
     getStandards().then(d => setStandards(d.standards || [])).catch(() => setStandards([]));
     getScopes().then(d => setScopes(d.scopes || [])).catch(() => setScopes([]));
@@ -186,7 +245,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   const load = useCallback(async ({ quiet = false } = {}) => {
     if (!quiet) setLoading(true);
     try {
-      const [d, cov] = await Promise.all([
+      const [soaData, coverageData] = await Promise.all([
         getSoa(framework),
         // Risk traceability applies to whatever catalogue is on screen, not just
         // ISO. Asking for the same framework keeps the two halves of this page
@@ -194,25 +253,27 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
         // ISO, which has 0 controls loaded, so this always came back empty).
         getSoaCoverage(framework).catch(() => null),
       ]);
-      const covMap = new Map((cov?.controls || []).map(c => [c.control_id, c]));
-      const flat = d.groups.flatMap(g => g.controls.map(c => {
-        const cv = covMap.get(c.control_id) || {};
+      // Merge each row with its coverage figures, keyed by control_id, and
+      // flatten the groups into one list (each row keeps its group's label).
+      const covMap = new Map((coverageData?.controls || []).map(c => [c.control_id, c]));
+      const flat = soaData.groups.flatMap(g => g.controls.map(c => {
+        const rowCoverage = covMap.get(c.control_id) || {};
         const merged = {
           ...c,
           group:             g.label,
-          risks_treated:     cv.risks_treated ?? 0,
-          systems_count:     cv.systems_count ?? 0,
-          max_treated_score: cv.max_treated_score ?? null,
-          any_verified:      !!cv.any_verified,
+          risks_treated:     rowCoverage.risks_treated ?? 0,
+          systems_count:     rowCoverage.systems_count ?? 0,
+          max_treated_score: rowCoverage.max_treated_score ?? null,
+          any_verified:      !!rowCoverage.any_verified,
         };
         merged.band = deriveBand(merged);
         return merged;
       }));
       setControls(flat);
-      setGroupOrder(d.groups.map(g => g.label));
-      setCoverage(cov);
-      setViewLabel(d.framework_label || '');
-      setSummaryFromServer(d.summary || null);
+      setGroupOrder(soaData.groups.map(g => g.label));
+      setCoverage(coverageData);
+      setViewLabel(soaData.framework_label || '');
+      setSummaryFromServer(soaData.summary || null);
       setError('');
     } catch (err) {
       setControls([]); setGroupOrder([]); setCoverage(null);
@@ -224,10 +285,14 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     }
   }, [framework]);
 
+  // load and loadVersions change only when the framework changes, so this
+  // runs on first visit and whenever the View is switched.
   useEffect(() => { load(); loadVersions(); }, [load, loadVersions]);
 
   // A requirement records only its exclusion; everything else about it is derived,
   // so after a change the server's re-derivation is the truth — refresh quietly.
+  // Used by RequirementRow. Returns true when saved so the row can react.
+  // savingCount drives the "Saving…" line; a failure shows in the error banner.
   async function patchRequirement(requirementId, body) {
     setSavingCount(n => n + 1);
     try {
@@ -243,11 +308,15 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     }
   }
 
+  // Tick or untick one objective, or a whole group, for the bulk bar.
   const toggleSelected = (id) => setSelected(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const setGroupSelected = (ids, on) => setSelected(prev => {
     const n = new Set(prev); ids.forEach(id => (on ? n.add(id) : n.delete(id))); return n;
   });
 
+  // "Decide N": adopt the selected objectives (optionally only in one scope)
+  // or mark them not applicable, which needs a reason. On success the
+  // selection and reason are cleared and a note says what happened.
   async function applyBulk() {
     if (!bulkApplies && !bulkReason.trim()) {
       setError('Marking objectives not applicable needs a reason.');
@@ -291,6 +360,9 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     }
   }
 
+  // Save a fetched file in the browser: a temporary link to the blob, clicked.
+  // (The file is fetched through the API client because the sign-in token is
+  // not a cookie, so a plain link to the API would not be signed in.)
   function triggerDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -299,6 +371,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     URL.revokeObjectURL(url);
   }
 
+  // Export CSV. A failure is ignored: nothing downloads and nothing is said.
   async function handleExport() {
     setBusy(true);
     try { const { blob, filename } = await downloadSoaExport(framework); triggerDownload(blob, filename); }
@@ -306,6 +379,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     finally { setBusy(false); }
   }
 
+  // Approve the live record as the next frozen version, with an optional note.
   async function handleApprove() {
     setApproving(true);
     try {
@@ -320,6 +394,7 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
     }
   }
 
+  // CSV of one approved version. Failures are ignored, as for handleExport.
   async function handleVersionExport(versionId) {
     try { const { blob, filename } = await downloadSoaVersionExport(versionId); triggerDownload(blob, filename); }
     catch { /* ignore */ }
@@ -331,7 +406,10 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   const clearRowFilters = () => { setStatFilter('all'); setGapOnly(false); setBandFilter('all'); };
   const noRowFilter = statFilter === 'all' && !gapOnly && bandFilter === 'all';
   // One predicate, used by the groups and by the "nothing matches" line, so the
-  // two can never disagree about what is on screen.
+  // two can never disagree about what is on screen. (It reads hasCoverage,
+  // declared a few lines below; that is safe because it is only called later,
+  // while the JSX is built.) The scope filter does not apply on a standard's
+  // view, whose rows are requirements.
   const rowFilter = (c) =>
     (STAT_FILTERS[statFilter] || STAT_FILTERS.all)(c)
     && (!gapOnly || (c.applicable && c.implementation_status !== 'implemented'))
@@ -341,6 +419,9 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
               ? c.applicable && !(c.scopes || []).length
               : (c.scopes || []).some(sc => sc.id === scopeFilter)));
 
+  // Derived for display: the figures, the View options (only standards with
+  // requirements loaded, plus the current one so the select never goes
+  // blank), the band counts, and whether coverage has anything to report.
   const summary = computeSummary(controls);
   const reqSummary = isStandard ? (summaryFromServer || {}) : null;
   const viewOptions = [
@@ -415,8 +496,8 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
         {error && (
           <div className={styles.errorBanner} role="alert">
             {/* The banner explains WHAT went wrong; the save-status line above
-                owns the count and the Retry. Two retry buttons for one action
-                is worse than none — you cannot tell whether they differ. */}
+                shows what is still being saved or edited. There is no Retry:
+                the change is made again by hand. */}
             <span>{error}</span>
           </div>
         )}
@@ -694,6 +775,10 @@ export function StatementOfApplicabilityPage({ framework: frameworkProp }) {
   );
 }
 
+// One summary figure. With onClick it is a toggle button that filters the
+// list (active = currently filtering); without, it is a plain figure.
+// Props: label, value, color (a CSS colour token, optional), onClick, active,
+// title (tooltip; defaults to "Show only: <label>").
 function Stat({ label, value, color, onClick, active, title }) {
   const body = (
     <>
@@ -714,6 +799,11 @@ function Stat({ label, value, color, onClick, active, title }) {
 // justification, how it is implemented and its maturity are all edited on the
 // objective's own page; the register reports them, and can only decide several
 // objectives at once through the bulk bar.
+// Props: ctrl (the merged row), showBand (coverage has something to say),
+// selectable (the person may use the bulk bar), selected, onToggle.
+// ctrl.status is the objective's derived status (adopted / not_assessed /
+// not_decided / not_applicable, utils/objectiveStatus.js);
+// ctrl.implementation_status is how far it is implemented.
 function RegisterRow({ ctrl, showBand, selectable, selected, onToggle }) {
   const band = ctrl.band || 'untraced';
   const treated = (ctrl.risks_treated ?? 0) > 0;
@@ -790,12 +880,25 @@ function RegisterRow({ ctrl, showBand, selectable, selected, onToggle }) {
 // A standard's requirement. Its state, status, drivers and justification are all
 // DERIVED from the controls mapped to it and shown read-only; the one thing it
 // records for itself is an exclusion, which needs a reason.
+//
+// Props: req (the requirement row; its id is in control_id), canEdit,
+// onPatch(id, body) (the page's patchRequirement), showBand, justSaved (show
+// the ✓ briefly), onEditingChange(id, isEditing) (tells the page this row
+// holds unsaved text, for the status line and the leave-page warning).
+// req.exclusion: 'explicit' = excluded here with a reason; 'inherited' =
+// excluded because every mapped objective is not applicable; else none.
+// State: excluding (the "Exclude because" box is open) and reason (the text).
 function RequirementRow({ req, canEdit, onPatch, showBand, justSaved = false, onEditingChange }) {
   const explicit = req.exclusion === 'explicit';
   const [excluding, setExcluding] = useState(false);
   const [reason, setReason] = useState(explicit ? (req.justification ?? '') : '');
+  // When the saved exclusion changes (after a save and reload), start again
+  // from what the server now holds.
   useEffect(() => { setReason(explicit ? (req.justification ?? '') : ''); setExcluding(false); }, [explicit, req.justification]);
 
+  // "Unsaved text" means: an existing reason has been changed, or a new
+  // exclusion has a reason typed but not yet sent. Reported to the page on
+  // every change, and cleared when the row goes away.
   const editing = explicit ? reason !== (req.justification ?? '') : (excluding && reason.trim() !== '');
   useEffect(() => { onEditingChange?.(req.control_id, editing); }, [editing, req.control_id, onEditingChange]);
   useEffect(() => () => onEditingChange?.(req.control_id, false), [req.control_id, onEditingChange]);
@@ -853,6 +956,9 @@ function RequirementRow({ req, canEdit, onPatch, showBand, justSaved = false, on
       {explicit ? (
         <div className={styles.justification}>
           <span className={styles.fieldLabel}>Excluded because</span>
+          {/* Saved when the box loses focus, and only if it still has text and
+              differs from what is saved. An emptied box is not sent (a reason
+              is required) and simply stays as "being edited". */}
           <textarea
             className={styles.justInput} rows={1} value={reason} disabled={!canEdit}
             onChange={e => setReason(e.target.value)}

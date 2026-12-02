@@ -1,5 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SystemDetailPage.jsx
+ *
+ * One system, at /systems/:id. A summary card, then tabs, each opening on a
+ * picture (a relation diagram) whose boxes unfold a list beneath:
+ *   Risks               the system's risks (drawn inline by the page below)
+ *   Details             name, description, owner, manager, shared, security
+ *                       system; Save and Deactivate
+ *   Components          what the system is made of: its pattern, components
+ *                       recorded, standard builds, the security solutions its
+ *                       components trigger, and parts expected but not recorded
+ *   Control objectives  objectives on the system, their state, and choosing
+ *                       a security solution where one is needed
+ *   Information Assets  assets held on the system; link and unlink
+ *   Threats             threats identified against it; assess one
+ *   Suppliers           (with suppliers.read) SuppliersPanel
+ *
+ * Who can see it: any signed-in user can open the route; GET /systems/:id
+ * needs systems.read (every role except the SIRO by default).
+ * Who can edit (front end; the API checks every write again):
+ *   canEdit    CAN_EDIT role list (= the default holders of systems.write)
+ *              AND, for an IAM/IAO with department isolation on, the
+ *              system is in their own department (utils/seatScope.js)
+ *   canAdmin   ciso or admin, same seat rule: Deactivate (API: systems.delete)
+ *   asset link/unlink  same roles; on a shared system an IAM/IAO may link
+ *              and unlink only their own department's assets
+ *   assess a threat    canEdit and risks.write
+ *
+ * API calls (api/index.js), by where they are made:
+ *   page        getSystem GET /systems/:id, updateSystem PUT /systems/:id,
+ *               deactivateSystem DELETE /systems/:id, getUsers GET /users
+ *   Components  getArchitecture GET /architecture (standard builds),
+ *               getSystemSecurity GET /systems/:id/security,
+ *               searchComponents GET /components,
+ *               linkSystemComponent POST /systems/:id/components,
+ *               unlinkSystemComponent DELETE /systems/:id/components/:cid,
+ *               setSystemComponentStatus PATCH /systems/:id/components/:cid
+ *   Controls    getSystemControls GET /systems/:id/controls,
+ *               addSystemControl POST, removeSystemControl DELETE,
+ *               setSystemControlStatus PATCH /systems/:id/controls/:cid,
+ *               chooseSystemSolution PUT /systems/:id/solution-choices/:cid,
+ *               getSystemOrganisationObjectives GET /systems/:id/controls/organisation,
+ *               getControls GET /controls (search)
+ *   Assets      getAvailableInformationAssets GET /systems/:id/available-information-assets,
+ *               linkSystemInformationAsset POST, unlinkSystemInformationAsset DELETE,
+ *               getRiskAnswer GET /risks/:id/answer (the worst risk, for the picture)
+ *   Threats     getSystemSecurity, getSystemControls (for the picture)
+ * Child components make further calls of their own (SystemPatternSection,
+ * PatternAdoptionPanel, ComponentRecordFindingBanner, SuppliersPanel,
+ * ComponentModal, RiskCreateModal).
+ *
+ * Built from: Shell, BackButton, ReadOnlyBadge, ViewModeToggle,
+ * SystemSummaryCard, ComponentRecordFindingBanner, the System*Diagram
+ * pictures, FilterChip, SystemPatternSection, SystemSecuritySolutions,
+ * PatternAdoptionPanel, ComponentModal, SuppliersPanel, RiskCreateModal,
+ * and the tab components below.
+ *
+ * The open tab and each picture's choice are page state, not in the
+ * address, so a reload or Back returns to the Risks tab.
+ */
 import { HelpDot } from '../components/HelpDot';
 import { PatternChip } from '../components/PatternChip';
 import { useState, useEffect, useCallback } from 'react';
@@ -43,9 +103,16 @@ import { SystemSecuritySolutions, triggeredSolutions } from '../components/Syste
 import { SystemPatternSection } from '../components/SystemPatternSection';
 import { TypeBadge } from '../components/ComponentPill';
 
+// Roles that may edit a system (before the department seat check), and roles
+// that may deactivate one. Role lists, not capability checks: they match the
+// default holders of systems.write and systems.delete, but an admin who
+// changes those grants changes the API without changing these buttons.
 const CAN_EDIT  = new Set(['ciso', 'admin', 'risk_analyst', 'security_consultant', 'information_asset_manager']);
 const CAN_ADMIN = new Set(['ciso', 'admin']);
 
+// The component types listed on the Components tab, in order. 'information'
+// (policies and documents) is left out on purpose: those are not recorded on
+// a system, and the search below drops them too.
 const PPITF_TYPES = [
   { key: 'people',     label: 'People' },
   { key: 'process',    label: 'Process' },
@@ -57,7 +124,12 @@ const PPITF_TYPES = [
 
 // ── PPITF Components tab ──────────────────────────────────────────────────────
 
-
+// The Components tab.
+// Props: system (from GET /systems/:id), canEdit, onRefresh (reload the system).
+// State: the search box and its results, the type filter, which list to show
+// (scope), the standard builds (patterns of components), the system's
+// security view, the standard-build offer being shown (adopt), a one-line
+// notice after adopting, and whether the new-component dialog is open.
 function ComponentsTab({ system, canEdit, onRefresh }) {
   const { hasCapability } = useAuth();
   const [search,    setSearch]    = useState('');
@@ -80,6 +152,9 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
   useEffect(() => {
     getArchitecture().then(a => setBuilds(a.builds || [])).catch(() => setBuilds([]));
   }, []);
+  // Reload the security view whenever a component is added, removed or changes
+  // state. The system object is new after every reload, so these two strings
+  // stand in for "the components changed" without refetching on every render.
   const componentCount = (system.components || []).length;
   const componentStates = (system.components || []).map(c => `${c.id}:${c.component_status}`).join(',');
   useEffect(() => {
@@ -92,10 +167,15 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     ? builds.filter(b => b.name.toLowerCase().includes(search.trim().toLowerCase())) : [];
   const offerBuild = (b) => { setNotice(''); setAdopt({ builds: [b], component: null }); };
 
+  // The standard builds that include a component.
   const buildsWith = (componentId) => builds.filter(b => b.components.some(c => c.id === componentId));
 
   const linkedIds = new Set((system.components || []).map(c => c.id));
 
+  // Search the component library 300 ms after typing stops (at least 2
+  // characters), leaving out policies/documents and anything already on the
+  // system. Errors are ignored. linkedIds is left out of the dependencies on
+  // purpose: it is a new Set every render and would restart the search.
   useEffect(() => {
     if (search.length < 2) { setResults([]); return; }
     const t = setTimeout(async () => {
@@ -117,6 +197,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     setAdopt({ builds: inBuilds, component: c });
   }
 
+  // PatternAdoptionPanel has copied a standard build onto the system.
   function handleAdopted(result, build) {
     setAdopt(null); setSearch(''); setResults([]);
     setNotice(`${build.name} adopted: ${result.added} component${result.added === 1 ? '' : 's'} added`
@@ -124,6 +205,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     onRefresh();
   }
 
+  // Record a component on the system. API errors show at the top of the tab.
   async function handleLink(componentId) {
     setLinkError(''); setAdopt(null);
     try {
@@ -136,6 +218,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     }
   }
 
+  // Remove a component from the system (no confirmation).
   async function handleUnlink(componentId) {
     setLinkError('');
     try {
@@ -146,6 +229,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     }
   }
 
+  // A component was just created in ComponentModal: record it here too.
   async function handleCreated(created) {
     setShowNew(false);
     try {
@@ -158,6 +242,9 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
     }
   }
 
+  // Split the recorded components into the system's own and the shared ones
+  // (organisation-wide, or on a security system), then group the chosen list
+  // by type for display.
   const all    = system.components || [];
   const shared = all.filter(isSharedComponent);
   const own    = all.filter(c => !isSharedComponent(c));
@@ -418,10 +505,6 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
   );
 }
 
-// ── Controls tab (control posture) ────────────────────────────────────────────
-// A system's control posture: the controls deployed on it and their maturity
-// (control-maturity model). Maturity flows to every risk on this system whose
-// threat the control counters.
 // ── Threats tab ───────────────────────────────────────────────────────────────
 // A threat linked to a system is an IDENTIFIED exposure. It is only ASSESSED
 // once a risk exists for that system × threat pair — that risk is what scores
@@ -429,6 +512,12 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
 // say so, which is how an estate can end up with 223 identified threats and 36
 // assessments and still look finished. Unassessed threats sort first: they are
 // the outstanding work.
+//
+// Props: system, canAssess (may start an assessment), onAssess(threat) (the
+// page opens RiskCreateModal for this system and that threat).
+// State: layer (which source × category is drawn), filter (which list is
+// unfolded: null, 'all' or a combination key), and the security view and
+// controls the picture needs (fetched here; failures leave them empty).
 function ThreatsTab({ system, canAssess, onAssess }) {
   const navigate = useNavigate();
   const threats  = system.threats || [];
@@ -453,6 +542,9 @@ function ThreatsTab({ system, canAssess, onAssess }) {
   const listed = !filter ? [] : filter === 'all' ? threats : (comboOf(filter)?.threats || []);
   const stripe = comboOf(filter)?.stripe;
   const chipWords = filter === 'all' ? 'All threats' : comboOf(filter)?.word;
+  // Choose a layer in the picture. The list unfolds and scrolls into view;
+  // choosing the same one again folds it. setTimeout lets the list render
+  // before scrolling to it.
   function pickThreats(key) {
     if (key !== 'all') setLayer(key);
     if (filter === key) { setFilter(null); return; }
@@ -551,6 +643,16 @@ function ThreatsTab({ system, canAssess, onAssess }) {
   );
 }
 
+// ── Controls tab (control posture) ────────────────────────────────────────────
+// A system's control posture: the controls deployed on it and their maturity
+// (control-maturity model). Maturity flows to every risk on this system whose
+// threat the control counters.
+//
+// Props: system, canEdit, onRefresh (reload the page's system).
+// State: the system's controls (null until loaded), its security view, the
+// solution picked in each row's drop-down (choice), the search, the error
+// line, the picture's chosen box (filter), and what the organisation
+// delivers once (org, fetched only when showOrg is first switched on).
 function ControlsTab({ system, canEdit, onRefresh }) {
   const [controls,  setControls]  = useState(null);
   // What the security architecture wants here: an objective with no solution
@@ -573,6 +675,8 @@ function ControlsTab({ system, canEdit, onRefresh }) {
     getSystemOrganisationObjectives(system.id).then(setOrg).catch(() => setErr('Could not load what the organisation delivers.'));
   }, [showOrg, org, system.id]);
 
+  // Reload the controls and the security view (the latter in the background;
+  // if it fails the tab works as a plain list).
   const load = useCallback(async () => {
     try { setControls(await getSystemControls(system.id)); }
     catch (e) { setErr(e.response?.data?.error || 'Failed to load controls'); }
@@ -584,6 +688,8 @@ function ControlsTab({ system, canEdit, onRefresh }) {
   // asked; the row says so, since no person's name is on that choice.
   const countedInPlace = new Map((security?.objectives || [])
     .filter(o => o.state === 'delivered' && o.choice_source === 'in_place').map(o => [o.control_id, o]));
+  // Objectives the architecture wants here that have no solution chosen yet
+  // (or two in conflict), by control id.
   const undecided = new Map((security?.objectives || []).filter(o => o.state !== 'delivered').map(o => [o.control_id, o]));
   // Undecided objectives first; one the system does not record yet still gets a row.
   const allRows = [
@@ -591,6 +697,7 @@ function ControlsTab({ system, canEdit, onRefresh }) {
       .map(o => ({ id: o.control_id, title: o.title, unrecorded: true })),
     ...(controls || []),
   ].sort((a, b) => Number(undecided.has(b.id)) - Number(undecided.has(a.id)));
+  // The rows behind each box of the picture; a chosen box narrows the list.
   const sets = objectiveSets(security, controls);
   const rows = filter && sets[filter] ? allRows.filter(r => sets[filter].has(r.id)) : allRows;
   // The chip naming the box whose objectives are listed (no counts: the box
@@ -601,6 +708,8 @@ function ControlsTab({ system, canEdit, onRefresh }) {
     operational: 'In place', degraded: 'Degraded', missing: 'Missing or not checked', not_applicable: 'Not applicable here',
     all: 'All objectives',
   };
+  // A box in the picture was chosen. 'unrecorded' is not a filter: it scrolls
+  // to the "implied but not recorded" block instead.
   function pick(key) {
     if (key === 'unrecorded') {
       setFilter(null);
@@ -625,6 +734,9 @@ function ControlsTab({ system, canEdit, onRefresh }) {
   // dataset was built with: complete → operational, degraded → degraded,
   // otherwise missing).
   const STATUS_FROM_DELIVERY = { complete: 'operational', degraded: 'degraded' };
+  // Add each objective, re-read the system to learn how each is now
+  // delivered, then set each one's status from that. One at a time, so a
+  // failure part-way leaves the earlier ones recorded (the message says so).
   async function recordWanted(controlIds) {
     setErr(''); setRecording(true);
     try {
@@ -640,6 +752,8 @@ function ControlsTab({ system, canEdit, onRefresh }) {
     finally { setRecording(false); }
   }
 
+  // Choose the security solution for one objective on this system. The API
+  // answers with the updated security view, which replaces ours.
   async function handleChoose(controlId, patternId) {
     setErr('');
     try {
@@ -649,7 +763,10 @@ function ControlsTab({ system, canEdit, onRefresh }) {
   }
 
   const linkedIds = new Set((controls || []).map(c => c.id));
+  // How each objective is delivered here (v145), by control id.
   const delivery = new Map((system.control_delivery || []).map(d => [d.control_id, d]));
+  // Search objectives to add, as in ComponentsTab: 300 ms debounce, 2+
+  // characters, errors ignored, objectives already here left out.
   useEffect(() => {
     if (search.length < 2) { setResults([]); return; }
     const t = setTimeout(async () => {
@@ -663,6 +780,7 @@ function ControlsTab({ system, canEdit, onRefresh }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, controls]);
 
+  // Add or remove an objective on this system, then reload the list.
   async function handleAdd(controlId) {
     setErr('');
     try { await addSystemControl(system.id, controlId); setSearch(''); setResults([]); await load(); }
@@ -745,7 +863,7 @@ function ControlsTab({ system, canEdit, onRefresh }) {
       {filter && <FilterChip words={CHIP[filter]} stripe={SET_STRIPE[filter]} onClose={() => setFilter(null)} />}
       {controls == null ? (
         <p className={styles.muted}>Loading…</p>
-      ) : !filter && security ? null : rows.length === 0 ? (
+      ) : !filter && security ? null /* folded: the picture is showing */ : rows.length === 0 ? (
         <p className={styles.emptyGroup}>{filter && filter !== 'all' ? 'None.' : 'No control objectives recorded on this system yet.'}</p>
       ) : (
         rows.map(c => (
@@ -874,6 +992,12 @@ function ControlsTab({ system, canEdit, onRefresh }) {
 
 // ── Information Assets tab ────────────────────────────────────────────────────
 
+// Props: system, canLinkAssets (may add assets), canUnlinkAsset(asset) (may
+// remove this one), isExpert (C/I/A numbers or one impact word), onRefresh.
+// State: assets that could be linked (available) and the search over them,
+// the error line, the picture's chosen box (filter: 'all', 'sets' = the
+// assets setting the system's impact, or 'dept:<id>'), and the answer for
+// the system's worst risk, which the picture draws.
 function InformationAssetsTab({ system, canLinkAssets, canUnlinkAsset, isExpert, onRefresh }) {
   const navigate  = useNavigate();
   const [available, setAvailable] = useState([]);
@@ -885,6 +1009,8 @@ function InformationAssetsTab({ system, canLinkAssets, canUnlinkAsset, isExpert,
   // until a box is chosen (or List all).
   const [filter, setFilter] = useState(null);
   const [worst, setWorst] = useState(null);
+  // risk_paths comes worst first, so [0] is the worst risk. `live` stops a
+  // late answer for a previous risk from being stored.
   const worstId = system.risk_paths?.[0]?.risk_id;
   useEffect(() => {
     if (!worstId) { setWorst(null); return undefined; }
@@ -900,12 +1026,15 @@ function InformationAssetsTab({ system, canLinkAssets, canUnlinkAsset, isExpert,
     : assets.filter((a) => `dept:${a.department_id || 'none'}` === filter);
   const stripe = filter === 'sets' ? SETS_STRIPE : deptOf(filter)?.stripe;
   const chipWords = filter === 'all' ? 'All information assets' : filter === 'sets' ? 'Setting the system\u2019s impact' : deptOf(filter)?.name;
+  // Choose a box; the same box again folds the list. Scrolls to the list.
   function pickAssets(key) {
     if (filter === key) { setFilter(null); return; }
     setFilter(key);
     setTimeout(() => document.getElementById('assets-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
   }
 
+  // The assets this person could link here (the API decides which). Reloaded
+  // after every link/unlink, since that changes the answer. Errors ignored.
   const loadAvailable = useCallback(async () => {
     setLoadingAvail(true);
     try {
@@ -938,6 +1067,7 @@ function InformationAssetsTab({ system, canLinkAssets, canUnlinkAsset, isExpert,
     }
   }
 
+  // The search box filters the available list locally, by name.
   const filteredAvail = available.filter(a =>
     search.length < 1 || a.name.toLowerCase().includes(search.toLowerCase())
   );
@@ -1027,6 +1157,10 @@ function InformationAssetsTab({ system, canLinkAssets, canUnlinkAsset, isExpert,
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
+// The page. State: the system, the people for the Owner/Manager lists, the
+// load error, the Details form fields (copied from the system on every load
+// so Save sends what is on screen), the open tab, the Risks tab's unfolded
+// list, and the threat being assessed (opens RiskCreateModal).
 export function SystemDetailPage() {
   const { id }   = useParams();
   const navigate = useNavigate();
@@ -1064,6 +1198,9 @@ export function SystemDetailPage() {
   const canLinkAssets  = CAN_EDIT.has(user?.role) && seatCanLinkAsset(user, departmentIsolation, system?.department_id, system?.is_shared);
   const canUnlinkAsset = (ia) => CAN_EDIT.has(user?.role) && seatCanUnlinkAsset(user, departmentIsolation, system?.department_id, ia.department_id);
 
+  // Fetch the system and refill the Details form. Passed to every tab as
+  // onRefresh. It does not set loading, so a reload keeps the page (and its
+  // scroll position) on screen.
   const load = useCallback(async () => {
     try {
       const s = await getSystem(id);
@@ -1079,6 +1216,12 @@ export function SystemDetailPage() {
     }
   }, [id]);
 
+  // First load for this id: the system and, for an editor, the people list.
+  // Note: canEdit is read here before the system has loaded, when its
+  // department is still unknown. For an IAM/IAO with department isolation on
+  // it is therefore false, the people list is never fetched, and the Owner and
+  // Manager lists offer only "— unassigned —" (the saved choice is still sent
+  // unchanged on Save). Runs again only when the id changes.
   useEffect(() => {
     Promise.all([
       load(),
@@ -1089,6 +1232,7 @@ export function SystemDetailPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  // Save the Details form, reload, and show "✓ Saved" for 2.5 s.
   async function handleSave(e) {
     e.preventDefault();
     if (!name.trim()) { setFormErr('Name is required'); return; }
@@ -1103,6 +1247,8 @@ export function SystemDetailPage() {
     } finally { setSaving(false); }
   }
 
+  // Deactivate after a browser confirm, then go to the systems list.
+  // A failure sets `error`, which is only drawn while no system is loaded.
   async function handleDeactivate() {
     if (!window.confirm(`Deactivate "${system.name}"?`)) return;
     try {
@@ -1189,6 +1335,8 @@ export function SystemDetailPage() {
         </div>
 
         {activeTab === 'risks' && (() => {
+          // The register link goes to validated risks if there are any,
+          // otherwise to those awaiting validation.
           const view = (system.risk_count_validated ?? 0) > 0 ? 'current' : 'future';
           const register = <button type="button" className={styles.linkBtn} onClick={() => navigate(`/risks/${view}?system=${system.id}`)}>
             Open them in the risk register →</button>;

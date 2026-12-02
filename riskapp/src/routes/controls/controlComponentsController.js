@@ -2,12 +2,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// The components (PPITF parts: people, process, information, technology,
+// facility) linked to one control objective — the catalogue list of what can
+// deliver it. Routes:
+//   GET    /controls/:id/components                       list them
+//   POST   /controls/:id/components                       link an existing one, or create and link
+//   PATCH  /controls/:controlId/components/:componentId   edit the component and its role here
+//   DELETE /controls/:controlId/components/:componentId   unlink (the component itself stays)
+//
+// Guards (index.js): GET controls.read; the rest controls.write (default roles:
+// admin, ciso, risk_analyst).
+// Tables: control_components (the shared component library — one row per
+// component, used by every control, system and solution that names it) and
+// control_component_links (control ↔ component, with this control's `role`).
+// No audit_log rows are written here and nothing runs under withActor.
+//
+// Triggers that can fire:
+//   - trg_control_group_link_recompute (0128) on link/unlink: when the control
+//     is delivered "for a group" and the component is a people group, the
+//     control's reach changes, so its risks' probabilities are recomputed;
+//   - trg_link_no_guideline (0139) refuses to link a guideline document, which
+//     is advisory and cannot deliver a control (caught below as 409).
+
 const { query } = require('../../db/pool');
 
+// The component_type values (PPITF) and the library-wide component status values.
 const VALID_TYPES    = new Set(['people', 'process', 'information', 'technology', 'facility']);
 const VALID_STATUSES = new Set(['operational', 'degraded', 'planned', 'decommissioned', 'unknown']);
 
 // GET /controls/:id/components
+// Returns 200 { components: [...] } — each component's library fields plus
+// `role` (what it does for this control), ordered by type then name.
+// 404 when the control does not exist.
 async function getControlComponents(req, res, next) {
   const { id } = req.params;
 
@@ -20,6 +46,7 @@ async function getControlComponents(req, res, next) {
       return res.status(404).json({ error: `Control ${id} not found.` });
     }
 
+    // A Promise.all around a single query: it behaves exactly like a plain await.
     const [componentsResult] = await Promise.all([
       query(
         `SELECT
@@ -53,6 +80,16 @@ async function getControlComponents(req, res, next) {
 // Body may contain either:
 //   existing_component_id — link an existing component (no creation)
 //   name + component_type + ... — create a new component and link it
+// Optional either way: role (this control's use of it). For a new component
+// also description, notes, status (default 'unknown').
+// Responses:
+//   201 { component: { ...library fields, role } }
+//   400 a new component with no name, or a bad component_type or status;
+//       or a published document with no review date (v141 check constraint)
+//   404 the control, or the existing component, does not exist
+//   409 the component is already linked, or it is a guideline (v139 trigger)
+// The create path is two separate statements, not a transaction: if the link
+// insert fails, the new component is left in the library unlinked.
 async function createControlComponent(req, res, next) {
   const { id: controlId } = req.params;
   const {
@@ -154,6 +191,13 @@ async function createControlComponent(req, res, next) {
 }
 
 // PATCH /controls/:controlId/components/:componentId
+// Body (all optional): name, status, description, notes — these change the
+// LIBRARY component, so the change shows everywhere the component is used, not
+// only on this control; role — changes only this control's link.
+// Responses:
+//   200 { component: { id, component_type, name, status, description, notes, updated_at, role } }
+//   400 a blank name or an unknown status
+//   404 the component is not linked to this control
 async function updateControlComponent(req, res, next) {
   const { controlId, componentId } = req.params;
   const {
@@ -182,6 +226,11 @@ async function updateControlComponent(req, res, next) {
       return res.status(404).json({ error: 'Component not found on this control.' });
     }
 
+    // The component update and the role update run in parallel, on separate
+    // pooled connections (not one transaction).
+    // COALESCE($n, column) keeps the current value when the parameter is null.
+    // So description or notes sent as "" or null are turned into null and then
+    // KEEP their old value: they cannot be cleared through this route.
     const [compResult] = await Promise.all([
       query(
         `UPDATE control_components
@@ -209,6 +258,7 @@ async function updateControlComponent(req, res, next) {
         : Promise.resolve(),
     ]);
 
+    // The role to return: the one just set, or else the one already stored.
     const updatedRole = role !== undefined
       ? role?.trim() || null
       : (await query(
@@ -223,6 +273,8 @@ async function updateControlComponent(req, res, next) {
 }
 
 // DELETE /controls/:controlId/components/:componentId
+// Removes only the link; the component stays in the library and on any system.
+// Responses: 204 unlinked; 404 it was not linked to this control.
 async function unlinkControlComponent(req, res, next) {
   const { controlId, componentId } = req.params;
 

@@ -19,19 +19,29 @@
 //              a risk score, with the event that moved it.
 //
 // Derived on read; nothing stored.
+//
+// Exports computeQuality(), computeStandard(code), listStandards(),
+// computeWork(departmentId), computeChanges(departmentId, days). Used by
+// GET /reports/quality, /reports/standards[/:code], /reports/work and
+// /reports/changes (src/routes/reports/index.js), which validates `days`
+// (1-1095) before calling computeChanges. Writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL, OPEN_ACTION } = require('./riskRows');
 const { changesSql } = require('./department');
 const { fetchSoaRows, resolveView } = require('../routes/soa');
 
-const DAY = 86400000;
+const DAY = 86400000;   // milliseconds in a day
+// Reads the action threshold score from org_config. A TypeError here
+// ("Cannot read properties of undefined") means org_config has no row.
 const action = async () => (await query('SELECT mandatory_action_score FROM org_config LIMIT 1')).rows[0].mandatory_action_score;
 
 // ── Control quality ──────────────────────────────────────────────────────────
 // Per applicable objective: its rating, owner, where it is in place, and the
 // active risks at or above the threshold on systems where it counters the
 // threat and is in place (the risks leaning on it working).
+// $1 = the action threshold. Only objectives the SoA marks applicable appear.
+// owner_name: the SoA entry's owner if named, else the objective's own owner.
 const QUALITY_SQL = `
   SELECT c.id AS control_id, c.title, vr.framework_ref, c.delivery, c.effectiveness, c.rated_at,
          ru.full_name AS rated_by_name, ou.full_name AS owner_name,
@@ -46,6 +56,10 @@ const QUALITY_SQL = `
     LEFT JOIN users ru ON ru.id = c.rated_by
     LEFT JOIN users ou ON ou.id = COALESCE(se.owner_user_id, c.owner_user_id)`;
 
+// Control quality. No inputs. Returns { action_threshold, totals, objectives[],
+// owners[] }. Bands: effectiveness 1-2 weak, 3 adequate, 4-5 strong, NULL
+// not_rated. owners[] counts the weak and not-rated objectives per owner name
+// ('' collects those with no owner, shown with owner_name null).
 async function computeQuality() {
   const threshold = await action();
   const { rows } = await query(QUALITY_SQL, [threshold]);
@@ -71,12 +85,20 @@ async function computeQuality() {
 }
 
 // ── Meeting a standard ───────────────────────────────────────────────────────
+// Sort order for requirement states: worst first.
 const STATE_ORDER = { gap: 0, partial: 1, covered: 2, excluded: 3 };
 
+// Meeting one standard.
+//   code  the standard's code (standards.code)
+// Returns null when no standard has that code (the route sends 404);
+// otherwise { code, name, enabled, loaded, totals, requirements[],
+// objectives[] }. loaded is false when its requirements are not uploaded.
 async function computeStandard(code) {
   const { rows: [std] } = await query('SELECT code, name, is_enabled FROM standards WHERE code = $1', [code]);
   if (!std) return null;
   const rows = await fetchSoaRows(await resolveView(code));
+  // Per objective, how many systems (organisation-wide, not only one
+  // department) record it as not in place.
   const { rows: missingOn } = await query(`
     SELECT sc.control_id, COUNT(*) FILTER (WHERE sc.status NOT IN ('operational', 'degraded', 'not_applicable'))::int AS systems_missing
       FROM system_controls sc GROUP BY sc.control_id`);
@@ -116,6 +138,8 @@ async function computeStandard(code) {
   };
 }
 
+// The standards switched on that have requirements loaded, for the picker.
+// Returns [{ code, name }].
 async function listStandards() {
   const { rows } = await query(`SELECT s.code, s.name FROM standards s WHERE s.is_enabled
                                    AND EXISTS (SELECT 1 FROM standard_controls sc WHERE sc.standard_id = s.id)
@@ -124,6 +148,12 @@ async function listStandards() {
 }
 
 // ── Work in progress ─────────────────────────────────────────────────────────
+// The open security actions.
+//   departmentId  UUID to keep only actions touching that department
+//                 (v_security_action_departments), or null for all
+// Returns { action_threshold, department_id, totals, actions[], people[] }.
+// An action is overdue only once accepted: a proposed one has no commitment yet.
+// points: what the open work will take off the linked risks (score - target).
 async function computeWork(departmentId = null) {
   const threshold = await action();
   const [{ rows: actions }, { rows: items }, { rows: links }, { rows: risks }] = await Promise.all([
@@ -147,7 +177,7 @@ async function computeWork(departmentId = null) {
   const inScope = (a) => !departmentId || a.departments.includes(departmentId);
   const now = Date.now();
   const rows = actions.filter(inScope).map((a) => {
-    const its = items.filter((i) => i.action_id === a.id);
+    const actionItems = items.filter((i) => i.action_id === a.id);
     const linked = links.filter((l) => l.action_id === a.id).map((l) => riskBy.get(l.risk_id)).filter(Boolean);
     // The points the committed work removes on the risks this action is for.
     const points = linked.reduce((n, r) => n + (r.target_score != null && r.target_score < r.score ? r.score - r.target_score : 0), 0);
@@ -157,7 +187,7 @@ async function computeWork(departmentId = null) {
       overdue: !!(a.accepted_at && overdue), days_overdue: a.accepted_at && overdue ? Math.floor((now - new Date(a.target_date).getTime()) / DAY) : 0,
       owner_name: a.owner_name, subject_type: a.subject_type,
       departments: a.departments.map((d) => deptName.get(d)).filter(Boolean),
-      items: its.length, items_done: its.filter((i) => i.status === 'completed').length,
+      items: actionItems.length, items_done: actionItems.filter((i) => i.status === 'completed').length,
       risks: linked.map((r) => ({ risk_id: r.id, system_name: r.system_name, threat_name: r.threat_name, score: r.score, target_score: r.target_score })),
       high_risks: linked.filter((r) => r.score >= threshold).length,
       points,
@@ -187,13 +217,24 @@ async function computeWork(departmentId = null) {
 }
 
 // ── What changed ─────────────────────────────────────────────────────────────
+// Words for risk_residual_history.source (the residual_change_source enum).
+// 'action_verified' is a historical value: the verify step is gone (v97).
 const WHY = {
   action_verified: 'Security work completed',
   direct_edit: 'Changed by hand',
   corrective_action: 'Corrective action',
 };
 
+// Every change to a risk score in the last `days` days.
+//   departmentId  UUID to narrow to one department, or null for all
+//   days          whole number of days (the route checks 1-1095)
+// Returns { department_id, days, totals, changes[], by_source[] }.
+// A change with no earlier score (the first judgement) has before = null and
+// is reported as direction 'up', adding 0 points.
 async function computeChanges(departmentId = null, days = 90) {
+  // changesSql puts "<scope> = $1" in its join. For the whole organisation the
+  // scope is the literal TRUE and $1 is passed as true, so the test always
+  // passes; Postgres still needs $1 used, which this keeps.
   const sql = departmentId ? changesSql('s.department_id') : changesSql('TRUE');
   const { rows } = await query(sql, [departmentId || true, String(days)]);
   const { rows: depts } = await query(`SELECT r.id AS risk_id, s.department_id, d.name AS department_name
@@ -211,6 +252,7 @@ async function computeChanges(departmentId = null, days = 90) {
     if (!bySource.has(k)) bySource.set(k, { source: k, why: WHY[k] || k, down: 0, up: 0, points: 0 });
     const g = bySource.get(k);
     g[c.direction] += 1;
+    // Points taken off (negative when the score rose); 0 with no earlier score.
     g.points += (c.before ?? c.after) - c.after;
   }
   return {

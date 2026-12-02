@@ -25,6 +25,25 @@
 //   * supplier evidence dates are relative to the day the script runs.
 // Real vendors appear only as products; anything that goes wrong is on a
 // fictional supplier (owner, question 6).
+//
+// Who runs it: install.js step 1 (with --out <temporary directory>), or a
+// developer regenerating data/ by hand. No database, no API, no environment:
+// it reads baseline/*.csv and the story modules beside it (hostingClasses.js,
+// solution-patterns.js) and writes one CSV per dataset into the output
+// directory, which it DELETES AND RE-CREATES first — so --out must name a
+// directory you are happy to lose.
+//
+// How it fails: a plain Error naming the inconsistency, before anything is
+// written — e.g. 'no hosting class for system "X"' (add X to hostingClasses.js),
+// 'component "X" on Y is not in the library', 'pattern part "X" is not in the
+// library', 'no objective for CIRKS1.XX-NN' (the baseline's controls.csv lacks
+// that reference), 'deliberate problem names X on Y, which the story does not
+// put there'. Each means the story below and the baseline no longer agree.
+//
+// The sections below edit the in-memory tables in order (1 systems, 2
+// components, 3 what is on each system, 4 delivery patterns, 5 suppliers, 6
+// control status, 7 ratings), and later sections read what earlier ones made,
+// so the order matters.
 
 const fs = require('fs');
 const path = require('path');
@@ -32,12 +51,16 @@ const { parse } = require('../../csv');
 
 const HERE = __dirname;
 const BASE = path.join(HERE, 'baseline');
+// --out <dir>: where to write. `outArg > 0` because index 0 is node itself; a
+// --out with nothing after it falls back to data/.
 const outArg = process.argv.indexOf('--out');
 const OUT  = outArg > 0 && process.argv[outArg + 1]
   ? path.resolve(process.argv[outArg + 1])
   : path.join(HERE, 'data');
 
 // ── CSV in/out ──────────────────────────────────────────────────────────────────
+// Every baseline CSV, by file name without .csv ("systems", "system-components"…).
+// columns keeps the header's order so the written file matches the baseline's.
 const data = {};     // slug → { columns, rows }
 for (const f of fs.readdirSync(BASE).filter((x) => x.endsWith('.csv'))) {
   const text = fs.readFileSync(path.join(BASE, f), 'utf8');
@@ -45,26 +68,34 @@ for (const f of fs.readdirSync(BASE).filter((x) => x.endsWith('.csv'))) {
   data[f.replace(/\.csv$/, '')] = { columns, rows: parse(text).records };
 }
 const rows = (slug) => data[slug].rows;
+// One CSV field: quoted (with "" for ") when it holds a comma, quote or line
+// break; null/undefined become empty. Matches what db/csv.js parses.
 const esc = (v) => {
   if (v === null || v === undefined) return '';
   const s = String(v);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
+// Write one dataset back out, CRLF line endings, columns in the baseline's order
+// (a value in a column the baseline lacks is dropped; a missing one is empty).
 function write(slug) {
   const { columns, rows: rs } = data[slug];
   const out = [columns.join(','), ...rs.map((r) => columns.map((c) => esc(r[c])).join(','))].join('\r\n') + '\r\n';
   fs.writeFileSync(path.join(OUT, `${slug}.csv`), out);
 }
+// day(-45) = the date 45 days before the build, as YYYY-MM-DD (UTC). Supplier
+// evidence and contract dates are relative so a build never ages.
 const today = new Date();
 const day = (offset) => new Date(today.getTime() + offset * 864e5).toISOString().slice(0, 10);
 
 // ── The story ───────────────────────────────────────────────────────────────────
+// The default owner (IAO) and manager (IAM) of a new system that names none.
 const IAO = { infosec: 'C.Shannon@mig.local' };
 const IAM = { infosec: 'R.Perlman@mig.local' };
 
 // §2 — the hosting class of every system (shared with architecture.js).
 const CLASS = require('./hostingClasses');
 const { patternFor } = require('./solution-patterns');
+// system name → its class key (IT, AZ, SAAS, OT, INF, OTHER).
 const classOf = {};
 for (const [k, list] of Object.entries(CLASS)) for (const s of list) classOf[s] = k;
 
@@ -143,6 +174,7 @@ const BACKUP = [
   { name: 'Configuration backup (network appliances)', parts: [['Network configuration backup', 'on_system']] },
   { name: 'Provided by the supplier', kind: 'supplier' },
 ];
+// The patterns of a list whose names are given, e.g. named(EDR, 'CrowdStrike EDR').
 const named = (list, ...names) => list.filter((p) => names.includes(p.name));
 const CONTAINMENT = [
   { name: 'CrowdStrike host containment', parts: [['Crowdstrike Falcon Agent', 'on_system'], ['Crowdstrike SaaS', 'service', 'Host Intrusion Detection System'],
@@ -332,6 +364,9 @@ const OT_OBJECTIVE = { reference_code: 'CIRKS.OT.T-01', title: 'Operational Tech
   description: 'Any system which is defined an Operational Technology has its attack surface minimised. Networks are heavily segregated and permit list network policies in use. Systems are physically protected including access to electronic connection. User accounts are minimised.' };
 
 // ── 1. Systems ──────────────────────────────────────────────────────────────────
+// renameIn: replace old names with new in one column of a dataset.
+// dedupe: keep the first row per key, dropping later duplicates (a rename can
+// make two baseline rows describe the same thing).
 const renameIn = (slug, col, map) => { for (const r of rows(slug)) if (map[r[col]]) r[col] = map[r[col]]; };
 const dedupe = (slug, keyFn) => { const seen = new Set(); data[slug].rows = rows(slug).filter((r) => { const k = keyFn(r); if (seen.has(k)) return false; seen.add(k); return true; }); };
 for (const [slug, col] of [['systems', 'name'], ['system-assets', 'system_name'], ['system-components', 'system_name'],
@@ -383,6 +418,8 @@ for (const r of rows('components')) {
   if (PER_SYSTEM_SITES.has(r.name)) r.instantiation = 'per_system';
   if (r.status === 'unknown') r.status = 'operational';
 }
+// component name → its type (technology, people, …). Also the test of "is it in
+// the library": a name not here is not a component.
 const typeOf = Object.fromEntries(rows('components').map((r) => [r.name, r.component_type]));
 
 // ── 3. What is on each system, from its class ───────────────────────────────────
@@ -390,6 +427,7 @@ const onSystem = {};   // system → Map(component → { status, role })
 for (const r of rows('system-components')) {
   (onSystem[r.system_name] ||= new Map()).set(r.component_name, { status: r.status === 'unknown' ? 'operational' : r.status, role: r.role });
 }
+// put: record component c on system s (or overwrite its state); drop: remove it.
 const put = (s, c, status = 'operational') => { (onSystem[s] ||= new Map()).set(c, { status, role: '' }); };
 const drop = (s, c) => onSystem[s]?.delete(c);
 const SAAS_PRODUCT = { 'IT Support Ticketing System': 'Helix ServiceDesk', 'Support Knowledge base': 'Helix ServiceDesk',
@@ -452,6 +490,8 @@ for (const [sys, m] of Object.entries(onSystem)) {
 
 // ── 4. Library: links and delivery patterns ─────────────────────────────────────
 // Objectives by their own CIRKS reference (v1.1; NIST CSF is a reporting set).
+// CIRKS reference (e.g. CIRKS1.DM-07) → objective title. The CSVs link by title,
+// the story by reference; T(ref) converts and throws on an unknown reference.
 const titleByRef = {};
 for (const r of rows('controls')) if (r.reference_code) titleByRef[r.reference_code] = r.title;
 const T = (ref) => { if (!titleByRef[ref]) throw new Error(`no objective for ${ref}`); return titleByRef[ref]; };
@@ -475,6 +515,8 @@ for (const [ref, names] of Object.entries(LIBRARY_REMOVE)) {
 data['delivery-patterns'] = { columns: ['name', 'kind', 'notes', 'solution_pattern', 'slots_not_needed'], rows: [] };
 data['delivery-pattern-objectives'] = { columns: ['pattern_name', 'control_title'], rows: [] };
 data['delivery-pattern-parts'] = { columns: ['pattern_name', 'component_name', 'component_type', 'location', 'service_system_name'], rows: [] };
+// solution name → JSON of its parts, to check that one name always means one
+// set of parts (solutions are shared between objectives since v147).
 const solutionParts = {};
 for (const [ref, patterns] of Object.entries(PATTERNS)) {
   for (const p of patterns) {
@@ -530,6 +572,11 @@ rows('soa-entries').push({ control_title: OT_OBJECTIVE.title, applicable: 'true'
 rows('soa-entry-scopes').push({ control_title: OT_OBJECTIVE.title, scope_name: OT_SCOPE.name });
 
 // ── 5. Suppliers and evidence (§5, fictional names carry the problems) ──────────
+// What a supplier is expected to evidence (v143/v146): its type's objectives,
+// plus, for a supplier on a particular system, the objectives it is relied on
+// to deliver there. expected(type) reads expectedSys, which forSystem() sets
+// for the duration of one call — a small piece of shared state, so evidence
+// built with a function (ev(..., () => expected(SP))) is computed per system.
 const setTitles = {};   // applies_to → [titles]
 for (const r of rows('supplier-type-objectives')) (setTitles[r.applies_to] ||= []).push(r.control_title);
 // v146: a supplier relied on to deliver an objective on the system it touches
@@ -560,6 +607,9 @@ const SUPPLIERS = [
   ['Plotnet', 'Secure radio equipment.'],
 ];
 for (const [name, notes] of SUPPLIERS) rows('suppliers').push({ name, notes });
+// rel: add a supplier relationship row. ev: add an evidence row; titles is a
+// list of objective titles or a function computed for the evidence's system.
+// Contracts default to started 500 days ago and ending in 600.
 const rel = (supplier, type, dept, system, component, extra = {}) => rows('supplier-relationships').push({
   supplier_name: supplier, relationship_type: type, department_name: dept, system_name: system || '', component_name: component || '',
   component_type: component ? typeOf[component] : '', description: extra.description || '', contract_ref: extra.ref || '',
@@ -622,12 +672,23 @@ ev('CrowdStrike', PR, null, 'Crowdstrike SaaS', 'contract_terms', 'Master servic
     'CIRKS1.EST-04', 'CIRKS1.SVM-02', 'CIRKS1.SVM-03', 'CIRKS1.SVM-04'].map(T).includes(t)), day(-17));
 
 // ── 6. Control status on each system, derived from the patterns ─────────────────
+// statusOn: a component's state on a system (undefined when not recorded).
+// orgState: an organisation-wide component's state in the library.
+// liveSupplierEvidence: an active hosting/contracted supplier on the system has
+// unexpired evidence naming this objective.
 const statusOn = (sys, comp) => onSystem[sys]?.get(comp)?.status;
 const orgState = (comp) => (rows('components').find((r) => r.name === comp)?.status) || 'operational';
 const liveSupplierEvidence = (sys, title) => rows('supplier-relationships').some((r) => r.system_name === sys && r.status === 'active'
   && [SP, CS].includes(r.relationship_type)
   && rows('supplier-evidence').some((e) => e.supplier_name === r.supplier_name && e.system_name === sys
       && (!e.expires_on || e.expires_on >= day(0)) && e.control_titles.split(' | ').includes(title)));
+// The state an objective is delivered in on a system: 'complete', 'degraded',
+// 'incomplete', or 'none' when no pattern is in play there. The same rule the
+// application applies (v152): of the objective's patterns, prefer one in play
+// (its on-system part is recorded, or it has none), then the best state. A
+// pattern is complete when every part is operational, degraded when any is
+// degraded, otherwise incomplete. A supplier pattern is in play when a
+// hosting/contracted supplier is active on the system, complete with live evidence.
 function delivered(sys, ref) {
   let best = null;
   for (const p of PATTERNS[ref]) {
@@ -647,6 +708,7 @@ function delivered(sys, ref) {
   return best && best.inPlay ? best.state : 'none';
 }
 const refOf = Object.fromEntries(Object.entries(titleByRef).map(([ref, t]) => [t, ref]));
+// Systems whose ME End-Point Central (patching) part is degraded in the baseline.
 const DEGRADED_PATCHING = new Set(Object.entries(onSystem).filter(([, m]) => m.get('ME End-Point Central')?.status === 'degraded').map(([s]) => s));
 for (const r of rows('system-controls')) {
   if (r.status === 'not_applicable') continue;
@@ -670,6 +732,9 @@ for (const r of rows('system-controls')) {
   if (r.system_name === 'Prison Management System' && refOf[r.control_title] === 'CIRKS1.DM-07') r.status = 'operational';
 }
 // ── 7. Ratings: every asset assessed against every mandatory table ───────────────
+// Every asset gets a rating against every mandatory impact table, at its
+// current highest C, I and A, so no impact moves — except the assets the story
+// leaves incomplete on purpose.
 const mandatory = rows('impact-tables').filter((t) => t.mandatory === 'true').map((t) => t.name);
 const assetCia = Object.fromEntries(rows('information-assets').map((a) => [a.name, null]));
 const ratings = rows('asset-impact-ratings');
@@ -682,6 +747,8 @@ for (const a of Object.keys(assetCia)) {
 }
 for (const [asset, [c, i, a]] of Object.entries(RERATE_SEVERE)) {
   const r = ratings.find((x) => x.asset_name === asset && x.impact_table_name === 'Life, safety and liberty');
+  // The existing rating, or a new one pushed onto the list (the comma expression
+  // pushes and then yields the row just pushed).
   const row = r || (ratings.push({ asset_name: asset, impact_table_name: 'Life, safety and liberty' }), ratings.at(-1));
   Object.assign(row, { rated_level: Math.max(c, i, a), c_level: c, i_level: i, a_level: a });
 }
@@ -694,10 +761,13 @@ for (const asset of Object.keys(assetCia)) {
     ratings.push({ asset_name: asset, impact_table_name: table, rated_level: Math.max(c, i, a), c_level: c, i_level: i, a_level: a });
   }
 }
-// Never-rated assets stay never rated only where the story says so.
+// Never-rated assets stay never rated only where the story says so: these two
+// lose every rating; the other two INCOMPLETE_ASSETS keep the ratings the
+// baseline gave them but get no new ones.
 data['asset-impact-ratings'].rows = ratings.filter((r) => !(INCOMPLETE_ASSETS.has(r.asset_name) && ['Cyber Response Playbooks', 'Information Risk Knowledge'].includes(r.asset_name)));
 
 // ── Write ───────────────────────────────────────────────────────────────────────
+// Replace the output directory wholesale, so no file from an older build lingers.
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 for (const slug of Object.keys(data)) write(slug);

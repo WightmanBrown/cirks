@@ -16,6 +16,20 @@
 //   M7  risk reduction over time
 //   M8  the decision record
 // Derived on read; the monthly capture keeps each system's counts (decision 4).
+//   (M6, the people needed to run it, is built inside computeSystem().)
+//
+// Exports:
+//   listSystems(departmentId, userId)  My systems, for GET /reports/systems
+//   computeSystem(systemId)            one system, for GET /reports/systems/:id
+//   systemHeadlines()                  every system's monthly counts, for
+//                                      src/jobs/metricCapture.js
+//   systemKey(id)                      the metric_snapshots key 'system.headline:<id>'
+//   DEFINITION_VER
+// The route checks an IAM or IAO may see the department or system first.
+// Reads most of the register: systems, risks, system_controls, standards and
+// their mappings, security actions and items, business services, information
+// assets and ratings, exceptions, meetings, risk_decision_views,
+// metric_snapshots, audit_log and several views. Writes nothing.
 
 const { query } = require('../db/pool');
 const { RISKS_SQL } = require('./riskRows');
@@ -24,7 +38,8 @@ const { changesSql, heatMap, riskRow, answerOf } = require('./department');
 const { canAcceptRiskAtScore } = require('../auth/acceptanceAuthority');
 
 const DEFINITION_VER = 1;
-const RECORD_DAYS = 365;
+const RECORD_DAYS = 365;   // the window for "my record" and for score changes
+// Open action (alias a); a copy of OPEN_ACTION in riskRows.js.
 const OPEN = `a.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')`;
 const systemKey = (id) => `system.headline:${id}`;
 
@@ -34,6 +49,12 @@ const systemKey = (id) => `system.headline:${id}`;
 // that applies here is in place (v161's rule, on one system): those recorded on
 // the system by their status there, those delivered once for the organisation
 // by the Statement of Applicability. Excluded requirements do not count.
+// $1 = array of system UUIDs. One row per (system, requirement, mapped
+// objective). status_here is the system_controls status when recorded here;
+// for an objective delivered once for the organisation and not recorded here,
+// operational/missing from the SoA's implementation status; otherwise NULL
+// (an objective delivered for a GROUP of systems and not recorded here is
+// therefore ignored).
 const COMPLIANCE_SQL = `
   SELECT sys.id AS system_id, s.code, s.name AS standard_name, sc.id AS requirement_id, sc.ref_code, sc.title AS requirement,
          c.id AS control_id, c.title AS objective, vr.framework_ref AS objective_ref,
@@ -53,6 +74,12 @@ const COMPLIANCE_SQL = `
    WHERE sys.id = ANY($1::uuid[])
      AND NOT EXISTS (SELECT 1 FROM standard_requirement_exclusions e WHERE e.standard_control_id = sc.id)`;
 
+// Folds COMPLIANCE_SQL rows into, per system, a list of standards:
+// { code, name, applies, met, partial, gap, requirements[] }. A requirement
+// is counted only when one of its objectives is recorded on the system;
+// 'met' when every applicable objective is operational, 'partial' when some
+// are operational or any is degraded, else 'gap'. Standards with nothing
+// applying on the system are left out. Returns Map(system_id -> list).
 function complianceBySystem(rows) {
   const out = new Map();   // system_id -> code -> { name, requirements: Map }
   for (const r of rows) {
@@ -63,7 +90,7 @@ function complianceBySystem(rows) {
     if (!reqs.has(r.requirement_id)) {
       reqs.set(r.requirement_id, { id: r.requirement_id, ref: r.ref_code, title: r.requirement, recorded: false, objectives: [] });
     }
-    const q = reqs.get(r.requirement_id);
+    const q = reqs.get(r.requirement_id);   // q = this requirement's entry
     if (r.recorded_here) q.recorded = true;
     if (r.status_here && r.status_here !== 'not_applicable') {
       q.objectives.push({ control_id: r.control_id, title: r.objective, ref: r.objective_ref, status: r.status_here });
@@ -94,6 +121,11 @@ function complianceBySystem(rows) {
 }
 
 // ── M1, M9, M10 ──────────────────────────────────────────────────────────────
+//   departmentId  whose systems to list
+//   userId        the reader, for managed_by_me and their own record (M9)
+// Returns null when the department does not exist (the route sends 404);
+// otherwise { generated_at, definition_ver, department, thresholds,
+// systems[], shared: { relied_on[], depends_on }, record }.
 async function listSystems(departmentId, userId) {
   const [{ rows: [cfg] }, { rows: [dept] }, { rows: systems }, { rows: allRisks }] = await Promise.all([
     query(`SELECT mandatory_action_score, exception_accept_owner_max FROM org_config LIMIT 1`),
@@ -144,6 +176,8 @@ async function listSystems(departmentId, userId) {
              JOIN systems s ON s.id = bss.system_id AND s.department_id IS DISTINCT FROM $1`, [departmentId]),
   ]);
 
+  // system id -> objective counts; any status other than operational or
+  // degraded counts as missing.
   const byStatus = new Map();
   for (const o of objectives) {
     if (!byStatus.has(o.system_id)) byStatus.set(o.system_id, { operational: 0, degraded: 0, missing: 0 });
@@ -165,11 +199,13 @@ async function listSystems(departmentId, userId) {
       risks: rs.length, max_score: rs.length ? Math.max(...rs.map((r) => r.score)) : null,
       at_or_above_action: at.length, answered: at.filter((r) => answerOf(r) !== 'nothing').length,
       objectives: byStatus.get(s.id) || { operational: 0, degraded: 0, missing: 0 },
+      // A system appears in v_system_component_findings only while its record is incomplete.
       record_complete: !recordOf.has(s.id), record_missing: recordOf.get(s.id) || 0,
       open_actions: actionsOf.get(s.id) || 0,
       compliance: (complianceOf.get(s.id) || []).map(({ code, name, applies, met, partial, gap }) => ({ code, name, applies, met, partial, gap })),
       since: last ? { period: last.period, at_or_above_action: last.summary.at_or_above_action } : null,
     };
+  // Most unanswered high risks first, then the highest score, then by name.
   }).sort((a, b) => (b.at_or_above_action - b.answered) - (a.at_or_above_action - a.answered)
     || (b.max_score ?? 0) - (a.max_score ?? 0) || a.system_name.localeCompare(b.system_name));
 
@@ -187,7 +223,12 @@ async function listSystems(departmentId, userId) {
 // ── M9: what this person has done, from what CIRKS records with a name ───────
 // Personal objectives are not stored (decision 6): this is the evidence they are
 // measured against. Complete only as far as the audit trail is (H-15).
+//   userId  the person
+// Returns { days, items_completed, median_days_to_complete, completed (first
+// 25), items_open, score_changes, assets_rated, actions_raised,
+// meetings_attended, recorded_changes }.
 async function myRecord(userId) {
+  // SQL text for "RECORD_DAYS days ago"; RECORD_DAYS is a constant.
   const since = `now() - interval '${RECORD_DAYS} days'`;
   const [{ rows: items }, { rows: [counts] }] = await Promise.all([
     query(`SELECT i.id, i.completed_at, a.title AS action_title, s.name AS system_name,
@@ -211,6 +252,8 @@ async function myRecord(userId) {
                WHERE ma.user_id = $1 AND ma.present AND m.meeting_date >= (${since})::date)::int              AS meetings_attended,
              (SELECT COUNT(*) FROM audit_log WHERE user_id = $1 AND created_at >= ${since})::int               AS recorded_changes`, [userId]),
   ]);
+  // Median days from the action's acceptance to the item's completion (the
+  // upper middle value for an even count).
   const taken = items.map((i) => i.days_taken).filter((d) => d != null).sort((a, b) => a - b);
   return {
     days: RECORD_DAYS,
@@ -222,6 +265,9 @@ async function myRecord(userId) {
 }
 
 // ── M2–M5, M7, M8: one system ────────────────────────────────────────────────
+// Every action with an item on the system or about one of its risks.
+// $1 = system UUID. items: JSON, those on this system first (`here`); risks:
+// JSON, only this system's risks, each with its accepted baseline score.
 const ACTIONS_SQL = `
   SELECT a.id, a.title, a.status::text AS status, a.target_date, a.accepted_at, a.completed_at,
          u.full_name AS owner_name,
@@ -249,6 +295,7 @@ const ACTIONS_SQL = `
 
 // Every decision on the system's risks, with who made it and, for a minuted
 // one, whether the department's IAO or IAM was in the room (M8).
+// $1 = system UUID. department_present: JSON array of their names.
 const MINUTES_SQL = `
   SELECT x.risk_id, ai.id AS item_id, m.id AS meeting_id, m.meeting_date, m.minutes_issued_at, ai.decision_text,
          ai.decision_recorded_at, ru.full_name AS recorded_by_name, ai.entity_type,
@@ -266,6 +313,11 @@ const MINUTES_SQL = `
     JOIN systems s ON s.id = r.system_id
     LEFT JOIN users ru ON ru.id = ai.decision_recorded_by`;
 
+//   systemId  the system's UUID
+// Returns null only when no system has that id (the route sends 404); a
+// retired (inactive) system still gets a report. Otherwise { generated_at, definition_ver, system, thresholds,
+// headline, heat_map, risks, assets, services, actions, compliance, value,
+// improvement, decisions, people }. Throws on a database error.
 async function computeSystem(systemId) {
   const [{ rows: [cfg] }, { rows: [sys] }, { rows: allRisks }] = await Promise.all([
     query(`SELECT mandatory_action_score, exception_accept_analyst_max, exception_accept_owner_max, setup_phase_active
@@ -309,6 +361,7 @@ async function computeSystem(systemId) {
     query(COMPLIANCE_SQL, [[systemId]]),
     // Every objective not in place here that counters a risk on this system,
     // whatever its score: the IAM funds the system, not only its worst risks.
+    // FIX_ROWS_SQL's $1 is a minimum score; 1 lets every risk through.
     query(`SELECT * FROM (${FIX_ROWS_SQL}) f WHERE f.system_id = $2`, [1, systemId]),
     query(`SELECT u.control_id, c.title AS objective, vr.framework_ref AS objective_ref, p.id AS pattern_id, p.name,
                   p.cost_one_off::float AS cost_one_off, p.cost_annual::float AS cost_annual, p.cost_basis,
@@ -353,10 +406,13 @@ async function computeSystem(systemId) {
             GROUP BY 1 ORDER BY 2 DESC, 1`, [systemId]),
   ]);
 
+  // risk id -> the threat's description; risk id -> the threat's name.
   const describe = new Map(threats.map((t) => [t.risk_id, t.description]));
   const label = new Map(risks.map((r) => [r.id, r.threat_name]));
 
   // ── M5: value made and to come ───────────────────────────────────────────
+  // Value made: per completed action and risk, the score at acceptance
+  // (baseline) against today's.
   const made = [];
   for (const a of actions.filter((x) => ['completed', 'verified'].includes(x.status))) {
     for (const r of a.risks) {
@@ -364,6 +420,9 @@ async function computeSystem(systemId) {
         threat_name: r.threat_name, before: r.baseline, now: r.score, removed: Math.max(0, r.baseline - r.score) });
     }
   }
+  // Value to come: per objective not in place here, the judged points it
+  // would remove across this system's risks and how many it would take below
+  // the threshold.
   const next = new Map();
   for (const f of fixes) {
     if (!next.has(f.control_id)) next.set(f.control_id, { control_id: f.control_id, title: f.title, reference: f.framework_ref, risks: 0, judged: 0, points: 0, below: 0 });
@@ -383,6 +442,8 @@ async function computeSystem(systemId) {
     const options = candidates.filter((c) => c.control_id === n.control_id)
       .map((c) => ({ solution_id: c.id, name: c.name, cost: costFor(c, 1) }));
     const priced = options.filter((o) => o.cost && o.cost.one_off != null).sort((a, b) => a.cost.one_off - b.cost.one_off);
+    // Priced for one system; with several candidates, the cheapest one-off
+    // is shown as "from".
     const cost = priced[0]?.cost || null;
     return { ...n, solutions: options, cost, from: options.length > 1 && !!cost,
       points_per_thousand: cost && cost.one_off ? Math.round((n.points / (cost.one_off / 1000)) * 100) / 100 : null };
@@ -390,6 +451,8 @@ async function computeSystem(systemId) {
 
   // ── M8: the decision record, newest first ─────────────────────────────────
   const decisions = [];
+  // validated_at is stamped by return_risk() too, so a risk the CISO
+  // returned also shows here as kind 'validated' (at the time of the return).
   for (const v of validations) {
     if (v.validated_at) decisions.push({ risk_id: v.risk_id, kind: 'validated', at: v.validated_at, by: v.validated_by_name,
       words: v.treatment_decision ? `treatment ${v.treatment_decision}` : null });
@@ -407,7 +470,11 @@ async function computeSystem(systemId) {
   for (const a of accepted) {
     decisions.push({ risk_id: a.risk_id, kind: 'action_accepted', ref: a.action_id, at: a.accepted_at, by: a.accepted_by_name, words: a.title, action_id: a.action_id });
   }
+  // Newest first. A decision with no time gives NaN, which leaves the sort
+  // order for that entry undefined.
   decisions.sort((a, b) => new Date(b.at) - new Date(a.at));
+  // Recorded views (risk_decision_views) are attached to the decision they
+  // are about by risk, kind and reference.
   const viewKey = (risk, kind, ref) => `${risk}|${kind}|${ref || ''}`;
   const viewsOn = new Map();
   for (const v of views) {
@@ -460,6 +527,8 @@ async function computeSystem(systemId) {
   };
 }
 
+// The counts for one system's risks: total, at or above the threshold,
+// beyond the owner's limit, and how the high ones are answered.
 function systemHeadline(risks, action, ownerMax) {
   const at = risks.filter((r) => r.score >= action);
   return {
@@ -475,6 +544,7 @@ function systemHeadline(risks, action, ownerMax) {
 }
 
 // For the monthly capture: every system's headline counts from one read.
+// Returns [{ metric_key, summary }] for every active system.
 async function systemHeadlines() {
   const [{ rows: [cfg] }, { rows: risks }, { rows: systems }] = await Promise.all([
     query(`SELECT mandatory_action_score, exception_accept_owner_max FROM org_config LIMIT 1`),

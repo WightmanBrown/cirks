@@ -12,6 +12,11 @@
 //   POST   /help/keys        — register an instrumented key (admin; idempotent)
 //   PUT    /help/:key        — upsert/clear the text for a key+locale (admin)
 //   GET    /help/coverage    — every registered key + which locales have text (admin)
+//
+// Tables: help_keys (one row per instrumented UI element: key, placement,
+// page_hint) and help_content (the text, one row per key per locale). Edits
+// also write audit_log rows (entity_type 'help_content') directly from this file.
+// admin.manage is held only by admin. No department scoping — help is global.
 
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
@@ -28,6 +33,8 @@ const VALID_PLACEMENT = new Set(['top', 'bottom', 'left', 'right', 'auto']);
 // Accept e.g. 'en', 'fr', 'pt-BR'. Keeps the locale axis honest for Phase 2.
 const LOCALE_RE = /^[a-z]{2}(-[A-Z]{2})?$/;
 
+// Turn a caller-supplied locale into one we will use: trimmed, and 'en' when
+// missing or not of the form 'xx' / 'xx-YY'.
 function normLocale(raw) {
   const loc = (raw || DEFAULT_LOCALE).trim();
   return LOCALE_RE.test(loc) ? loc : DEFAULT_LOCALE;
@@ -37,6 +44,11 @@ function normLocale(raw) {
 // The resolved catalogue the frontend caches. For each registered key we return
 // the requested locale's text, falling back to 'en' when that locale is missing,
 // plus the bare list of known keys (so edit mode knows which keys still need text).
+// Query: every key, LEFT JOINed twice to help_content — once for the requested
+// locale (c) and once for English (ce) — so COALESCE can prefer the requested
+// text and fall back to English. locale_used says which one supplied the body.
+// Returns { locale, default_locale, entries: { <key>: { title, body, placement,
+// locale_used, is_fallback } }, known_keys: [all keys, with or without text] }.
 router.get('/', async (req, res, next) => {
   try {
     const locale = normLocale(req.query.locale);
@@ -56,14 +68,14 @@ router.get('/', async (req, res, next) => {
     );
 
     const entries = {};
-    for (const r of rows) {
-      if (!r.body) continue; // no text in this locale or the fallback — skip
-      entries[r.help_key] = {
-        title: r.title,
-        body: r.body,
-        placement: r.placement,
-        locale_used: r.locale_used,
-        is_fallback: r.locale_used !== locale,
+    for (const row of rows) {
+      if (!row.body) continue; // no text in this locale or the fallback — skip
+      entries[row.help_key] = {
+        title: row.title,
+        body: row.body,
+        placement: row.placement,
+        locale_used: row.locale_used,
+        is_fallback: row.locale_used !== locale,
       };
     }
 
@@ -71,7 +83,7 @@ router.get('/', async (req, res, next) => {
       locale,
       default_locale: DEFAULT_LOCALE,
       entries,
-      known_keys: rows.map(r => r.help_key),
+      known_keys: rows.map(row => row.help_key),
     });
   } catch (err) { next(err); }
 });
@@ -80,6 +92,9 @@ router.get('/', async (req, res, next) => {
 // Self-registration: as an admin browses in edit mode, each HelpDot reports its
 // key so the catalogue/coverage view can list elements that have no text yet.
 // Idempotent — an existing key is left untouched (placement is owned by PUT).
+// Body: { key (required string), placement?, page_hint? }. New keys default to
+// placement 'top'. Always 201 { ok: true }, whether or not the key was new.
+// 400 for a missing key or a placement not in VALID_PLACEMENT. Not audited.
 router.post('/keys', canEdit, async (req, res, next) => {
   try {
     const { key, placement, page_hint } = req.body;
@@ -103,6 +118,11 @@ router.post('/keys', canEdit, async (req, res, next) => {
 // Upsert the help text for a key in a locale. An empty/whitespace body CLEARS that
 // locale's text (so an admin can retract a description). Placement, when supplied,
 // is set on the locale-invariant key row.
+// Params: :key. Body: { title?, body, placement?, locale? (default 'en') }.
+// Returns { entry: <help_content row> } after saving, or { entry: null,
+// cleared: true } after clearing. 400 for an invalid placement. Clearing a
+// locale that had no text still writes an audit row. An unknown key is created
+// rather than refused, so a typo'd key makes a new, orphan entry.
 router.put('/:key', canEdit, async (req, res, next) => {
   try {
     const { key } = req.params;
@@ -159,6 +179,10 @@ router.put('/:key', canEdit, async (req, res, next) => {
 // ── GET /help/coverage ─────────────────────────────────────────────────────────
 // Authoring overview: every registered key + the locales that have text. Lets an
 // admin see which instrumented elements still lack a description (or a translation).
+// Returns { keys: [{ help_key, placement, page_hint, locales: ['en', ...] }],
+// default_locale }. locales is an empty array (not null) for a key with no text:
+// the FILTER drops the NULL a LEFT JOIN miss produces, and COALESCE turns the
+// resulting NULL aggregate into '{}'.
 router.get('/coverage', canEdit, async (req, res, next) => {
   try {
     const { rows } = await query(

@@ -18,6 +18,11 @@
  * Department column. Filtering and sorting by a column the user cannot see is
  * how the Assets and Systems pages ended up hiding Department from exactly the
  * dept-scoped roles that most needed it.
+ *
+ * Used by the risk register, Security exceptions, Impact tables, Business
+ * services, Information assets and Systems pages. No API calls: it filters the
+ * rows the page already has. The filtering rules themselves live in
+ * utils/departmentScope.js.
  */
 
 import { useMemo, useState } from 'react';
@@ -36,8 +41,14 @@ import styles from './DepartmentScopeFilter.module.css';
  * @param {string}  [opts.userDeptId]  caller's department id
  * @param {Array}   [opts.facets]      page-specific extra facets {key,label,test}
  * @param {boolean} [opts.defaultToOwnDept=true]
+ * @param {string}  [opts.initialScope] the scope to start on, overriding the default
+ * @param {Function} [opts.alwaysInScope] row → true for rows that belong to every
+ *                                     department (see utils/departmentScope.js)
  * @param {Array}   [opts.scopeState]  [scope, setScope] to use instead of the hook's own
  * @param {Array}   [opts.deptState]   [deptId, setDeptId] likewise
+ *
+ * Returns the state and setters to hand to <DepartmentScopeFilter>, the
+ * departments found in the rows, and `filtered`, the rows to show.
  */
 export function useDepartmentScope({
   rows, userDeptId, facets = [], defaultToOwnDept = true, initialScope = null,
@@ -49,8 +60,10 @@ export function useDepartmentScope({
   // initialScope overrides both, for pages whose scope is URL-driven: Impact
   // Tables is deep-linked as ?scope=organisation from the SIRO widgets and the
   // /siro/impact-tables redirect, and that link must keep landing where it says.
+  // Both hooks always run (hooks cannot be called conditionally); their state
+  // is simply unused when the caller supplies its own, e.g. from the address.
   const ownScope = useState(defaultScope({ userDeptId, defaultToOwnDept, initialScope }));
-  const ownDept  = useState('');
+  const ownDept  = useState('');   // '' = no specific department chosen
   const [scope,  setScope]  = scopeState || ownScope;
   const [deptId, setDeptId] = deptState || ownDept;
 
@@ -60,6 +73,7 @@ export function useDepartmentScope({
     () => applyDepartmentScope(rows, { scope, userDeptId, deptId, facets, alwaysInScope }),
     // `facets` is defined inline by callers and would change identity every render;
     // its behaviour is static, so key on the scope inputs that actually vary.
+    // The same goes for `alwaysInScope`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rows, scope, userDeptId, deptId],
   );
@@ -74,6 +88,8 @@ export function useDepartmentScope({
   };
 }
 
+// The scope a list opens on: initialScope if given, else the caller's own
+// department when they have one, else All.
 function defaultScope({ userDeptId, defaultToOwnDept = true, initialScope = null }) {
   return initialScope || (userDeptId && defaultToOwnDept ? SCOPE_DEPT : SCOPE_ALL);
 }
@@ -88,6 +104,9 @@ export function useUrlDepartmentScope(opts) {
   return useDepartmentScope({ ...opts, scopeState, deptState });
 }
 
+// The buttons and the department drop-down. Pass it what useDepartmentScope
+// (or useUrlDepartmentScope) returned; `myDeptLabel` renames the "My Dept"
+// button.
 export function DepartmentScopeFilter({
   scope, setScope, deptId, setDeptId, departments, userDeptId, facets = [],
   myDeptLabel = 'My Dept',

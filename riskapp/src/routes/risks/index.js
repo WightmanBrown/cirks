@@ -2,21 +2,98 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// ─────────────────────────────────────────────────────────────────────────────
+// The risk router, mounted at /api/v1/risks. One risk = one threat against one
+// system (risks.system_id + risks.threat_id; only one ACTIVE risk per pair).
+// Everything a person does to a single risk lives here; lists of risks (the
+// register, heat maps) live in routes/operations, and the CISO's validate /
+// return live in routes/governance.
+//
+// Routes, in file order (default roles in brackets; an admin can change the
+// role → capability matrix, so the capability is what really decides):
+//   GET    /returned-mine                     risks the CISO sent back to me (count)
+//   GET    /gap?system_id&threat_id[&risk_id] coverage panel: objectives/parts for a pair
+//   GET    /:id/action-items/candidates       the components an action could fix
+//   POST   /:id/actions/from-gap              create a security action + its items
+//   POST   /:id/actions/:aid/accept           accept (freeze) a proposed action
+//   POST   /:id/action-items/:iid/complete    mark one component item done
+//   GET    /:id/actions                       the risk's actions with their items
+//   PATCH  /:id/action-items/:iid             edit an item while its action is proposed
+//   GET    /:id/answer                        the "risk answer" (reports/riskAnswer)
+//   GET    /:id                               the risk page's main read
+//   POST   /                                  register one risk, or one per system (bulk)
+//   POST   /:id/components                    link a vulnerable component to the risk
+//   DELETE /:id/components/:cid               unlink it
+//   POST   /:id/controls                      deploy a control on the risk's SYSTEM
+//   DELETE /:id/controls/:cid                 remove a control from the risk's SYSTEM
+//   PUT    /:id/controls/:cid/probability     judge the likelihood with one control
+//   PATCH  /:id/treatment                     set treatment / "no action required"
+//   PUT    /:id                               edit rationale, inherent likelihood, etc.
+//   GET    /:id/residual-history              how the residual likelihood changed
+//   POST   /:id/exceptions                    accept the risk (create an acceptance)
+//   PATCH  /:id/exceptions/:eid/renew         renew an acceptance
+//   PATCH  /:id/exceptions/:eid/revoke        revoke an acceptance
+//   GET    /:id/exceptions                    the risk's acceptances, newest first
+//   DELETE /:id/actions/:aid                  cancel a proposed action
+//   POST   /:id/resubmit                      returned → pending (resubmit_risk())
+//   POST   /:id/discard                       retire a returned risk as raised in error
+//   POST   /:id/retire                        retire a risk with a reason
+//   GET    /:id/decision-views                IAO/IAM notes on decisions
+//   POST   /:id/decision-views                add one
+//
+// Capabilities used (default holders):
+//   risks.read   admin, ciso, risk_analyst, meeting_secretary, soc_analyst,
+//                security_architect; IAM and IAO for their own department
+//   risks.write  admin, ciso, risk_analyst
+//   risks.delete admin, ciso
+//   actions.adopt admin, ciso          exceptions.accept admin, ciso, siro
+//   decisions.record_view  IAO and IAM, own department
+//   The item-complete route has its own role check (see there).
+//
+// Tables written: risks, risk_components, system_controls, control_threats,
+// system_threats, system_components, risk_control_probability,
+// security_actions, security_action_risks, security_action_items, exceptions,
+// risk_decision_views, audit_log.
+//
+// Things a reader should know before changing anything here:
+//   - Department scoping is NOT applied by requireCapability. IAM/IAO hold
+//     risks.read "own dept", and only GET /:id, /:id/answer and
+//     /:id/decision-views check the department themselves (a risk on a shared
+//     system is readable by every department). Writes that IAO/IAM can reach
+//     (exceptions, decision views) check the department with assertWriteScope.
+//   - Every non-GET request passes through settleAfterWrite (below), which
+//     re-derives every system's security record after the response is built.
+//   - Database triggers do a lot of the work: a risk's scores (risk_c/i/a,
+//     risk_score) and its residual probability_c/i/a are DERIVED by triggers
+//     from the system's impact and the per-control judgements; residual
+//     changes write risk_residual_history; the v192 "z_audit_judgement"
+//     triggers write audit_log rows for changes to judged/inherent likelihood
+//     and treatment, naming the person in the `cirks.actor_id` setting (set
+//     by withActor() or set_config below; without it the row says "changed
+//     outside the application").
+//   - Decision records are frozen for the app's database role (v191,
+//     0191_freeze_decision_records.sql): an accepted action's stamp, items and
+//     baseline, and a renewed/revoked acceptance, cannot be changed. On a
+//     developer machine the app runs as the table owner and the freeze does
+//     not apply, so a write that works locally can be refused in production.
+// ─────────────────────────────────────────────────────────────────────────────
+
 const { Router }        = require('express');
 const authenticate      = require('../../middleware/authenticate');
 const { requireCapability, isDepartmentIsolationEnabled } = require('../../auth/permissions');
 const { assertWriteScope } = require('../../auth/scoping');
 const { provisionControlComponents } = require('../controls/provisionComponents');
 
-// A risk inherits its department from its owning system. Used by the seat-based
-// write gate on the exception endpoints (the only risk-router writes a
-// dept-scoped role — IAO — can reach).
+// A risk inherits its department from its owning system. Passed to
+// assertWriteScope (auth/scoping.js), the seat-based write gate, on the
+// exception endpoints and POST /:id/decision-views — the only risk-router
+// writes a department-scoped role (IAO, IAM) can reach. $1 is the risk id.
 const RISK_DEPT_VIA = {
   sql: `SELECT sys.department_id
           FROM risks r JOIN systems sys ON sys.id = r.system_id
          WHERE r.id = $1`,
 };
-const { query, pool }   = require('../../db/pool');
+const { query, pool, withActor } = require('../../db/pool');
 const { canAcceptRiskAtScore } = require('../../auth/acceptanceAuthority');
 const { riskAnswer } = require('../../reports/riskAnswer');
 
@@ -25,12 +102,15 @@ router.use(authenticate);
 // v152: a write here can change what a security solution delivers.
 router.use(require('../../middleware/settleAfterWrite'));
 
+// The roles confined to their own department when department isolation is on.
+// (auth/scoping.js keeps its own copy of the same list.)
 const DEPT_ROLES = new Set(['information_asset_manager', 'information_asset_owner']);
 
 const canRead   = requireCapability('risks.read');
 const canWrite  = requireCapability('risks.write');
 const canDelete = requireCapability('risks.delete');
 
+// The department on the caller's user profile, or null if they have none.
 async function getUserDept(userId) {
   const { rows } = await query('SELECT department_id FROM users WHERE id = $1', [userId]);
   return rows[0]?.department_id || null;
@@ -39,9 +119,11 @@ async function getUserDept(userId) {
 // treatment_decision on the risk itself; the ACTION's treatment type is now
 // implicitly 'mitigate' (gap-driven actions only ever add or improve controls).
 const VALID_TREATMENTS = new Set(['avoid', 'mitigate', 'transfer', 'accept']);
+// How often an acceptance (exception) must be reviewed while it runs.
 const VALID_CADENCES   = new Set(['monthly', 'quarterly', 'annual']);
 
-// Human-readable audit narrative for an exception revoke.
+// Human-readable audit narrative for an exception revoke, written to
+// audit_log.human_narrative by PATCH /:id/exceptions/:eid/revoke.
 function format_revoke_narrative(actorName, threatName, systemName, notes) {
   const base = `Risk exception revoked by ${actorName} for "${threatName}" (${systemName}). `
              + 'Risk returned to needing a treatment decision.';
@@ -51,6 +133,8 @@ function format_revoke_narrative(actorName, threatName, systemName, notes) {
 
 // Coerce a value to a 1–5 integer, or null if absent. Returns the sentinel
 // `INVALID` if the value was provided but doesn't parse cleanly to 1–5.
+// Used for the optional inherent likelihood and residual impact fields.
+// Note parseInt is lenient: "3abc" parses as 3 and "2.9" as 2.
 const INVALID = Symbol('INVALID');
 function parseOptionalCia(v) {
   if (v === undefined || v === null || v === '') return null;
@@ -64,9 +148,13 @@ function parseOptionalCia(v) {
 // which therefore need their attention. Powers the "Risks returned to you" item in
 // the My Tasks widget. MUST be registered before GET /:id so it isn't swallowed by
 // the param route.
+// No input; returns { count }. "Owner" means one of the department risk owners
+// that v_department_risk_owner derives for the system's department (v108).
 router.get('/returned-mine', canRead, async (req, res, next) => {
   try {
     const { id: userId } = req.user;
+    // Active risks in 'returned' state that this user raised (identified_by) or
+    // owns through the system's department.
     const { rows } = await query(
       `SELECT COUNT(*)::int AS count
          FROM risks r
@@ -89,6 +177,18 @@ const { neededComponentsSql } = require('../../lib/neededComponents');
 // Register-Risk gap panel BEFORE the risk exists — read-only, nothing persisted.
 // "present" = the control is in system_controls / the component in system_components.
 // Registered before GET /:id so "gap" isn't swallowed by the param route.
+//
+// Query: system_id and threat_id (required), risk_id (optional: the risk being
+// viewed, so its judged likelihoods are used and it is not reported as a
+// duplicate of itself).
+// Returns { threat_inherent, controls: [... each with components and
+// solutions], existing_risk_id, summary }. 400 if system_id or threat_id is
+// missing. No department check: any risks.read holder can ask about any pair.
+//
+// "Present" means the control is in v_control_presence / the component in
+// v_component_presence: views over system_controls / system_components that
+// also count something delivered once for the organisation or for a group as
+// present on every system it reaches (column `via`).
 router.get('/gap', canRead, async (req, res, next) => {
   try {
     const { system_id, threat_id, risk_id } = req.query;
@@ -101,15 +201,24 @@ router.get('/gap', canRead, async (req, res, next) => {
     // per-(risk,control) judged residual — or the inherent, if unjudged (migration
     // 0092). Without risk_id (the pre-risk Register wizard) probability falls back
     // to inherent for every control.
-    const { rows: thr } = await query(
+    const { rows: threatRows } = await query(
       `SELECT probability_c, probability_i, probability_a FROM threats WHERE id = $1`,
       [threat_id]
     );
-    const threat_inherent = thr.length
-      ? { c: thr[0].probability_c, i: thr[0].probability_i, a: thr[0].probability_a }
+    // null when the threat id matches nothing (the route still answers 200).
+    const threat_inherent = threatRows.length
+      ? { c: threatRows[0].probability_c, i: threatRows[0].probability_i, a: threatRows[0].probability_a }
       : null;
 
     // Controls that should mitigate the threat, flagged present/absent on the system.
+    // $1 system, $2 threat, $3 risk (or NULL). Starts from control_threats (the
+    // catalogue of which controls counter which threat). The per-control
+    // likelihood is the judged one for this risk (risk_control_probability)
+    // when there is one, else the threat's inherent likelihood.
+    // has_open_action: an unfinished item for this control on this system in
+    // an action that is neither completed nor cancelled.
+    // Ordered so the controls MISSING from the system come first (false sorts
+    // before true), then by title.
     const { rows: controls } = await query(`
       SELECT c.id, c.title, c.control_type,
              (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS enterprise_status, c.effectiveness,
@@ -150,6 +259,9 @@ router.get('/gap', canRead, async (req, res, next) => {
     // present/absent on the system + enterprise status. Nested under each control
     // below, to drive the side-by-side Threat|System comparison (a present control
     // expands to its components so a degraded/missing part shows).
+    // control_component_links is the control's flat library list of
+    // components. For an objective that has security solutions this list is
+    // replaced further down by the parts of the solution in use.
     const { rows: compRows } = await query(`
       SELECT ccl.control_id, cc.id, cc.name, cc.component_type,
              cc.status AS enterprise_status, cc.instantiation,
@@ -173,14 +285,15 @@ router.get('/gap', canRead, async (req, res, next) => {
        ORDER BY (syc.system_id IS NOT NULL), cc.component_type, cc.name
     `, [system_id, threat_id]);
 
+    // control id → its components, in the shape the coverage panel draws.
     const compsByControl = new Map();
-    for (const r of compRows) {
-      if (!compsByControl.has(r.control_id)) compsByControl.set(r.control_id, []);
-      compsByControl.get(r.control_id).push({
-        id: r.id, name: r.name, component_type: r.component_type,
-        enterprise_status: r.enterprise_status, on_system: r.on_system,
-        system_status: r.system_status, has_open_action: r.has_open_action,
-        instantiation: r.instantiation, delivered_via: r.delivered_via,
+    for (const comp of compRows) {
+      if (!compsByControl.has(comp.control_id)) compsByControl.set(comp.control_id, []);
+      compsByControl.get(comp.control_id).push({
+        id: comp.id, name: comp.name, component_type: comp.component_type,
+        enterprise_status: comp.enterprise_status, on_system: comp.on_system,
+        system_status: comp.system_status, has_open_action: comp.has_open_action,
+        instantiation: comp.instantiation, delivered_via: comp.delivered_via,
       });
     }
 
@@ -191,6 +304,14 @@ router.get('/gap', canRead, async (req, res, next) => {
     // components shown are the parts of the solution IN USE here (the same one
     // v_system_control_delivery reports and the component-record finding asks
     // for), and the other solutions are listed as alternatives, never as gaps.
+    //
+    // The query lists every solution that delivers each of these objectives
+    // (delivery_patterns = "security solutions", their objectives in
+    // delivery_pattern_objectives), with its state on this system from
+    // v_delivery_pattern_state, and in_use = it is the one
+    // v_system_control_delivery says the system uses. Within an objective the
+    // order is: in use first, then in play, then complete → degraded → other,
+    // then kind and name. Skipped (no query) when there are no controls.
     const ctlIds = controls.map(c => c.id);
     const { rows: solRows } = ctlIds.length ? await query(`
       SELECT o.control_id, p.id, p.name, p.kind, p.solution_pattern,
@@ -208,20 +329,27 @@ router.get('/gap', canRead, async (req, res, next) => {
                 p.kind, lower(p.name)
     `, [system_id, ctlIds]) : { rows: [] };
 
+    // control id → the solutions that deliver it, best first.
     const solutionsByControl = new Map();
-    for (const r of solRows) {
-      if (!solutionsByControl.has(r.control_id)) solutionsByControl.set(r.control_id, []);
-      solutionsByControl.get(r.control_id).push({
-        id: r.id, name: r.name, kind: r.kind, in_use: r.in_use,
-        solution_pattern: r.solution_pattern,
-        in_play: r.in_play ?? false, state: r.state ?? null,
-        missing_parts: r.missing_parts, degraded_parts: r.degraded_parts,
+    for (const sol of solRows) {
+      if (!solutionsByControl.has(sol.control_id)) solutionsByControl.set(sol.control_id, []);
+      solutionsByControl.get(sol.control_id).push({
+        id: sol.id, name: sol.name, kind: sol.kind, in_use: sol.in_use,
+        solution_pattern: sol.solution_pattern,
+        in_play: sol.in_play ?? false, state: sol.state ?? null,
+        missing_parts: sol.missing_parts, degraded_parts: sol.degraded_parts,
       });
     }
 
     // Every solution's parts, not only the one in use: the panel's picture
     // unfolds any solution to show what it would take here (2026-11-23).
-    const partSolIds = [...new Set(solRows.filter(r => r.kind === 'parts').map(r => r.id))];
+    // Only kind 'parts' solutions have parts; kind 'supplier' ones ("provided
+    // by the supplier") have none.
+    // raw_status is the part's recorded state where it lives: on THIS system
+    // ('on_system'), on the named security system ('service'), or once for the
+    // organisation (any other location, read from v_component_state). NULL =
+    // not recorded there.
+    const partSolIds = [...new Set(solRows.filter(sol => sol.kind === 'parts').map(sol => sol.id))];
     const { rows: partRows } = partSolIds.length ? await query(`
       SELECT pp.pattern_id, cc.id, cc.name, cc.component_type, cc.instantiation,
              cc.status AS enterprise_status, pp.location, pp.slot_key,
@@ -250,18 +378,20 @@ router.get('/gap', canRead, async (req, res, next) => {
     // A part's shape matches a library component's, so the panel's gap rules
     // apply unchanged. A part on a security system or once for the organisation
     // is "present" when recorded there, in the state recorded there.
+    // solution id → its parts, shaped like the components above.
     const partsBySolution = new Map();
-    for (const r of partRows) {
-      if (!partsBySolution.has(r.pattern_id)) partsBySolution.set(r.pattern_id, []);
-      partsBySolution.get(r.pattern_id).push({
-        id: r.id, name: r.name, component_type: r.component_type,
-        enterprise_status: r.enterprise_status, instantiation: r.instantiation,
-        on_system: r.raw_status != null,
-        system_status: r.raw_status,
-        has_open_action: r.location === 'on_system' && r.has_open_action,
-        delivered_via: r.location === 'organisation' ? 'organisation' : null,
-        part_location: r.location, slot_key: r.slot_key,
-        security_system: r.service_system_id ? { id: r.service_system_id, name: r.service_system_name } : null,
+    for (const part of partRows) {
+      if (!partsBySolution.has(part.pattern_id)) partsBySolution.set(part.pattern_id, []);
+      partsBySolution.get(part.pattern_id).push({
+        id: part.id, name: part.name, component_type: part.component_type,
+        enterprise_status: part.enterprise_status, instantiation: part.instantiation,
+        on_system: part.raw_status != null,
+        system_status: part.raw_status,
+        // Only a part on this system can be planned as an item on this system.
+        has_open_action: part.location === 'on_system' && part.has_open_action,
+        delivered_via: part.location === 'organisation' ? 'organisation' : null,
+        part_location: part.location, slot_key: part.slot_key,
+        security_system: part.service_system_id ? { id: part.service_system_id, name: part.service_system_name } : null,
       });
     }
     // An objective delivered once for the organisation or for a group has no
@@ -270,15 +400,18 @@ router.get('/gap', canRead, async (req, res, next) => {
     // once too, and the best of them is the one in use. Report only: its status
     // stays the Statement of Applicability's (v129) (2026-11-23).
     const deliveredOnce = new Set(controls.filter(c => c.delivery === 'organisation' || c.delivery === 'group').map(c => c.id));
+    // Lower is better; used to pick the best solution as "in use".
     const RANK = { complete: 0, degraded: 1, incomplete: 2 };
     for (const [controlId, sols] of solutionsByControl) {
       for (const sol of sols) sol.parts = sol.kind === 'parts' ? (partsBySolution.get(sol.id) || []) : [];
       if (deliveredOnce.has(controlId)) {
         for (const sol of sols) {
           if (sol.state || sol.kind !== 'parts' || !sol.parts.length) continue;
-          const st = sol.parts.map(x => x.system_status);
-          sol.state = st.every(x => x === 'operational') ? 'complete'
-            : st.every(x => x === 'operational' || x === 'degraded') ? 'degraded' : 'incomplete';
+          // complete = every part operational; degraded = every part at least
+          // degraded; anything missing or unrecorded = incomplete.
+          const partStatuses = sol.parts.map(x => x.system_status);
+          sol.state = partStatuses.every(x => x === 'operational') ? 'complete'
+            : partStatuses.every(x => x === 'operational' || x === 'degraded') ? 'degraded' : 'incomplete';
           sol.in_play = true;
         }
         if (!sols.some(x => x.in_use)) {
@@ -286,6 +419,9 @@ router.get('/gap', canRead, async (req, res, next) => {
           if (best) best.in_use = true;
         }
       }
+      // For an objective with solutions, its "components" become the parts of
+      // the solution in use (none if no solution is in use), replacing the
+      // flat library list built above.
       const inUse = sols.find(x => x.in_use);
       compsByControl.set(controlId, inUse ? (partsBySolution.get(inUse.id) || []) : []);
     }
@@ -304,7 +440,7 @@ router.get('/gap', canRead, async (req, res, next) => {
     // how a wizard leaves work behind on a system it then abandons (2026-09-18).
     // `risk_id` is excluded so the coverage panel does not report the risk it is
     // already looking at.
-    const { rows: dup } = await query(
+    const { rows: duplicateRows } = await query(
       `SELECT id FROM risks
         WHERE system_id = $1 AND threat_id = $2 AND is_active = TRUE
           AND ($3::uuid IS NULL OR id <> $3::uuid)
@@ -314,7 +450,7 @@ router.get('/gap', canRead, async (req, res, next) => {
     res.json({
       threat_inherent,
       controls: controlsOut,
-      existing_risk_id: dup[0]?.id ?? null,
+      existing_risk_id: duplicateRows[0]?.id ?? null,
       summary: {
         controls_total:     controls.length,
         controls_missing:   controls.filter(c => !c.on_system).length,
@@ -327,17 +463,25 @@ router.get('/gap', canRead, async (req, res, next) => {
 
 // ── GET /risks/:id/action-items/candidates ───────────────────────────────────
 // Generate the candidate security-action items from this risk's coverage gap
-// (docs/security-actions.md): every threat-linked control that is NOT operational,
-// and every delivering component that is on the system but NOT operational
-// (mandatory). Read-only — nothing is persisted; the builder UI selects from these
-// to create an action. Each candidate carries its change_kind, the default owner
-// (the system owner), the org-level library owner, and — for controls — the target
-// residual seeded from the coverage panel (the risk_control_probability row, else
-// the threat inherent). `already_in_open_action` flags elements already covered by
-// a non-completed item so the UI can avoid duplicates.
-// The live action on this risk ($1) that already plans an element, or NULL. An
+// (docs/security-actions.md). Since v154 the candidates are COMPONENTS only:
+// every part the risk's objectives need on the system (lib/neededComponents)
+// that is not operational there or not recorded there at all. All are
+// mandatory. Read-only — nothing is persisted; the builder UI selects from
+// these to create an action. Each candidate carries its change_kind, the
+// default owner (the system owner) and `already_in_open_action`, which flags
+// an element already covered by a live item so the UI can avoid duplicates.
+// (Before v154 this also offered control items with a seeded target; the
+// `controls` array in the response is now always empty.)
+//
+// Returns { system_id, default_owner, threat_inherent, controls: [],
+// components, blocked, summary }. 404 if the risk is not found or retired.
+//
+// openActionSql builds a correlated subquery: the live action on this risk ($1)
+// that already plans an element, or NULL. An
 // item counts while it is open AND its action is live: a cancelled or completed
-// action's leftover item plans nothing.
+// action's leftover item plans nothing. `elementMatch` is a SQL condition on
+// `sai` naming the element, e.g. 'sai.component_id = cc.id'. 'verified' and
+// 'rejected' are older action statuses kept in the treatment_status enum.
 const openActionSql = (elementMatch) => `(
   SELECT json_build_object('id', sa.id, 'title', sa.title, 'status', sa.status)
     FROM security_action_items sai
@@ -351,7 +495,9 @@ const openActionSql = (elementMatch) => `(
 
 router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
   try {
-    const { rows: rk } = await query(
+    // The risk's system and threat, the system owner (default item owner) and
+    // the threat's inherent likelihood per C/I/A.
+    const { rows: riskRows } = await query(
       `SELECT r.system_id, r.threat_id, s.owner_user_id AS system_owner_id, u.full_name AS system_owner_name,
               t.probability_c AS inherent_c, t.probability_i AS inherent_i, t.probability_a AS inherent_a
          FROM risks r
@@ -361,15 +507,23 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
         WHERE r.id = $1 AND r.is_active = TRUE`,
       [req.params.id]
     );
-    if (!rk.length) return res.status(404).json({ error: 'Risk not found.' });
+    if (!riskRows.length) return res.status(404).json({ error: 'Risk not found.' });
     const { system_id, threat_id, system_owner_id, system_owner_name,
-            inherent_c, inherent_i, inherent_a } = rk[0];
+            inherent_c, inherent_i, inherent_a } = riskRows[0];
 
     // v154: no CONTROL items. A control objective cannot be fixed directly — its
     // status on a system follows its security solution (v152) — so the work is
     // always a part. What used to be offered as a control item is now explained
     // instead: the objectives countering this threat that are not in place and
     // that no item on this system can put right, each with the reason.
+    //
+    // Only objectives delivered per system (delivery NULL or 'system') are
+    // considered; organisation/group ones are the SoA's business. reason:
+    //   no_solution     — no security solution delivers the objective at all
+    //   choose_solution — not recorded on the system, or no solution in use here
+    //   part_elsewhere  — a solution is in use but what is wrong with it is not
+    //                     on this system (e.g. a part on a security system);
+    //                     `parts` names the missing/degraded parts
     const { rows: blockedRows } = await query(`
       SELECT c.id, c.title, sc.status AS system_status,
              CASE
@@ -395,7 +549,7 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
             WHERE n.control_id = c.id AND (syc.component_id IS NULL OR syc.status NOT IN ('operational', 'not_applicable')))
        ORDER BY c.title
     `, [system_id, threat_id]);
-    const controls = [];
+    const controls = [];   // always empty since v154 (see the response below)
     const blocked = blockedRows.map(b => ({
       control_id: b.id, title: b.title, system_status: b.system_status, reason: b.reason,
       solution: b.pattern_name || null, parts: b.parts || null,
@@ -404,7 +558,9 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
     // The parts this risk's objectives need on the system (lib/neededComponents:
     // the on-system parts of the solution in use) that are not working there — or
     // are not recorded there at all, which used to hide behind a control item.
-    // Mandatory items.
+    // Mandatory items. $1 risk (for openActionSql), $2 system, $3 threat.
+    // One row per component, with the titles of the objectives that need it
+    // (via_controls) and any live action on this risk that already plans it.
     const { rows: cmpRows } = await query(`
       SELECT cc.id, cc.name, cc.component_type,
              syc.status                               AS system_status,
@@ -471,12 +627,25 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
 // ── POST /risks/:id/actions/from-gap ─────────────────────────────────────────
 // Create a gap-driven security action + its items from selected candidates
 // (docs/security-actions.md). Body: { title?, owner_id?, items: [{ element_type,
-// control_id|component_id, owner_user_id?, comment?, target_p_c/i/a? }] }.
-// change_kind is derived server-side from current status (authoritative); control
-// a target may be supplied per item, else an existing judged residual, else NULL;
-// action owners default to the system owner. Hard rule (decision #4): after this
-// create, no non-operational component may be left uncovered by an open item.
+// component_id, owner_user_id?, comment? }] }. Since v154 every item must be a
+// component: an item with element_type 'control' is refused (400
+// control_items_retired), and no target is stored (targets are derived, see
+// v_risk_target_probability). change_kind is derived server-side from the
+// component's current status (authoritative, whatever the client sent).
+// The action owner (owner_id) and each item owner default to the system owner.
+// Hard rule (decision #4): after this create, no non-operational component may
+// be left uncovered by an open item.
+//
+// Writes, in one transaction: security_actions (status 'proposed', subject
+// 'risk', origin 'risk_treatment'), security_action_risks (the link to this
+// risk) and one security_action_items row per item.
+// Returns 201 { id, item_count }.
+// Errors: 400 no items / unknown element_type / a component that is not an
+// actionable gap / uncovered_component_ids (the mandatory set not covered);
+// 404 risk not found or retired.
 router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
+  // A dedicated connection is taken up front for the transaction below, so
+  // every early return must release it.
   const client = await pool.connect();
   try {
     const { title, owner_id, items } = req.body;
@@ -485,18 +654,21 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
       return res.status(400).json({ error: 'At least one item is required.' });
     }
 
-    const { rows: rk } = await query(`
+    const { rows: riskRows } = await query(`
       SELECT r.system_id, r.threat_id, t.name AS threat_name,
              s.name AS system_name, s.owner_user_id AS system_owner_id
         FROM risks r
         JOIN threats  t ON t.id = r.threat_id
         JOIN systems  s ON s.id = r.system_id
        WHERE r.id = $1 AND r.is_active = TRUE`, [req.params.id]);
-    if (!rk.length) { client.release(); return res.status(404).json({ error: 'Risk not found.' }); }
-    const { system_id, threat_id, threat_name, system_name, system_owner_id } = rk[0];
+    if (!riskRows.length) { client.release(); return res.status(404).json({ error: 'Risk not found.' }); }
+    const { system_id, threat_id, threat_name, system_name, system_owner_id } = riskRows[0];
 
     // The gap that can be actioned: parts the risk's objectives need on the system
     // that are not working there, or not recorded there (v154 — components only).
+    // Must stay the same filter as the components query in GET
+    // /:id/action-items/candidates, or the builder would offer items this route
+    // then refuses.
     const { rows: gapCmp } = await query(`
       SELECT DISTINCT cc.id, syc.status
         FROM control_threats ct
@@ -511,11 +683,13 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
                           WHERE scx.system_id = $1 AND scx.control_id = ct.control_id AND scx.status = 'not_applicable')
          AND cc.instantiation IS DISTINCT FROM 'organisational'
     `, [system_id, threat_id]);
-    // status null = needed here but not recorded on the system
-    const cmpGap = new Map(gapCmp.map(r => [r.id, r.status || 'absent']));
+    // component id → its status on the system; 'absent' = needed here but not
+    // recorded on the system at all (status null in the query).
+    const cmpGap = new Map(gapCmp.map(gap => [gap.id, gap.status || 'absent']));
 
     // Normalise + validate each submitted item; derive change_kind authoritatively.
-    const rows = [];
+    // itemsToInsert collects the rows for security_action_items.
+    const itemsToInsert = [];
     for (const it of items) {
       if (it.element_type === 'control') {
         // v154: a control objective cannot be fixed directly.
@@ -526,7 +700,7 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
       } else if (it.element_type === 'component') {
         const status = cmpGap.get(it.component_id);
         if (!status) { client.release(); return res.status(400).json({ error: `Component ${it.component_id} is not an actionable gap for this risk.` }); }
-        rows.push({
+        itemsToInsert.push({
           element_type: 'component', control_id: null, component_id: it.component_id,
           change_kind: (status === 'missing' || status === 'absent') ? 'component_add' : 'component_improve',
           owner_user_id: it.owner_user_id || system_owner_id,
@@ -534,6 +708,7 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
           comment: it.comment?.trim() || null,
         });
       } else {
+        // (The message still names 'control', though a control item is refused above.)
         client.release();
         return res.status(400).json({ error: "Each item needs element_type 'control' or 'component'." });
       }
@@ -542,6 +717,8 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
     // Hard rule (decision #4): every non-operational component must end up in an
     // open item — those already in a non-completed item elsewhere, plus the ones
     // in this submission, must cover the whole mandatory set.
+    // "Live" uses the same rule as openActionSql: an unfinished item in an
+    // action that is not completed/cancelled (or an old verified/rejected one).
     const { rows: covered } = await query(`
       SELECT DISTINCT sai.component_id
         FROM security_action_items sai
@@ -550,8 +727,8 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
        WHERE sar.risk_id = $1 AND sai.component_id IS NOT NULL AND sai.status NOT IN ('completed', 'withdrawn')
          AND sa.status NOT IN ('completed', 'cancelled', 'verified', 'rejected')
     `, [req.params.id]);
-    const coveredIds = new Set(covered.map(r => r.component_id));
-    const submittedCmp = new Set(rows.filter(r => r.component_id).map(r => r.component_id));
+    const coveredIds = new Set(covered.map(cov => cov.component_id));
+    const submittedCmp = new Set(itemsToInsert.filter(item => item.component_id).map(item => item.component_id));
     const uncovered = [...cmpGap.keys()].filter(id => !coveredIds.has(id) && !submittedCmp.has(id));
     if (uncovered.length) {
       client.release();
@@ -564,25 +741,26 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
     let actionId;
     try {
       await client.query('BEGIN');
-      const t = (title && title.trim()) || `Treat “${threat_name}” on ${system_name}`;
+      // The title doubles as the description; a default names the threat and system.
+      const actionTitle = (title && title.trim()) || `Treat “${threat_name}” on ${system_name}`;
       const { rows: aRows } = await client.query(`
         INSERT INTO security_actions (title, description, treatment_type, primary_owner_user_id, status, created_by,
                                       subject_type, origin)
         VALUES ($1, $2, 'mitigate', $3, 'proposed', $4, 'risk', 'risk_treatment')
         RETURNING id
-      `, [t, t, owner_id || system_owner_id, req.user.id]);
+      `, [actionTitle, actionTitle, owner_id || system_owner_id, req.user.id]);
       actionId = aRows[0].id;
       await client.query(
         `INSERT INTO security_action_risks (action_id, risk_id) VALUES ($1, $2)`,
         [actionId, req.params.id]);
-      for (const r of rows) {
+      for (const item of itemsToInsert) {
         await client.query(`
           INSERT INTO security_action_items
             (action_id, system_id, element_type, control_id, component_id, change_kind,
              owner_user_id, target_p_c, target_p_i, target_p_a, comment)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-        `, [actionId, system_id, r.element_type, r.control_id, r.component_id, r.change_kind,
-            r.owner_user_id, r.target_p_c, r.target_p_i, r.target_p_a, r.comment]);
+        `, [actionId, system_id, item.element_type, item.control_id, item.component_id, item.change_kind,
+            item.owner_user_id, item.target_p_c, item.target_p_i, item.target_p_a, item.comment]);
       }
       await client.query('COMMIT');
     } catch (err) {
@@ -591,9 +769,11 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
     } finally {
       client.release();
     }
-    res.status(201).json({ id: actionId, item_count: rows.length });
+    res.status(201).json({ id: actionId, item_count: itemsToInsert.length });
   } catch (err) {
-    // A validation throw from the item loop is a 400, not a 500.
+    // A validation throw from the item loop is a 400, not a 500. (Nothing in
+    // this handler throws an error carrying httpStatus today — the item loop
+    // returns its 400s directly — so this branch is currently unused.)
     if (err?.httpStatus && !res.headersSent) {
       return res.status(err.httpStatus).json({ error: err.httpError });
     }
@@ -606,9 +786,16 @@ router.post('/:id/actions/from-gap', canWrite, async (req, res, next) => {
 // (enforced by the edit endpoints, which only mutate a 'proposed' action) and
 // snapshots each linked risk's CURRENT scores onto security_action_risks as the
 // progress baseline. proposed → planned.
+// Capability actions.adopt (default: admin, ciso). No body. Returns { ok: true }.
+// Errors: 404 the action is not linked to this risk; 409 it is not proposed.
+// From here the v191 freeze triggers (production only) also refuse any change
+// to the acceptance stamp, the items' owner/comment/target and the baseline.
+// The SWG meeting's "accept" decision (routes/meetings) performs the same act.
+// No audit_log row is written here; the stamp itself (accepted_at/by) is the record.
 router.post('/:id/actions/:aid/accept', requireCapability('actions.adopt'), async (req, res, next) => {
   const client = await pool.connect();
   try {
+    // The action's status, provided it is linked to this risk ($1 risk, $2 action).
     const { rows } = await query(
       `SELECT sa.status FROM security_actions sa
          JOIN security_action_risks sar ON sar.action_id = sa.id
@@ -620,6 +807,8 @@ router.post('/:id/actions/:aid/accept', requireCapability('actions.adopt'), asyn
       await client.query(
         `UPDATE security_actions SET status = 'planned', accepted_at = now(), accepted_by = $2 WHERE id = $1`,
         [req.params.aid, req.user.id]);
+      // Copy every linked risk's current scores (not only this risk's — an
+      // action can treat several risks) as the baseline progress is measured from.
       await client.query(`
         UPDATE security_action_risks sar
            SET baseline_risk_c = r.risk_c, baseline_risk_i = r.risk_i,
@@ -633,15 +822,29 @@ router.post('/:id/actions/:aid/accept', requireCapability('actions.adopt'), asyn
 });
 
 // ── POST /risks/:id/action-items/:iid/complete ───────────────────────────────
-// Complete one action item incrementally (decision #4). Flips the element
-// operational on the system; a CONTROL item also writes the control's confirmed
-// residual (pre-filled from the item target, editable via body probability_c/i/a),
-// which the MIN-over-deployed derivation consumes so the current risk drops. Gated
-// to the CISO, a risk analyst, or the system owner (custom, not a capability —
-// the system owner may not hold risks.write). Requires the action to be accepted.
+// Complete one action item incrementally (decision #4). Records the item's
+// component as operational on the system (system_components); the objective its
+// solution delivers then becomes operational by itself (v152, via
+// settleAfterWrite) and the risk falls to its judged residual. Control items are
+// refused since v154 (409 control_items_retired), so the control branches
+// further down no longer run. Gated to the CISO, a risk analyst, an admin or
+// the system owner (custom role check, not a capability — the system owner may
+// not hold risks.write; note the `actions.complete` capability is not consulted).
+// Requires the action to be accepted (planned or in_progress).
+//
+// Writes, in one transaction: system_components, the item (completed_by/at)
+// and the action's status (in_progress, or completed with completed_at when no
+// unfinished item is left). The set_config calls tag any residual change the
+// triggers record in risk_residual_history as source 'action_verified' for
+// this action, and name the person for the v192 audit.
+// Returns { ok: true }. Errors: 404 item not on this risk; 403 not allowed;
+// 409 action not accepted / item already completed / control item;
+// 400 the inherent-ceiling trigger refused a likelihood.
 router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
   const client = await pool.connect();
   try {
+    // The item, its action's status and the owner of the item's system, provided
+    // the item's action is linked to this risk.
     const { rows } = await query(`
       SELECT sai.id, sai.action_id, sai.status, sai.element_type, sai.control_id,
              sai.component_id, sai.system_id, sai.target_p_c, sai.target_p_i, sai.target_p_a,
@@ -662,6 +865,8 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
       client.release();
       return res.status(409).json({ error: 'The action must be accepted before its items can be completed.' });
     }
+    // A 'withdrawn' item is not refused here: on a developer machine it would be
+    // completed; in production the v191 freeze trigger refuses it (a 500).
     if (item.status === 'completed') { client.release(); return res.status(409).json({ error: 'Item already completed.' }); }
     if (item.element_type === 'control') {
       // v154: completing one marked the objective operational by hand, which its
@@ -673,7 +878,8 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
     }
 
     // Control items confirm the residual (pre-filled from the target, editable).
-    let resid = null;
+    // Unreachable since v154: control items were refused just above.
+    let confirmedResidual = null;
     if (item.element_type === 'control') {
       const pC = req.body.probability_c != null ? parseInt(req.body.probability_c) : item.target_p_c;
       const pI = req.body.probability_i != null ? parseInt(req.body.probability_i) : item.target_p_i;
@@ -682,16 +888,18 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
         client.release();
         return res.status(400).json({ error: 'Confirmed likelihood must be integers 1–5.' });
       }
-      resid = { pC, pI, pA };
+      confirmedResidual = { pC, pI, pA };
     }
 
     try {
       await client.query('BEGIN');
       await client.query("SELECT set_config('riskapp.residual_changed_by', $1::text, true)", [req.user.id]);
+      await client.query("SELECT set_config('cirks.actor_id', $1::text, true)", [req.user.id]); // audit (v192)
       await client.query("SELECT set_config('riskapp.residual_source', 'action_verified', true)");
       await client.query("SELECT set_config('riskapp.residual_source_action_id', $1::text, true)", [item.action_id]);
 
       if (item.element_type === 'control') {
+        // (Unreachable since v154 — kept as history.)
         // Deploy / flip the control operational on the system, then write its
         // confirmed residual (the control now counts toward the current risk).
         await client.query(`
@@ -706,8 +914,10 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
           ON CONFLICT (risk_id, control_id) DO UPDATE SET
             probability_c = EXCLUDED.probability_c, probability_i = EXCLUDED.probability_i,
             probability_a = EXCLUDED.probability_a, set_by = EXCLUDED.set_by, set_at = now()
-        `, [req.params.id, item.control_id, resid.pC, resid.pI, resid.pA, req.user.id]);
+        `, [req.params.id, item.control_id, confirmedResidual.pC, confirmedResidual.pI, confirmedResidual.pA, req.user.id]);
       } else {
+        // Record the component on the system as operational, adding the record
+        // if the item was to add a component that was not there.
         await client.query(`
           INSERT INTO system_components (system_id, component_id, status)
           VALUES ($1, $2, 'operational')
@@ -720,6 +930,7 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
         [item.id, req.user.id]);
 
       // Advance the action: first completion → in_progress; all done → completed.
+      // "All done" = no item left that is neither completed nor withdrawn.
       await client.query(`
         UPDATE security_actions sa SET
           status = CASE
@@ -736,6 +947,8 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
+      // The likelihood-ceiling trigger (a judged value above the threat's
+      // inherent) raises P0001 mentioning "inherent".
       if (err.code === 'P0001' && /inherent/i.test(err.message || '')) {
         return res.status(400).json({ error: err.message });
       }
@@ -752,8 +965,14 @@ router.post('/:id/action-items/:iid/complete', async (req, res, next) => {
 // rebuilt Threat-Coverage / Security-Action panel. Central Accountable owner +
 // accept snapshot on the action; per-item Responsible owner, target, status,
 // comment, and element detail on each item.
+// Returns an array of actions (newest first, cancelled ones left out), each
+// { id, title, status, created_at, accepted_at, accepted_by, owner, baseline,
+// items }. `baseline` is the risk's score snapshot taken at acceptance, or null.
+// No department check (see the file header).
 router.get('/:id/actions', canRead, async (req, res, next) => {
   try {
+    // The risk's actions with their owner, who accepted them, and this risk's
+    // baseline from security_action_risks.
     const { rows: actions } = await query(`
       SELECT sa.id, sa.title, sa.status, sa.created_at,
              sa.accepted_at, sa.accepted_by, ab.full_name AS accepted_by_name,
@@ -767,6 +986,9 @@ router.get('/:id/actions', canRead, async (req, res, next) => {
        ORDER BY sa.created_at DESC
     `, [req.params.id]);
 
+    // Every item of every action on this risk (including items of cancelled
+    // actions, which are simply never attached below). Control items first
+    // ('control' sorts after 'component', hence DESC), then oldest first.
     const { rows: items } = await query(`
       SELECT sai.id, sai.action_id, sai.element_type, sai.change_kind, sai.status,
              sai.control_id, sai.component_id,
@@ -794,6 +1016,7 @@ router.get('/:id/actions', canRead, async (req, res, next) => {
        ORDER BY sai.element_type DESC, sai.created_at
     `, [req.params.id]);
 
+    // action id → its items, in the shape the panel draws.
     const byAction = new Map();
     for (const it of items) {
       if (!byAction.has(it.action_id)) byAction.set(it.action_id, []);
@@ -837,7 +1060,12 @@ router.get('/:id/actions', canRead, async (req, res, next) => {
 
 // ── PATCH /risks/:id/action-items/:iid ───────────────────────────────────────
 // Edit an item's owner / comment / target while its action is still proposed
-// (after CISO accept the action is frozen). Targets apply to control items only.
+// (after CISO accept the action is frozen). Targets apply to control items only
+// (and no new control items exist since v154).
+// Body: { owner_user_id?, comment?, target_p_c/i/a? }. An absent owner keeps
+// the current one; an absent comment keeps it, while comment: null clears it.
+// Returns { ok: true }. Errors: 404 item not on this risk; 409 action no
+// longer proposed; 400 target not three integers 1–5.
 router.patch('/:id/action-items/:iid', canWrite, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -863,6 +1091,8 @@ router.patch('/:id/action-items/:iid', canWrite, async (req, res, next) => {
       setTarget = true;
     }
 
+    // $3 says whether a comment was sent at all, $5 whether targets are being
+    // set; the CASEs keep the stored value otherwise.
     const { rows: upd } = await query(`
       UPDATE security_action_items SET
         owner_user_id = COALESCE($2, owner_user_id),
@@ -880,15 +1110,18 @@ router.patch('/:id/action-items/:iid', canWrite, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// ── GET /risks/:id ─────────────────────────────────────────────────────────────
+// (GET /risks/:id itself is below, after /:id/answer.)
 
 // ── GET /risks/:id/answer ─────────────────────────────────────────────────────
 // The risk answer (docs/insights-drilldown.md): how bad, why, what is being
 // done, who decided. Unfolds under a risk in the reports' risk lists and heads
 // the risk page. Scoped as GET /risks/:id: a department-scoped role reads its
 // own department's risks and those on shared systems.
+// Returns whatever reports/riskAnswer.js builds ({ score, why, work, decision }).
+// Errors: 404 risk not found or retired; 403 another department's risk.
 router.get('/:id/answer', canRead, async (req, res, next) => {
   try {
+    // The risk's department and shared flag, both taken from its system.
     const { rows: [scope] } = await query(
       `SELECT s.department_id, s.is_shared FROM risks r JOIN systems s ON s.id = r.system_id
         WHERE r.id = $1 AND r.is_active`, [req.params.id]);
@@ -901,10 +1134,22 @@ router.get('/:id/answer', canRead, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ── GET /risks/:id ─────────────────────────────────────────────────────────────
+// The risk page's main read. Returns the risk row with its system, threat,
+// department, asset and people joined in, plus: actions (summary), components
+// (linked vulnerable components), controls (mitigating, derived), exceptions
+// (acceptances), system_assets, mandatory_action_score and treated_down.
+// Errors: 404 not found or retired; 403 a department-scoped role reading
+// another department's risk on a non-shared system.
 router.get('/:id', canRead, async (req, res, next) => {
   try {
     const { role, id: userId } = req.user;
 
+    // The risk with everything it points at. probability_* are the residual
+    // (derived) likelihoods; inherent_probability_* the optional typed
+    // inherent ones; risk_c/i/a and risk_score are trigger-derived scores.
+    // The owner comes from v_department_risk_owner: the department's risk
+    // owner(s), or the SIRO when the department has none (is_siro_fallback).
     const { rows } = await query(`
       SELECT
         r.id, r.validation_status, r.validation_notes,
@@ -985,6 +1230,8 @@ router.get('/:id', canRead, async (req, res, next) => {
         sa.created_at DESC
     `, [req.params.id]);
 
+    // Every acceptance of this risk, past and present, newest first.
+    // days_until_expiry is negative once it has expired.
     const { rows: exceptions } = await query(`
       SELECT e.id, e.justification, e.accepted_by, e.accepted_role,
              e.accepted_at, e.expires_at, e.review_cadence, e.status,
@@ -997,6 +1244,8 @@ router.get('/:id', canRead, async (req, res, next) => {
       ORDER BY e.accepted_at DESC
     `, [req.params.id]);
 
+    // The components named as vulnerable on this risk (risk_components), each
+    // with every system it is recorded on.
     const { rows: components } = await query(`
       SELECT
         cc.id, cc.name, cc.component_type, cc.status,
@@ -1016,7 +1265,11 @@ router.get('/:id', canRead, async (req, res, next) => {
 
     // Mitigating controls are DERIVED (v72 control-maturity model): controls
     // deployed on this risk's system (system_controls) that counter this risk's
-    // threat (control_threats). Maturity lives on the control↔system relationship.
+    // threat (control_threats). v_control_presence also counts objectives
+    // delivered for the organisation or a group as present (delivered_via).
+    // (This comment used to say maturity lives on the control↔system
+    // relationship; it does not: `maturity` below is c.effectiveness, the
+    // control's organisation-wide rating, as POST /:id/controls says.)
     const { rows: controls } = await query(`
       SELECT c.id, c.title, c.control_type,
              c.effectiveness, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
@@ -1044,6 +1297,8 @@ router.get('/:id', canRead, async (req, res, next) => {
       ORDER BY ia.name
     `, [risk.system_id]);
 
+    // The risk score at or above which an action is mandatory (the organisation's
+    // "action threshold", v171); 12 if org_config has no row.
     const { rows: cfgRows } = await query(
       `SELECT mandatory_action_score FROM org_config LIMIT 1`
     );
@@ -1062,7 +1317,7 @@ router.get('/:id', canRead, async (req, res, next) => {
     // baseline. Where several accepted actions exist we take the earliest
     // baseline, so the delta covers the whole treatment effort rather than the
     // most recent slice of it. Derived on read — see docs/threat-identification.md.
-    const { rows: td } = await query(`
+    const { rows: treatedDownRows } = await query(`
       SELECT sar.baseline_risk_score, sa.title, sa.accepted_at
         FROM security_action_risks sar
         JOIN security_actions sa ON sa.id = sar.action_id
@@ -1073,14 +1328,14 @@ router.get('/:id', canRead, async (req, res, next) => {
        LIMIT 1
     `, [req.params.id]);
 
-    const baseline = td[0]?.baseline_risk_score ?? null;
+    const baseline = treatedDownRows[0]?.baseline_risk_score ?? null;
     const treated_down = (baseline != null && risk.risk_score != null && risk.risk_score < baseline)
       ? {
           from: baseline,
           to: risk.risk_score,
           reduction: baseline - risk.risk_score,
-          action_title: td[0].title,
-          accepted_at: td[0].accepted_at,
+          action_title: treatedDownRows[0].title,
+          accepted_at: treatedDownRows[0].accepted_at,
         }
       : null;
 
@@ -1096,6 +1351,13 @@ router.get('/:id', canRead, async (req, res, next) => {
 // ── POST /risks ────────────────────────────────────────────────────────────────
 // Body: { system_id | system_ids[], threat_id, asset_id?,
 //         probability_c/i/a, rationale, review_date?, component_ids?[] }
+// plus optional inherent_probability_c/i/a, residual_impact_c/i/a, the four
+// *_rationale texts, treatment_decision and no_action_required.
+// probability_c/i/a (1–5) are required, though the residual likelihood is
+// re-derived by triggers from the per-control judgements afterwards.
+// risk_c/i/a and risk_score are inserted as 1 and recomputed by the scoring
+// trigger. The new risk starts in validation_status 'pending' (column default).
+// Each new risk also adds the (system, threat) pair to system_threats.
 //
 // Single mode (system_id): returns { id }.
 // Bulk mode (system_ids):  creates one risk row per system in a single
@@ -1104,6 +1366,11 @@ router.get('/:id', canRead, async (req, res, next) => {
 //   per-risk narrative pointer that rarely transfers cleanly across systems).
 //   The (system_id, threat_id) unique constraint means a system that already
 //   has this threat collides and the whole batch rolls back.
+//
+// Errors: 400 missing/invalid field or unknown system/threat/asset (23503);
+// 409 an active risk already exists for the pair (23505), naming it.
+// Single mode is three separate statements, not one transaction.
+// No department check: risks.write is held only by organisation-wide roles.
 
 router.post('/', canWrite, async (req, res, next) => {
   try {
@@ -1120,6 +1387,7 @@ router.post('/', canWrite, async (req, res, next) => {
       component_ids,
     } = req.body;
 
+    // Bulk mode is chosen by a non-empty system_ids array; duplicates are dropped.
     const bulkMode = Array.isArray(system_ids) && system_ids.length > 0;
     const targetSystemIds = bulkMode
       ? [...new Set(system_ids.filter(Boolean))]
@@ -1152,13 +1420,16 @@ router.post('/', canWrite, async (req, res, next) => {
       return res.status(400).json({ error: `treatment_decision must be one of: ${[...VALID_TREATMENTS].join(', ')}.` });
     }
 
-    // Single mode requires an explicit Risk Owner; bulk mode falls back to
-    // system owner so the analyst doesn't have to name 20 owners individually.
+    // No owner is taken in either mode: a risk's owner is derived from its
+    // system's department (v108). (This comment used to describe a per-risk
+    // Risk Owner field that no longer exists.)
 
     const componentIds = Array.isArray(component_ids) ? component_ids.filter(Boolean) : [];
     const effectiveAssetId = bulkMode ? null : (asset_id || null);
 
-    // Common values for both insert paths
+    // Common values for both insert paths. The short keys are local to this
+    // handler: inh_* inherent likelihood, res_imp_* residual impact, *_rat the
+    // rationale texts.
     const newRiskFields = {
       inh_c: inhC, inh_i: inhI, inh_a: inhA,
       res_imp_c: resImpC, res_imp_i: resImpI, res_imp_a: resImpA,
@@ -1171,6 +1442,8 @@ router.post('/', canWrite, async (req, res, next) => {
     };
 
     // Single-row hot path: keep the existing simple flow.
+    // Note the parameter numbering: $7–$9 (rationale, review date, identified
+    // by) were added before $10–$21, so they appear out of order in VALUES.
     if (!bulkMode) {
       const { rows } = await query(`
         INSERT INTO risks (
@@ -1214,6 +1487,8 @@ router.post('/', canWrite, async (req, res, next) => {
         [targetSystemIds[0], threat_id, req.user.id]
       );
 
+      // Link the vulnerable components chosen in the wizard: one VALUES tuple
+      // per component — ($1 risk, $3 onwards the component, $2 the user).
       if (componentIds.length > 0) {
         const placeholders = componentIds.map((_, i) => `($1, $${i + 3}, $2)`).join(', ');
         await query(
@@ -1234,7 +1509,8 @@ router.post('/', canWrite, async (req, res, next) => {
 
       const createdIds = [];
       for (const sysId of targetSystemIds) {
-        const { rows: r } = await client.query(`
+        // Same insert as single mode, but asset_id is always NULL.
+        const { rows: insertedRows } = await client.query(`
           INSERT INTO risks (
             system_id, threat_id, asset_id,
             probability_c, probability_i, probability_a,
@@ -1264,7 +1540,7 @@ router.post('/', canWrite, async (req, res, next) => {
           newRiskFields.res_imp_rat, newRiskFields.res_prob_rat,
           newRiskFields.treatment, newRiskFields.no_action,
         ]);
-        createdIds.push(r[0].id);
+        createdIds.push(insertedRows[0].id);
 
         // Register the (system, threat) link so each new risk surfaces in
         // v_system_risk_grid (inner-joins system_threats).
@@ -1277,7 +1553,8 @@ router.post('/', canWrite, async (req, res, next) => {
       }
 
       if (componentIds.length > 0) {
-        // Link the same set of components to each created risk
+        // Link the same set of components to each created risk: $1 is the
+        // user, then a (risk, component) pair of parameters per tuple.
         const tuples = [];
         const params = [req.user.id];
         for (const riskId of createdIds) {
@@ -1298,6 +1575,7 @@ router.post('/', canWrite, async (req, res, next) => {
       return res.status(201).json({ ids: createdIds });
     } catch (err) {
       await client.query('ROLLBACK');
+      // 23505 = unique violation: an active risk already exists for one of the pairs.
       if (err.code === '23505') {
         // Look up which system collided so the user knows where to deal with it
         const { rows: existing } = await query(`
@@ -1311,6 +1589,7 @@ router.post('/', canWrite, async (req, res, next) => {
           conflicting_system_ids: existing.map(e => e.system_id),
         });
       }
+      // 23503 = foreign-key violation: an id that names nothing.
       if (err.code === '23503') {
         return res.status(400).json({ error: 'Referenced system or threat does not exist.' });
       }
@@ -1319,6 +1598,7 @@ router.post('/', canWrite, async (req, res, next) => {
       client.release();
     }
   } catch (err) {
+    // Single-mode errors arrive here (bulk-mode ones were answered above).
     if (err.code === '23505') {
       // Name the risk that is in the way. Without it this is a dead end: the
       // analyst is told the work is already done somewhere they cannot see, and
@@ -1346,17 +1626,21 @@ router.post('/', canWrite, async (req, res, next) => {
 });
 
 // ── POST /risks/:id/components ─────────────────────────────────────────────────
+// Name a component as vulnerable on this risk (risk_components; the "which
+// components are vulnerable?" part of the risk page). Body: { component_id }.
+// Linking twice is harmless (ON CONFLICT DO NOTHING). Returns 201 with no body.
+// Errors: 400 no component_id; 404 risk not found/retired, or unknown component.
 
 router.post('/:id/components', canWrite, async (req, res, next) => {
   try {
     const { component_id } = req.body;
     if (!component_id) return res.status(400).json({ error: 'component_id is required.' });
 
-    const { rows: r } = await query(
+    const { rows: riskRows } = await query(
       `SELECT id FROM risks WHERE id = $1 AND is_active = TRUE`,
       [req.params.id]
     );
-    if (!r.length) return res.status(404).json({ error: 'Risk not found.' });
+    if (!riskRows.length) return res.status(404).json({ error: 'Risk not found.' });
 
     await query(
       `INSERT INTO risk_components (risk_id, component_id, added_by)
@@ -1374,6 +1658,8 @@ router.post('/:id/components', canWrite, async (req, res, next) => {
 });
 
 // ── DELETE /risks/:id/components/:cid ──────────────────────────────────────────
+// Unlink a vulnerable component from the risk. Always 204, even if there was
+// no such link or the risk does not exist.
 
 router.delete('/:id/components/:cid', canWrite, async (req, res, next) => {
   try {
@@ -1386,18 +1672,24 @@ router.delete('/:id/components/:cid', canWrite, async (req, res, next) => {
 });
 
 // ── POST /risks/:id/controls ───────────────────────────────────────────────────
+// Body: { control_id }. Returns 201 with no body. Errors: 400 no control_id;
+// 404 risk not found/retired or unknown control.
+// Three separate writes, not one transaction: system_controls (no status given,
+// so the column default applies, and re-adding only bumps updated_at),
+// control_threats (this is how the threat → control catalogue builds itself),
+// then the control's components onto the system (provisionComponents.js).
 
 router.post('/:id/controls', canWrite, async (req, res, next) => {
   try {
     const { control_id } = req.body;
     if (!control_id) return res.status(400).json({ error: 'control_id is required.' });
 
-    const { rows: r } = await query(
+    const { rows: riskRows } = await query(
       `SELECT system_id, threat_id FROM risks WHERE id = $1 AND is_active = TRUE`,
       [req.params.id]
     );
-    if (!r.length) return res.status(404).json({ error: 'Risk not found.' });
-    const { system_id, threat_id } = r[0];
+    if (!riskRows.length) return res.status(404).json({ error: 'Risk not found.' });
+    const { system_id, threat_id } = riskRows[0];
 
     // A mitigating control added here is recorded on the SYSTEM (system_controls)
     // and linked to the threat so it surfaces as mitigating this risk. Controls are
@@ -1426,11 +1718,17 @@ router.post('/:id/controls', canWrite, async (req, res, next) => {
 });
 
 // ── DELETE /risks/:id/controls/:cid ───────────────────────────────────────────
+// Always 204, whether or not anything was deleted. Deletes the system_controls
+// row outright: no reason is asked, no audit_log row is written by the route,
+// and the analyst's validated-risk lock (see PUT /:id) is not applied. For an
+// objective whose status follows its security solution, settleAfterWrite may
+// record it again straight away.
 
 router.delete('/:id/controls/:cid', canWrite, async (req, res, next) => {
   try {
     // Controls are system-level now: removing one detaches it from this risk's
     // SYSTEM (affecting every risk on the system that used it).
+    // The subquery finds the risk's system whether or not the risk is active.
     await query(
       `DELETE FROM system_controls
         WHERE control_id = $2
@@ -1450,6 +1748,11 @@ router.delete('/:id/controls/:cid', canWrite, async (req, res, next) => {
 // ≤ the threat inherent (a control can only reduce); the ceiling trigger enforces
 // it and we translate its RAISE into a clean 400. Mirrors residual-edit rights
 // (risks.write + the analyst validated-lock).
+// Body: { probability_c, probability_i, probability_a } (each 1–5).
+// Returns the stored row { control_id, probability_c/i/a }.
+// Errors: 400 bad values / control not linked to the threat / above the
+// threat's inherent likelihood; 403 analyst on a validated risk; 404 risk or
+// control not found. Audited by the v192 trigger on risk_control_probability.
 router.put('/:id/controls/:cid/probability', canWrite, async (req, res, next) => {
   try {
     const { role } = req.user;
@@ -1467,6 +1770,8 @@ router.put('/:id/controls/:cid/probability', canWrite, async (req, res, next) =>
     );
     if (!existing.length) return res.status(404).json({ error: 'Risk not found.' });
     const { threat_id, validation_status } = existing[0];
+    // The analyst lock: once the CISO has validated a risk, only the CISO or an
+    // admin may change it. (Checked by role name, not by a capability.)
     if (role === 'risk_analyst' && !['pending', 'returned'].includes(validation_status)) {
       return res.status(403).json({ error: 'Validated risks cannot be edited by the analyst.' });
     }
@@ -1491,6 +1796,7 @@ router.put('/:id/controls/:cid/probability', canWrite, async (req, res, next) =>
         "SELECT set_config('riskapp.residual_changed_by', $1::text, true)",
         [req.user.id]
       );
+      await client.query("SELECT set_config('cirks.actor_id', $1::text, true)", [req.user.id]); // audit (v192)
       const result = await client.query(`
         INSERT INTO risk_control_probability
           (risk_id, control_id, probability_c, probability_i, probability_a, set_by, set_at)
@@ -1524,6 +1830,13 @@ router.put('/:id/controls/:cid/probability', canWrite, async (req, res, next) =>
 // Lightweight update for treatment_decision and no_action_required only.
 // Does not require probabilities or rationale, so it can be called independently
 // of the full edit form.
+// Body: { treatment_decision (avoid|mitigate|transfer|accept|null),
+// no_action_required }. Both are always written: an absent
+// treatment_decision CLEARS it and an absent no_action_required sets FALSE.
+// Returns { id, treatment_decision, no_action_required }.
+// Errors: 400 bad treatment, or no_action_required on a risk at or above the
+// action threshold (trigger z_enforce_action_required_threshold); 403 analyst
+// on a validated risk; 404 not found. Audited by the v192 trigger (withActor).
 
 router.patch('/:id/treatment', canWrite, async (req, res, next) => {
   try {
@@ -1545,13 +1858,13 @@ router.patch('/:id/treatment', canWrite, async (req, res, next) => {
       return res.status(403).json({ error: 'Validated risks cannot be edited by the analyst.' });
     }
 
-    const { rows } = await query(`
+    const { rows } = await withActor(req.user.id, (db) => db.query(`
       UPDATE risks
       SET treatment_decision = $2,
           no_action_required = $3
       WHERE id = $1
       RETURNING id, treatment_decision, no_action_required
-    `, [req.params.id, treatment_decision || null, Boolean(no_action_required)]);
+    `, [req.params.id, treatment_decision || null, Boolean(no_action_required)]));
 
     if (!rows.length) return res.status(404).json({ error: 'Risk not found.' });
     res.json(rows[0]);
@@ -1572,6 +1885,14 @@ router.patch('/:id/treatment', canWrite, async (req, res, next) => {
 // the body is ignored so this edit can never clobber the derived value.
 // system_id and threat_id are immutable — a risk against a different system or
 // threat is a different risk. To move a risk, create a new one and archive the old.
+//
+// Every listed field is written, so the client must send the whole form: an
+// absent field becomes NULL (or FALSE for no_action_required). Saving a
+// 'returned' risk moves it back to 'pending' (ready for the CISO again).
+// Returns { id, validation_status, risk_score }.
+// Errors: 400 no rationale / bad inherent likelihood / bad treatment;
+// 403 analyst on a validated risk; 404 not found or retired.
+// asset_id is not checked against the system's assets.
 
 router.put('/:id', canWrite, async (req, res, next) => {
   try {
@@ -1614,8 +1935,8 @@ router.put('/:id', canWrite, async (req, res, next) => {
     // Probability is not written here (it's derived from the per-control rows), and
     // residual_impact stays cleared (Option A — impact comes from the system's
     // assets). So this edit touches neither the scoring trigger nor
-    // risk_residual_history — a plain UPDATE, no transaction/provenance needed.
-    const { rows } = await query(`
+    // risk_residual_history. withActor names the person in the audit (v192).
+    const { rows } = await withActor(req.user.id, (db) => db.query(`
       UPDATE risks
       SET rationale                      = $2,
           review_date                    = $3,
@@ -1649,7 +1970,7 @@ router.put('/:id', canWrite, async (req, res, next) => {
       residual_probability_rationale?.trim() || null,
       treatment_decision || null,
       Boolean(no_action_required),
-    ]);
+    ]));
 
     if (!rows.length) return res.status(404).json({ error: 'Risk not found.' });
     res.json(rows[0]);
@@ -1661,7 +1982,12 @@ router.put('/:id', canWrite, async (req, res, next) => {
 // moves when the SYSTEM moves department — an act that is audited in its own
 // right. Individual assignment lives on security action items, not on risks.
 
-// GET /risks/:id/residual-history — chronological residual changes.
+// GET /risks/:id/residual-history — residual changes, newest first (the
+// comment once said "chronological"; the query orders by changed_at DESC).
+// Rows come from risk_residual_history, written by the triggers whenever the
+// derived likelihood or residual impact changes; `source` says why (e.g.
+// direct_edit, action_verified) and source_action_id which action did it.
+// No department check (see the file header).
 router.get('/:id/residual-history', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -1683,14 +2009,26 @@ router.get('/:id/residual-history', canRead, async (req, res, next) => {
 });
 
 // ── Exception lifecycle ──────────────────────────────────────────────────────
-// Authority enforced by canAcceptRiskAt() based on the risk's current level
-// at acceptance time. accepted_role is snapshotted so the audit survives
-// later role changes. Creating an exception also sets the risk's
-// treatment_decision to 'accept' in the same transaction.
+// An "exception" is a time-limited acceptance of the risk (table exceptions,
+// subject_type 'risk'). Authority is enforced by canAcceptRiskAtScore()
+// (auth/acceptanceAuthority.js) against the risk's CURRENT score, using the
+// organisation's limits (org_config.exception_accept_analyst_max /
+// _owner_max, v171) and whether setup is still running. accepted_role is
+// snapshotted so the audit survives later role changes. Creating an exception
+// also sets the risk's treatment_decision to 'accept' in the same transaction.
+// Only one acceptance per risk can be 'active' (a partial unique index).
 
-// Wider role list than canWrite: information_asset_owner and siro can accept too.
+// exceptions.accept — default holders admin, ciso, siro (not risk.write's
+// list). A department-scoped role given it is held to its own department by
+// assertWriteScope in each route.
 const canAccept = requireCapability('exceptions.accept');
 
+// ── POST /risks/:id/exceptions ── accept the risk
+// Body: { justification, expires_at (future date), review_cadence
+// (monthly|quarterly|annual), notes? }. Returns 201 with the new acceptance.
+// Errors: 400 missing/invalid field; 403 another department, or the caller's
+// role may not accept a risk at this score; 404 risk not found/retired;
+// 409 an active acceptance already exists (renew or revoke it instead).
 router.post('/:id/exceptions', canAccept, async (req, res, next) => {
   try {
     await assertWriteScope(req, { id: req.params.id, via: RISK_DEPT_VIA });
@@ -1704,11 +2042,15 @@ router.post('/:id/exceptions', canAccept, async (req, res, next) => {
       return res.status(400).json({ error: `review_cadence must be one of: ${[...VALID_CADENCES].join(', ')}.` });
     }
 
+    // A bare date such as '2027-01-31' is read as midnight UTC, so today's date
+    // counts as already past.
     const expDate = new Date(expires_at);
     if (isNaN(expDate.getTime()) || expDate < new Date()) {
       return res.status(400).json({ error: 'expires_at must be a future date.' });
     }
 
+    // The risk's score with the organisation's acceptance limits (org_config
+    // has one row, hence the CROSS JOIN).
     const { rows: riskRows } = await query(
       `SELECT r.risk_score, oc.exception_accept_analyst_max, oc.exception_accept_owner_max,
               oc.setup_phase_active
@@ -1736,6 +2078,7 @@ router.post('/:id/exceptions', canAccept, async (req, res, next) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await client.query("SELECT set_config('cirks.actor_id', $1::text, true)", [userId]); // audit (v192)
 
       const { rows: excRows } = await client.query(`
         INSERT INTO exceptions
@@ -1749,6 +2092,7 @@ router.post('/:id/exceptions', canAccept, async (req, res, next) => {
         expires_at, review_cadence, notes?.trim() || null,
       ]);
 
+      // Accepting is a treatment decision; the v192 trigger audits this change.
       await client.query(
         `UPDATE risks SET treatment_decision = 'accept', no_action_required = FALSE WHERE id = $1`,
         [req.params.id]
@@ -1765,8 +2109,16 @@ router.post('/:id/exceptions', canAccept, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Renew supersedes the current active exception. Caller authority is
-// re-checked against the risk's current level.
+// ── PATCH /risks/:id/exceptions/:eid/renew ──
+// Renew supersedes the current active (or already expired) exception: the old
+// row becomes 'renewed' (final — v191 freezes it) and a new 'active' row is
+// inserted. Caller authority is re-checked against the risk's current level.
+// Body: { expires_at, review_cadence, justification? (defaults to the old
+// one), notes? }. Returns 201 with the new acceptance.
+// Errors: 400 missing/invalid field; 403 another department or not authorised
+// at this score; 404 no active/expired acceptance with that id on this risk.
+// Unlike create and revoke, this sets no cirks.actor_id and writes no
+// audit_log row; the new row's accepted_by records who renewed.
 router.patch('/:id/exceptions/:eid/renew', canAccept, async (req, res, next) => {
   try {
     await assertWriteScope(req, { id: req.params.id, via: RISK_DEPT_VIA });
@@ -1836,6 +2188,11 @@ router.patch('/:id/exceptions/:eid/renew', canAccept, async (req, res, next) => 
   } catch (err) { next(err); }
 });
 
+// ── PATCH /risks/:id/exceptions/:eid/revoke ──
+// Body: { notes? } (the reason). Returns the updated acceptance
+// { id, status, revoked_at, revoked_by, notes }.
+// Errors: 403 another department or not authorised at this score; 404 no
+// active/expired acceptance with that id on this risk.
 router.patch('/:id/exceptions/:eid/revoke', canAccept, async (req, res, next) => {
   try {
     await assertWriteScope(req, { id: req.params.id, via: RISK_DEPT_VIA });
@@ -1869,6 +2226,7 @@ router.patch('/:id/exceptions/:eid/revoke', canAccept, async (req, res, next) =>
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await client.query("SELECT set_config('cirks.actor_id', $1::text, true)", [userId]); // audit (v192)
 
       const { rows: updated } = await client.query(`
         UPDATE exceptions
@@ -1888,6 +2246,8 @@ router.patch('/:id/exceptions/:eid/revoke', canAccept, async (req, res, next) =>
         `SELECT full_name FROM users WHERE id = $1`, [userId]
       );
       const actorName = actorRows[0]?.full_name || 'unknown';
+      // entity_type stays 'risk_exceptions' (the table's name before v136) so
+      // old and new revocations read alike in the audit log.
       await client.query(`
         INSERT INTO audit_log
           (user_id, user_role, user_name, entity_type, entity_id, action, human_narrative)
@@ -1908,6 +2268,8 @@ router.patch('/:id/exceptions/:eid/revoke', canAccept, async (req, res, next) =>
   } catch (err) { next(err); }
 });
 
+// ── GET /risks/:id/exceptions ── every acceptance of the risk, newest first,
+// with who accepted and who revoked. No department check (see the file header).
 router.get('/:id/exceptions', canRead, async (req, res, next) => {
   try {
     const { rows } = await query(`
@@ -1929,6 +2291,9 @@ router.get('/:id/exceptions', canRead, async (req, res, next) => {
 // ── DELETE /risks/:id/actions/:aid ────────────────────────────────────────────
 // Cancel a proposed action. Only proposed actions can be cancelled this way;
 // formally adopted actions must go through the SWG governance flow.
+// Nothing is deleted: the action's status becomes 'cancelled', which hides it
+// from GET /:id/actions and stops its items counting as planned work.
+// Returns 204. Errors: 404 not linked to this risk; 409 not proposed.
 
 router.delete('/:id/actions/:aid', canWrite, async (req, res, next) => {
   try {
@@ -1956,6 +2321,8 @@ router.delete('/:id/actions/:aid', canWrite, async (req, res, next) => {
 // validation_status returned → pending, clears validated_by/at, and audit-logs. The
 // route capability guard (risks.write — held by risk_analyst, ciso, admin) is the
 // authoritative gate; the stored function no longer hard-codes a role.
+// Returns 204. The stored function raises an error for a missing risk or one
+// not in 'returned'; its message text is matched to give 404 / 409.
 router.post('/:id/resubmit', canWrite, async (req, res, next) => {
   try {
     await query(`SELECT resubmit_risk($1, $2)`, [req.params.id, req.user.id]);
@@ -1973,6 +2340,11 @@ router.post('/:id/resubmit', canWrite, async (req, res, next) => {
 // judges invalid rather than reworking it. Scoped — only the originator (composer
 // or owner), or a ciso/admin, may discard, and only while the risk is 'returned'.
 // (ciso/admin retain the broader Archive via DELETE /:id for any state.)
+// (DELETE /:id no longer exists: that broader route is now POST /:id/retire.)
+// Body: { notes? }. Returns 204. Errors: 403 not the originator/owner and not
+// ciso/admin; 404 not found/retired; 409 not 'returned'.
+// The update and the audit_log row are two separate statements, not one
+// transaction.
 router.post('/:id/discard', canWrite, async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -1985,14 +2357,16 @@ router.post('/:id/discard', canWrite, async (req, res, next) => {
     );
     if (!rows.length) return res.status(404).json({ error: 'Risk not found.' });
 
-    const r = rows[0];
-    const isOriginator = r.identified_by === req.user.id
-      || (r.owner_user_ids || []).includes(req.user.id);
+    const risk = rows[0];
+    // Originator = raised it (identified_by) or is one of its department's
+    // risk owners.
+    const isOriginator = risk.identified_by === req.user.id
+      || (risk.owner_user_ids || []).includes(req.user.id);
     const isPrivileged = req.user.role === 'ciso' || req.user.role === 'admin';
     if (!isOriginator && !isPrivileged) {
       return res.status(403).json({ error: 'You can only discard a risk you raised or own.' });
     }
-    if (r.validation_status !== 'returned') {
+    if (risk.validation_status !== 'returned') {
       return res.status(409).json({ error: 'Only a returned risk can be discarded.' });
     }
 
@@ -2039,6 +2413,11 @@ router.post('/:id/discard', canWrite, async (req, res, next) => {
 // The threat stays identified against the system either way: the exposure was
 // real and the history refers to it. Un-identifying is only for mis-links, via
 // DELETE /threats/:id/systems/:systemId, and is refused once a risk exists.
+//
+// Body: { reason, notes } — both required. Returns 204.
+// Errors: 400 bad reason / no notes; 404 not found or already retired.
+// Capability risks.delete (default admin, ciso). The update and the
+// audit_log row (action 'delete') are two statements, not one transaction.
 const RETIRE_REASONS = new Set(['no_longer_applies', 'raised_in_error']);
 
 router.post('/:id/retire', canDelete, async (req, res, next) => {
@@ -2076,6 +2455,14 @@ router.post('/:id/retire', canDelete, async (req, res, next) => {
 // The department's IAO or IAM may attach a dated, signed note to a decision on
 // one of its risks. It never changes the decision, and it cannot be edited or
 // removed afterwards (the table refuses it): a correction is a new view.
+//
+// VIEW_KINDS maps each decision kind a view can be attached to → the SQL that
+// proves that decision exists on this risk ($1 risk id, $2 decision_ref):
+//   validated       — the CISO's validation (checked separately: validated_at)
+//   minuted         — an SWG agenda item with decision text, about this risk
+//                     or about one of its security actions
+//   accepted        — an acceptance (exceptions row) of this risk
+//   action_accepted — an accepted security action linked to this risk
 const VIEW_KINDS = {
   validated:       null,
   minuted:         `SELECT 1 FROM meeting_agenda_items ai
@@ -2093,6 +2480,8 @@ const VIEWS_SQL = `
     FROM risk_decision_views v JOIN users u ON u.id = v.written_by
    WHERE v.risk_id = $1 ORDER BY v.written_at`;
 
+// Every view written on this risk, oldest first. Returns { views }.
+// Errors: 404 no such risk (a retired risk still answers); 403 another department.
 router.get('/:id/decision-views', canRead, async (req, res, next) => {
   try {
     const { rows: [risk] } = await query(
@@ -2108,9 +2497,16 @@ router.get('/:id/decision-views', canRead, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Body: { decision_kind, decision_ref (required except for 'validated'), body }.
+// Writes risk_decision_views (append-only for the app role) and an audit_log
+// row — two statements, not one transaction. Returns 201 { id, views }.
+// Errors: 400 unknown kind / no text / no ref / ref not a valid id (22P02);
+// 403 another department (assertWriteScope); 404 the decision is not on this risk.
 router.post('/:id/decision-views', requireCapability('decisions.record_view'), async (req, res, next) => {
   try {
     const { decision_kind: kind, decision_ref: ref = null, body } = req.body || {};
+    // Note `in` also matches names inherited by every object ('toString',
+    // 'constructor'), which then fail later as a 500 rather than a 400.
     if (!(kind in VIEW_KINDS)) {
       return res.status(400).json({ error: 'Say which decision this view is on: validated, minuted, accepted or action_accepted.' });
     }

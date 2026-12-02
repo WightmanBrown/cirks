@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/WalkableGraph.jsx — an explorable network picture: start from one
+// record and click a node to load its neighbours, one hop at a time. Used only
+// by pages/GraphExplorerPage.jsx. Drawn with Cytoscape, which cannot read CSS,
+// so its colours come from utils/graphNodeStyle.js (via utils/themeColours.js).
+// API: getGraphNeighbors(type, id) → GET /knowledge/graph/:type/:id, returning
+// { nodes, edges } in Cytoscape's element format.
+// Props: rootType, rootId — the record to start from.
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import cytoscape from 'cytoscape';
@@ -9,6 +17,8 @@ import { Spinner } from './Spinner';
 import { HelpDot } from './HelpDot';
 import styles from './WalkableGraph.module.css';
 
+// Cytoscape's force-directed ("cose") layout, re-run after each expansion.
+// The numbers are tuned by eye for readable spacing.
 const COSE = {
   name: 'cose',
   animate: true,
@@ -34,16 +44,22 @@ function markWalkable(cy, expanded) {
 }
 
 export function WalkableGraph({ rootType, rootId }) {
-  const containerRef = useRef(null);
-  const cyRef = useRef(null);
-  const expandedRef = useRef(new Set());
+  const containerRef = useRef(null);   // the <div> Cytoscape draws into
+  const cyRef = useRef(null);          // the Cytoscape instance (kept outside React state)
+  const expandedRef = useRef(new Set());   // ids of nodes whose neighbours are loaded
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  // Any failure, first load or expanding. While set, the graph is hidden
+  // behind the message.
   const [error, setError] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [expandingId, setExpandingId] = useState(null);
+  const [selected, setSelected] = useState(null);       // the clicked node's data, for the side panel
+  const [expandingId, setExpandingId] = useState(null); // node being expanded, for the button's "Expanding…"
 
+  // Load a node's neighbours and add the ones not already drawn, scattered
+  // near it, then re-run the layout. A node is only expanded once. Wrapped in
+  // useCallback with no dependencies (it reads only refs) so the load effect
+  // below does not re-run because of it.
   const expandNode = useCallback(async (node) => {
     const cy = cyRef.current;
     if (!cy) return;
@@ -78,7 +94,9 @@ export function WalkableGraph({ rootType, rootId }) {
     }
   }, []);
 
-  // Initial load: seed node + first hop
+  // Initial load: seed node + first hop. Re-runs (from scratch) when the root
+  // record changes. Cytoscape is created in the next animation frame, once the
+  // container is visible and has a size to lay out in.
   useEffect(() => {
     let cancelled = false;
     expandedRef.current = new Set();
@@ -109,6 +127,7 @@ export function WalkableGraph({ rootType, rootId }) {
           expandedRef.current.add(seedId); // the seed's neighbours are already loaded
           markWalkable(cy, expandedRef.current);
 
+          // Clicking a node selects it and expands it; clicking empty space clears the selection.
           cy.on('tap', 'node', (evt) => {
             const node = evt.target;
             setSelected(node.data());
@@ -139,7 +158,9 @@ export function WalkableGraph({ rootType, rootId }) {
 
   const handleFit = () => cyRef.current?.fit(undefined, 40);
 
+  // An "overflow" node stands for "N more" and cannot be expanded or opened.
   const selExpandable = selected && selected.type !== 'overflow' && !expandedRef.current.has(selected.id);
+  // The selected record's own page, for the record types that have one.
   const detailPath = selected && DETAIL_PATH[selected.type] ? DETAIL_PATH[selected.type](selected.rawId) : null;
 
   return (

@@ -2,6 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// /api/v1/org — organisation-wide settings held in the single org_config row.
+//
+// Routes:
+//   GET  /org/phase            setup or operational? (any signed-in user)
+//   POST /org/go-operational   end the setup phase, one way (security_consultant only)
+//   GET  /org/risk-appetite    action threshold and acceptance limits (risk_appetite.write)
+//   PUT  /org/risk-appetite    change them, with a reason (risk_appetite.write: admin, siro)
+//
+// Tables: reads and writes org_config; reads users and risks; writes audit_log.
+//
+// Audit: go-operational writes its audit_log row inside the stored function
+// go_operational(); the risk-appetite PUT writes its own audit_log row here,
+// with the before and after values and the reason. Neither uses withActor.
+//
+// Surprise: go-operational calls refreshFromDb(), which reloads the whole
+// in-memory permission matrix (auth/permissions.js), so the consultant's
+// setup-only write capabilities stop working at once, without a restart.
+
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { query }    = require('../../db/pool');
@@ -14,6 +32,8 @@ router.use(authenticate);
 // Setup-vs-operational state. Readable by any authenticated user so the UI can
 // reflect the phase (and the security_consultant can see/flip it). Returns the
 // org name for context.
+// Returns { org_name, setup_phase_active, setup_completed_at }; 404 if the
+// org_config row is missing (a broken install).
 router.get('/phase', async (req, res, next) => {
   try {
     const { rows } = await query(
@@ -29,6 +49,11 @@ router.get('/phase', async (req, res, next) => {
 // security_consultant owns onboarding); after this the consultant's exception
 // authority drops to risk_analyst level. Idempotency is enforced inside
 // go_operational() — a second call raises 'already operational' → 409.
+// The check is on the ACTIVE role (req.user.role), not a capability, so it
+// cannot be granted to another role from the admin permission matrix.
+// No body. Returns 200 with the same shape as GET /org/phase. 403 for any other
+// role. go_operational() flips setup_phase_active, stamps setup_completed_at
+// and writes the audit_log row in one statement.
 router.post('/go-operational', async (req, res, next) => {
   try {
     if (req.user.role !== 'security_consultant') {
@@ -59,6 +84,8 @@ router.post('/go-operational', async (req, res, next) => {
 // threshold would mean before it is saved.
 const canSetAppetite = requireCapability('risk_appetite.write');
 
+// APPETITE_SQL: the current appetite, renamed to the field names the page uses,
+// plus who last set it. org_config has one row, hence LIMIT 1.
 const APPETITE_SQL = `
   SELECT o.mandatory_action_score AS action_threshold,
          o.exception_accept_analyst_max AS analyst_max,
@@ -74,9 +101,16 @@ const CONFLICTS_SQL = `
    WHERE r.is_active AND r.no_action_required AND r.risk_score >= $1
    ORDER BY r.risk_score DESC, s.name, t.name`;
 
+// One-line plain-English summary of an appetite row, for the audit narrative.
 const describeAppetite = (a) =>
   `action threshold ${a.action_threshold}, analyst accepts up to ${a.analyst_max}, risk owner up to ${a.owner_max}`;
 
+// GET /org/risk-appetite → { appetite: {action_threshold, analyst_max, owner_max,
+// reason, set_at, set_by_name}, by_score: [{ score, risks, no_action_required }] }
+// by_score counts the ACTIVE risks at each score (1–25), and how many of those
+// are marked "no action required", so the page can preview a new threshold.
+// Guarded by the WRITE capability: only those who can change it can view it
+// here. 404 when org_config is missing.
 router.get('/risk-appetite', canSetAppetite, async (req, res, next) => {
   try {
     const [{ rows: [appetite] }, { rows: byScore }] = await Promise.all([
@@ -90,9 +124,22 @@ router.get('/risk-appetite', canSetAppetite, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PUT /org/risk-appetite  body: { action_threshold, analyst_max, owner_max, reason }
+// Risk scores run 1–25 (likelihood 1–5 × impact 1–5). The rules, each a 400:
+//   - all three are whole numbers 1–25 (strings like "12" are accepted);
+//   - analyst_max < action_threshold: an analyst may only accept risks the
+//     organisation does not require to be treated;
+//   - owner_max >= action_threshold: a risk owner must be able to accept any
+//     risk the threshold catches;
+//   - a non-blank reason.
+// 409 { error, conflicts: [...] } when an active risk marked "no action
+// required" scores at or above the new threshold (see CONFLICTS_SQL).
+// Returns { appetite } as now saved.
 router.put('/risk-appetite', canSetAppetite, async (req, res, next) => {
   try {
     const { action_threshold, analyst_max, owner_max, reason } = req.body || {};
+    // want: the three proposed numbers. Number() turns a missing value into NaN,
+    // which fails the integer check below.
     const want = { action_threshold: Number(action_threshold), analyst_max: Number(analyst_max), owner_max: Number(owner_max) };
     if (Object.values(want).some((v) => !Number.isInteger(v) || v < 1 || v > 25)) {
       return res.status(400).json({ error: 'Each number must be a whole risk score from 1 to 25.' });
@@ -115,6 +162,9 @@ router.put('/risk-appetite', canSetAppetite, async (req, res, next) => {
               risk_appetite_set_by = $5, risk_appetite_set_at = now(), updated_at = now()
         WHERE NOT EXISTS (SELECT 1 FROM risks r WHERE r.is_active AND r.no_action_required AND r.risk_score >= $1)`,
       [want.action_threshold, want.analyst_max, want.owner_max, String(reason).trim(), req.user.id]);
+    // No row updated means the NOT EXISTS failed: fetch the blocking risks to
+    // name them. (It would also be 0 if org_config had no row at all; that case
+    // is reported the same way, with an empty conflicts list.)
     if (!rowCount) {
       const { rows: conflicts } = await query(CONFLICTS_SQL, [want.action_threshold]);
       return res.status(409).json({
@@ -123,6 +173,8 @@ router.put('/risk-appetite', canSetAppetite, async (req, res, next) => {
       });
     }
     const { rows: [after] } = await query(APPETITE_SQL);
+    // Audit row written here, after the change; not in the same transaction, so
+    // if this insert failed the new appetite would stand without its audit row.
     await query(
       `INSERT INTO audit_log (user_id, action, entity_type, entity_label, human_narrative)
        VALUES ($1, 'update', 'org_config', 'risk appetite', $2)`,

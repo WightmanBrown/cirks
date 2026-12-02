@@ -1,15 +1,29 @@
 'use strict';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
-/**
- * pages/HelpContentPage.jsx  (/admin/help)
- *
- * Authoring overview for contextual help. Lists every help key the server knows
- * (registered as admins browse in edit mode, or already written) merged with the
- * code-level glossary terms and the draft text shipped in help/defaults, shows which have text / translations, and lets an
- * admin write or clear any of them in one place — the manageable counterpart to
- * editing dots in situ.
- */
+// pages/HelpContentPage.jsx — every help text in one list, for an admin to write.
+//
+// Authoring overview for contextual help (the ⓘ HelpDots). Lists every help key
+// the server knows (registered as admins browse in edit mode, or already
+// written) merged with the code-level glossary terms and the draft text shipped
+// in help/defaults, shows which have text / translations, and lets an admin
+// write or clear any of them in one place — the manageable counterpart to
+// editing dots in situ.
+//
+// URL: /admin/help. App.jsx gates it on admin.manage (admin only); anyone else
+// is sent to their role's home page. The API's help routes check again and are
+// the real authority.
+//
+// API calls: getHelpCoverage (GET /help/coverage — the known keys with their
+// placement and the languages written), getHelp('en') (GET /help?locale=en —
+// the saved English text), saveHelp (PUT /help/:key — an empty body clears
+// that language's text, bringing the shipped draft back).
+//
+// Address parameter: ?sort= (the column sort, useUrlSortState).
+//
+// Built from: FragmentRow (a key's row, plus its editor when open), RowEditor
+// (title, text and popover side for one key), Stat (a count in the stats row),
+// SortableTh + useTableSort.
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { getHelpCoverage, getHelp, saveHelp } from '../api';
 import { GLOSSARY } from '../utils/glossary';
@@ -23,7 +37,9 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
 import { useUrlSortState } from '../hooks/useUrlState';
 
+// The language this page edits; others are only counted.
 const DEFAULT_LOCALE = 'en';
+// Which side of the ⓘ the popover opens on.
 const PLACEMENTS = ['top', 'bottom', 'left', 'right', 'auto'];
 
 // Glossary terms and the shipped drafts always appear (they have a code default
@@ -36,6 +52,8 @@ const GLOSSARY_ROWS = [
   ...Object.entries(HELP_DEFAULTS).map(([key, d]) => ({ help_key: key, fallback: d })),
 ];
 
+// Where a key's English text comes from: saved by an admin, the shipped draft
+// or glossary entry, or nothing at all.
 const SOURCE_WORD = { custom: 'Custom', default: 'Code default', unwritten: 'Unwritten' };
 
 // Column key → value, for sorting the keys by a header (useTableSort). English
@@ -50,6 +68,9 @@ export const HELP_CONTENT_ACCESSORS = {
 // The list's own order until a header is clicked: alphabetical by key.
 const byKey = (a, b) => a.help_key.localeCompare(b.help_key);
 
+// The page. Loads the server's keys and the saved English text together, merges
+// in the shipped drafts, and lists them with counts. One key's editor is open
+// at a time (editingKey).
 export function HelpContentPage() {
   const [coverage, setCoverage] = useState([]);   // [{help_key, placement, page_hint, locales[]}]
   const [dbEn, setDbEn]         = useState({});    // key -> { title, body } (written DB 'en' text)
@@ -57,6 +78,8 @@ export function HelpContentPage() {
   const [error, setError]       = useState('');
   const [editingKey, setEditingKey] = useState(null);
 
+  // Fetch both lists at once; called on mount and after every save. A failure
+  // shows a fixed message (the API's own message is not shown).
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -73,7 +96,10 @@ export function HelpContentPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Merge server-known keys with the always-present glossary terms.
+  // Merge server-known keys with the always-present glossary terms and drafts,
+  // then work out each row's English status and source.
+  // NOTE: the Map below is also called byKey and hides the comparator of that
+  // name above, so the .sort(byKey) at the end receives the Map, not a function.
   const rows = useMemo(() => {
     const byKey = new Map();
     for (const k of coverage) {
@@ -103,6 +129,8 @@ export function HelpContentPage() {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(rows, { accessors: HELP_CONTENT_ACCESSORS, state: sortState, defaultCompare: byKey });
   const sortProps = { sortKey, sortDir, onSort: toggleSort, className: styles.th };
 
+  // The counts in the stats row; "Using default" and "Unwritten" have no saved
+  // English text, the first with a shipped draft and the second without.
   const stats = useMemo(() => ({
     total: rows.length,
     written: rows.filter(r => r.writtenEn).length,
@@ -111,12 +139,15 @@ export function HelpContentPage() {
     translated: rows.filter(r => r.otherLocales.length).length,
   }), [rows]);
 
+  // Save, reload, close the editor. A failure is not caught here: it reaches
+  // RowEditor, which keeps the editor open and shows "Save failed.".
   async function handleSave(key, payload) {
     await saveHelp(key, payload);
     await load();
     setEditingKey(null);
   }
 
+  // Each source's chip: its word and its CSS class.
   const SOURCE_LABEL = {
     custom:    { text: SOURCE_WORD.custom,    cls: styles.srcCustom },
     default:   { text: SOURCE_WORD.default,   cls: styles.srcDefault },
@@ -187,6 +218,10 @@ export function HelpContentPage() {
   );
 }
 
+// One key's table row and, when it is the one being edited, a second row
+// holding its editor.
+// Props: row (the merged row), src (its source chip), isEditing, dbEn (the
+// key's saved English text, if any), onEdit (open/close), onSave, onCancel.
 function FragmentRow({ row, src, isEditing, dbEn, onEdit, onSave, onCancel }) {
   return (
     <>
@@ -218,6 +253,12 @@ function FragmentRow({ row, src, isEditing, dbEn, onEdit, onSave, onCancel }) {
   );
 }
 
+// The editor for one key. Starts from the saved English text, else the shipped
+// draft, else empty.
+// Props: keyName, placement (the saved popover side), dbEn (saved text),
+// fallback (the shipped draft), hasDb (English text is saved — only then is
+// Clear offered), onSave(key, payload), onCancel.
+// State: the three fields being typed (title, body, side), saving, err.
 function RowEditor({ keyName, placement, dbEn, fallback, hasDb, onSave, onCancel }) {
   const [title, setTitle] = useState(dbEn?.title ?? fallback?.title ?? '');
   const [body, setBody]   = useState(dbEn?.body ?? fallback?.body ?? '');
@@ -225,6 +266,10 @@ function RowEditor({ keyName, placement, dbEn, fallback, hasDb, onSave, onCancel
   const [saving, setSaving] = useState(false);
   const [err, setErr]     = useState('');
 
+  // Save, or with clear = true send an empty body, which deletes the saved
+  // English text so the shipped draft shows again. An empty title is sent as
+  // null. On success the parent closes this editor, so saving is only reset
+  // on failure.
   const submit = async (clear = false) => {
     setSaving(true); setErr('');
     try {
@@ -271,6 +316,7 @@ function RowEditor({ keyName, placement, dbEn, fallback, hasDb, onSave, onCancel
   );
 }
 
+// One count in the stats row. color is a CSS colour (a var(--…) token).
 function Stat({ label, value, color }) {
   return (
     <div className={styles.stat}>

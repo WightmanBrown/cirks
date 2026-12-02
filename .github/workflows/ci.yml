@@ -1,3 +1,26 @@
+# CI — the regression gate for every pull request.
+#
+# JOBS (each runs independently; there is no `needs:` between them, so they can
+# run in any order, one at a time on a single self-hosted runner):
+#   audit                   npm audit of production dependencies (H-10)
+#   install-script          docs/INSTALL.md and deploy/install.sh agree; shellcheck
+#   frontend                lint · Vitest · Vite build
+#   backend-unit            mocked Jest tests (`npm test`, no database)
+#   migration-upgrade-path  main's schema, populated, then this branch's migrations
+#   backend-integration     fresh DB via the runner + seed.sql, then integration tests
+#   misty-isles-story       builds the training dataset, checks its story promises
+#
+# READING A FAILED RUN
+#   gh run list --branch <branch> --limit 3          # find the run id
+#   gh run view <run-id>                             # which job failed
+#   gh run view <run-id> --log-failed                # only the failing steps' logs
+#   gh run rerun <run-id> --failed                   # retry only the failed jobs
+# Every line is prefixed with the job and step name; search for "ERROR",
+# "[migrate] ERROR", "✕" (Jest) or "::error".
+#
+# TIMEOUTS: only misty-isles-story sets timeout-minutes (45). Every other job
+# has GitHub's default of 360 minutes, so a hung job can hold the single
+# self-hosted runner for six hours — cancel it with `gh run cancel <run-id>`.
 name: CI
 
 on:
@@ -20,13 +43,34 @@ concurrency:
 # Postgres use a random host port, and the story check's API uses 3913, because
 # that machine runs its own Postgres on 5432 and CIRKS on 3000.
 #
+# The story check alone (owner, 2026-11-26) runs where STORY_RUNS_ON says, falling
+# back to CI_RUNS_ON. Building Misty Isles is CPU-bound in Postgres
+# (settle_system_security() over the whole register after every write), so on a
+# slow runner it can pass the job's 45-minute limit; STORY_RUNS_ON lets it run
+# on a faster machine than the other jobs.
+#
 # Minutes (owner, 2026-11-09): CIRKS-dev's Actions minutes are paid; the public
 # repository's are free. A change reaches main only through a pull request that
 # has passed every job, so in CIRKS-dev the push to main runs nothing (each job's
 # `if`). The public repository still runs everything on main, which keeps its
 # README badge honest.
+#
+# RUNNER LABELS: `runs-on` takes a JSON value. `fromJSON(vars.CI_RUNS_ON ||
+# '"ubuntu-latest"')` means: parse the repository variable CI_RUNS_ON
+# (Settings → Secrets and variables → Actions → Variables), or, when it is
+# unset, the JSON string "ubuntu-latest". A JSON array such as
+# ["self-hosted","my-runner"] picks a runner carrying ALL those labels; if no
+# such runner is online the job waits ("Waiting for a runner to pick up this
+# job") until one is — check with `gh api repos/{owner}/{repo}/actions/runners`.
+#
+# THE `if:` ON EVERY JOB: `github.event_name != 'push' || github.repository ==
+# 'WightmanBrown/cirks'` = run for pull requests everywhere, and for pushes to
+# main only in the public repository.
 
 jobs:
+  # Fails when a SHIPPED (non-dev) dependency has an advisory of moderate or
+  # worse. Fix: `npm audit fix` in that package, or upgrade the named package;
+  # `npm audit --omit=dev` locally shows the same list.
   audit:
     if: github.event_name != 'push' || github.repository == 'WightmanBrown/cirks'
     name: dependency audit (hardening H-10)
@@ -38,15 +82,15 @@ jobs:
           node-version: '24'
           check-latest: true   # the newest 24.x, not an older one cached on the runner
 
-      # Gate on SHIPPED dependencies only. Both packages are at zero production
-      # vulnerabilities as of 2026-08-17, so this is enforceable today — the point
-      # of a gate is that it is green now and goes red on a real regression.
+      # Shipped dependencies are gated at moderate: both packages have been at
+      # zero production vulnerabilities since 2026-08-17, so the gate is green
+      # now and goes red on a real regression.
       #
-      # Dev/build tooling is reported but NOT gated: vite/vitest/esbuild currently
-      # carry dev-server advisories fixable only by a major upgrade, and a check
-      # that is red on day one is a check everybody learns to ignore. That upgrade
-      # is tracked as its own backlog item; when it lands, fold the informational
-      # steps below into the gated ones.
+      # Dev and build tooling (vite, vitest, jest, nodemon) is gated too since
+      # H-14 (2026-12-01), when the major upgrade brought it to zero. It is
+      # gated at HIGH, not moderate: none of it ships in the image, and a
+      # moderate advisory in a test tool should not block every PR until
+      # someone upgrades it. It is still listed in full below.
       - name: Audit backend production dependencies
         working-directory: riskapp
         run: npm audit --omit=dev --audit-level=moderate
@@ -55,14 +99,17 @@ jobs:
         working-directory: riskapp-frontend
         run: npm audit --omit=dev --audit-level=moderate
 
-      - name: Report dev/build tooling advisories (informational)
-        continue-on-error: true
-        run: |
-          echo "── backend (incl. dev) ─────────────────────────────"
-          npm audit --prefix riskapp || true
-          echo "── frontend (incl. dev) ────────────────────────────"
-          npm audit --prefix riskapp-frontend || true
+      - name: Audit backend dev/build tooling (high and above)
+        working-directory: riskapp
+        run: npm audit --audit-level=high
 
+      - name: Audit frontend dev/build tooling (high and above)
+        working-directory: riskapp-frontend
+        run: npm audit --audit-level=high
+
+  # Fails when a block of docs/INSTALL.md marked `<!-- install.sh: ID -->` differs
+  # from install.sh's `# >>> INSTALL.md ID` region; the log names the block and
+  # the first differing line. Also runs the checker's own tests and shellcheck.
   install-script:
     if: github.event_name != 'push' || github.repository == 'WightmanBrown/cirks'
     name: install guide and install.sh agree
@@ -77,14 +124,21 @@ jobs:
       - run: node deploy/check-install-script.mjs
       - run: node --test deploy/
       - name: shellcheck (GitHub's runners have it; the CIRKS-dev runner fetches it)
+        # Downloads a pinned shellcheck release for this machine's CPU (uname -m:
+        # x86_64 or aarch64) into the job's temp folder, and adds it to PATH for
+        # the later steps (lines appended to $GITHUB_PATH take effect from the
+        # NEXT step on).
         run: |
           if ! command -v shellcheck > /dev/null; then
             v=v0.10.0; arch=$(uname -m)
             curl -sSfL "https://github.com/koalaman/shellcheck/releases/download/$v/shellcheck-$v.linux.$arch.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
             echo "$RUNNER_TEMP/shellcheck-$v" >> "$GITHUB_PATH"
           fi
-      - run: shellcheck deploy/install.sh .github/scripts/remove-preinstalled-docker.sh
+      # release/ is not published, so the public repository has no rehearse.sh.
+      - run: shellcheck deploy/install.sh .github/scripts/remove-preinstalled-docker.sh $(ls release/rehearse.sh 2>/dev/null)
 
+  # The frontend's own checks, in riskapp-frontend/. Run the same locally with
+  # `npm run lint && npm test && npm run build` there.
   frontend:
     if: github.event_name != 'push' || github.repository == 'WightmanBrown/cirks'
     name: frontend (lint · test · build)
@@ -105,6 +159,8 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # The mocked-pool Jest tests (riskapp/src/__tests__/*.test.js): no database.
+  # Same as `cd riskapp && npm test` locally.
   backend-unit:
     if: github.event_name != 'push' || github.repository == 'WightmanBrown/cirks'
     name: backend (mocked unit tests)
@@ -142,6 +198,12 @@ jobs:
     # so the tables carry data, and only then apply the migrations this branch
     # adds. It is the difference between "the migrations work" and "the migrations
     # work on a real installation".
+    #
+    # `services:` = a throwaway PostgreSQL 17 container for this job only,
+    # removed when the job ends; the runner waits for its health check
+    # (pg_isready) before the first step. The tag floats (17 = newest 17.x),
+    # unlike docker-compose.yml's exact pin. The same block appears in the
+    # two jobs below.
     services:
       postgres:
         image: postgres:17
@@ -162,6 +224,8 @@ jobs:
       - name: Use this job's own database, on the port the runner gave it
         # Runs before the checkout, so not in the job's default riskapp/: on a
         # fresh runner (the public repository's) that folder does not exist yet.
+        # Lines appended to $GITHUB_ENV become environment variables for every
+        # LATER step: psql reads PGPORT, migrate.js reads DATABASE_URL.
         working-directory: .
         run: |
           port=${{ job.services.postgres.ports['5432'] }}
@@ -180,6 +244,14 @@ jobs:
       - run: npm ci
 
       - name: Build the schema as main has it
+        # ⚠ KNOWN DEFECT (found 2026-11-28, not fixed here): `git checkout
+        # origin/main -- db/migrations` puts back main's copy of each file main
+        # has, but does NOT remove files that exist only on this branch. So the
+        # branch's NEW migrations are still in the folder and are applied here,
+        # to the EMPTY database; the "Apply THIS branch's migrations" step then
+        # reports "up to date — 0 pending" and tests nothing. Seen in the run for
+        # PR #358 (0193). A fix would be `git checkout --no-overlay origin/main --
+        # db/migrations` here.
         run: |
           git fetch origin main --depth=1
           git checkout origin/main -- db/migrations
@@ -192,6 +264,11 @@ jobs:
           psql "$DATABASE_URL" -tAc "SELECT 'role_permissions rows: ' || count(*) FROM role_permissions"
 
       - name: Apply THIS branch's migrations on top
+        # Expect "[migrate] applying 0NNN_….sql… ok" for each new migration. A
+        # failure here is the case this job exists for: the migration works on an
+        # empty database but not on a populated one. Reproduce locally against a
+        # populated copy (a copy of a real installation's database) with
+        # `node db/migrate.js up`.
         run: |
           git checkout HEAD -- db/migrations
           npm run migrate
@@ -200,10 +277,17 @@ jobs:
         run: node db/seed.js
 
       - name: The permission matrix must still be whole
+        # 100 is a floor well below the real grant count, not an exact number:
+        # it catches the matrix collapsing, not one lost grant.
         run: |
           psql "$DATABASE_URL" -tAc "SELECT count(*) FROM role_permissions" | \
             awk '{ if ($1 < 100) { print "role_permissions collapsed to " $1 " rows — a migration inserted into a table db/seed.js only fills when EMPTY"; exit 1 } else print "role_permissions: " $1 " rows" }'
 
+  # The DB-backed integration tests (src/__tests__/integration/). Builds
+  # riskapp_test from empty with the real runner, loads the deterministic seed,
+  # then `npm run test:integration`. A "[migrate] ERROR" here means a migration
+  # fails on a fresh database; a Jest failure names the test file and assertion.
+  # Run locally with `npm run test:integration:reset`.
   backend-integration:
     if: github.event_name != 'push' || github.repository == 'WightmanBrown/cirks'
     name: backend (DB-backed integration tests)
@@ -252,12 +336,19 @@ jobs:
           psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f test/e2e/db/seed.sql
       - run: npm run test:integration
 
+  # Builds the Misty Isles training dataset through the real API and checks it
+  # still tells the story the training material promises. Skipped (job green,
+  # summary says so) when nothing under riskapp/ changed. Failure: either the
+  # change broke the story, or story-promises.js and the documents quoting it
+  # must be updated in the same PR — tell the owner which.
   misty-isles-story:
     # Not on a draft: it takes 13 minutes; it runs when the pull request is marked ready.
     if: (github.event_name != 'push' || github.repository == 'WightmanBrown/cirks') && !github.event.pull_request.draft
     name: Misty Isles story check (the training dataset, not the app)
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
-    # A full Misty Isles build takes about 21 minutes on a GitHub runner (8 here).
+    # STORY_RUNS_ON first: the laptop runner is too slow for this job (see the top).
+    runs-on: ${{ fromJSON(vars.STORY_RUNS_ON || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # A full Misty Isles build takes about 21 minutes on a GitHub runner, 13 on the
+    # CIRKS-dev machine, and more than 45 on the laptop runner.
     timeout-minutes: 45
     defaults:
       run:
@@ -288,6 +379,7 @@ jobs:
       JWT_REFRESH_SECRET: story-check-refresh-secret-not-used-anywhere-else
       PORT: '3913'                    # not 3000: a self-hosted runner may be serving CIRKS there
       AUTH_RATE_LIMIT_MAX: '100000'   # the install signs in as many people, many times
+      USER_RATE_LIMIT_PER_MIN: '0'    # off: the install would otherwise wait out the 600-a-minute limit (v191)
       ADMIN_PASSWORD: Story-Check-Pass-2026
     steps:
       - name: Use this job's own database, on the port the runner gave it
@@ -304,6 +396,11 @@ jobs:
       - name: Does this change touch the application or the dataset?
         id: scope
         working-directory: .
+        # Writes run=true/false to $GITHUB_OUTPUT; every later step checks
+        # `steps.scope.outputs.run`. `A...B` (three dots) compares HEAD with the
+        # point where it branched from the base, so changes merged to main
+        # meanwhile do not count. `git diff --quiet` exits 0 when there is no
+        # difference. On a push (not a pull request) it always runs.
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] \
              && git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- riskapp/; then
@@ -328,6 +425,10 @@ jobs:
           node db/seed.js
       - name: Build Misty Isles with the real install.js
         if: steps.scope.outputs.run == 'true'
+        # Starts the API in the background (its log goes to $RUNNER_TEMP/api.log
+        # and its last 40 lines are printed on failure), waits up to 60 s for
+        # /health, then runs install.js against it. The loop does not fail if
+        # the API never answers; install.js then fails with "not answering".
         run: |
           node src/server.js > "$RUNNER_TEMP/api.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:3913/health > /dev/null && break; sleep 1; done

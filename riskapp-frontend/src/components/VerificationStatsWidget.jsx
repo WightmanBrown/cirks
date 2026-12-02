@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/VerificationStatsWidget.jsx — the "Security Action Plan"
+// dashboard widget for the CISO and the risk analyst (ROLE_WIDGETS in
+// pages/DashboardPage.jsx). The file name is from before the verification step
+// was retired (v97); it now counts security action ITEMS. No props.
+// API: getActionStats() → GET /actions/stats (awaiting_acceptance, in_progress,
+// open_items, items_completed_recent) and getOverdueActionCount() → GET
+// /governance/sap/overdue (governance.review, so CISO only; the row is left out
+// for anyone it refuses).
 import { useEffect, useState } from 'react';
 import { useNavigate }         from 'react-router-dom';
 import { getActionStats, getOverdueActionCount } from '../api';
@@ -22,6 +31,8 @@ function StatRow({ label, value, valueClass = '', rowAlert = false, onActivate }
   );
 }
 
+// The widget. Both counts load once; each fails on its own (allSettled), so
+// one refusal does not blank the other.
 export function VerificationStatsWidget() {
   const navigate      = useNavigate();
   const [stats,       setStats]       = useState(null);
@@ -47,6 +58,8 @@ export function VerificationStatsWidget() {
     return () => { cancelled = true; };
   }, []);
 
+  // The widget turns to its alert look when anything is overdue or waiting
+  // to be accepted. The API sends counts as strings, hence parseInt.
   const hasOverdue  = overdueCount > 0;
   const hasQueue    = stats && parseInt(stats.awaiting_acceptance, 10) > 0;
   const isAlert     = hasOverdue || hasQueue;

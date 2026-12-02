@@ -10,6 +10,12 @@
 // other matches.
 //
 //   node deploy/check-install-script.mjs            # exit 0 when they agree
+//   node --test deploy/                              # the checker's own tests
+//
+// Run by ci.yml, job install-script. On failure it prints one line per
+// problem, e.g. "2.3, line 2 of the block:" followed by both versions of the
+// line, and exits 1. Comparison is exact: trailing spaces and tabs count.
+// The three functions are exported for check-install-script.test.mjs.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +26,9 @@ const guidePath = join(root, 'docs/INSTALL.md');
 const scriptPath = join(root, 'deploy/install.sh');
 
 // The marked blocks of the guide, in order: [{ id, lines }].
+// A marker line must be exactly `<!-- install.sh: ID -->`, with the ```bash
+// fence on the very next line; the block ends at the next line that is exactly
+// ```. Throws (not a "problem") when a marker is misplaced or never closed.
 export function guideBlocks(text) {
   const lines = text.split('\n');
   const out = [];
@@ -35,6 +44,8 @@ export function guideBlocks(text) {
 }
 
 // The guide regions of the script, in order: [{ id, lines }].
+// A region starts at a line exactly `# >>> INSTALL.md ID` and ends at the
+// first `# <<< INSTALL.md ID` with the same ID after it.
 export function scriptRegions(text) {
   const lines = text.split('\n');
   const out = [];
@@ -49,6 +60,9 @@ export function scriptRegions(text) {
 }
 
 // Every disagreement, in words. Empty when the two agree.
+// Checks, in this order: ids only on one side, the order of the shared ids,
+// then each shared block line by line (only its FIRST differing line is
+// reported).
 export function compare(guide, script) {
   const problems = [];
   const g = guide.map((b) => b.id);
@@ -73,6 +87,7 @@ export function compare(guide, script) {
   return problems;
 }
 
+// Only when run as a script, not when imported by the test file.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const guide = guideBlocks(readFileSync(guidePath, 'utf8'));
   const script = scriptRegions(readFileSync(scriptPath, 'utf8'));

@@ -12,6 +12,11 @@
  *   role='siro'  → "In contravention of policy" (oversight framing)
  *
  * Rows click through to the risk detail page where renew/revoke live.
+ *
+ * Registered in ROLE_WIDGETS (pages/DashboardPage.jsx) for the CISO and SIRO.
+ * Props: role ('ciso' | 'siro'), which changes only the words.
+ * API: getEscalatedExceptions() → GET /exceptions/escalated (every role may
+ * read it; the server sweeps expired acceptances first).
  */
 import { useEffect, useState } from 'react';
 import { Link, useNavigate }   from 'react-router-dom';
@@ -20,6 +25,7 @@ import { scoreLevel } from '../utils/riskColors';
 import styles from './ExceptionBreachWidget.module.css';
 import { HelpDot } from './HelpDot';
 
+// The pill colour for each risk band word.
 const LEVEL_CLASS = {
   low:           styles.levelLow,
   medium:        styles.levelMedium,
@@ -28,6 +34,7 @@ const LEVEL_CLASS = {
   catastrophic:  styles.levelCatastrophic,
 };
 
+// Loads the breach queue once and shows the count and the first four.
 export function ExceptionBreachWidget({ role = 'ciso' }) {
   const navigate = useNavigate();
   const [items,   setItems]   = useState([]);
@@ -54,6 +61,7 @@ export function ExceptionBreachWidget({ role = 'ciso' }) {
   const badge  = isSiro ? 'SIRO' : 'CISO';
   const total  = items.length;
   const isAlert = total > 0;
+  // Only four rows fit the widget; the footer link counts the rest.
   const top    = items.slice(0, 4);
   const moreCount = Math.max(0, total - top.length);
 

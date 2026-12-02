@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// CiaTable — the parts of a C/I/A grid used on the risk page's impact and
+// likelihood panels: a 1–5 chip picker (ChipSelector), the header row, a row of
+// C/I/A values that can be edited (CiaLine), a likelihood row (ProbabilityLine)
+// and the threat's own likelihood row (SuggestedProbRow). In business view
+// ("simple mode") a row shows one value — the highest of C, I and A — as a
+// word on the rating scale; in expert view, three numbered chips.
+// Used by RiskDetailPage (most of it), and ChipSelector alone by
+// RiskCreateModal, ThreatDetailPage and ActionDetailPage. CiaSectionLabel is
+// used nowhere at present. No API calls: values come in, changes go out
+// through onChange(dim, value) with dim 'c' | 'i' | 'a'.
 import { HelpDot } from './HelpDot';
 import { chipClass, rawColorClass } from '../utils/riskColors';
 import { RatingChip } from './RatingChip';
@@ -8,8 +18,8 @@ import styles from './CiaTable.module.css';
 
 // ── ChipSelector ──────────────────────────────────────────────────────────────
 // Clickable 1–5 severity chip row used in edit mode.
-// Active chip is full-opacity; inactive chips use rgba alpha so the border
-// stays white at full opacity.
+// The chosen chip is drawn in its band colour; the others are dimmed with a
+// faint --ink wash (.chipSelectorDim), so the row still shows the whole scale.
 // `wordScale` ('impact' | 'probability') adds a live word chip beside the row
 // that updates as the value changes — plain-English feedback for the level set.
 // `max` caps the selectable range (default 5) — e.g. a per-control probability
@@ -96,7 +106,7 @@ export function CiaTableHeader({ label, simpleMode = false, className = '' }) {
 // ── CiaLine ───────────────────────────────────────────────────────────────────
 // Label + editable or display C/I/A row.
 //   editing && !readOnly → ChipSelector per dimension (or one for all in simple)
-//   display              → chips with white border (.chipEditable) on user-set values
+//   display              → chips with a light border (.chipEditable): values a person set
 export function CiaLine({
   label, sub,
   values,
@@ -106,6 +116,7 @@ export function CiaLine({
   className = '',
 }) {
   const interactive = editing && !readOnly;
+  // The single value shown in simple mode: the highest dimension, or null when none is set.
   const maxVal = Math.max(values.c ?? 0, values.i ?? 0, values.a ?? 0) || null;
 
   return (
@@ -121,7 +132,7 @@ export function CiaLine({
                 <span className={styles.ciaLineCell}>
                   <ChipSelector
                     value={maxVal}
-                    onChange={v => { onChange?.('c', v); onChange?.('i', v); onChange?.('a', v); }}
+                    onChange={v => { onChange?.('c', v); onChange?.('i', v); onChange?.('a', v); }}  // one choice sets all three
                     wordScale="impact"
                   />
                 </span>
@@ -154,6 +165,8 @@ export function CiaLine({
 // ── ProbabilityLine ───────────────────────────────────────────────────────────
 // Like CiaLine but for probability: simple mode treats the value as a single
 // scalar (sets all three C/I/A dimensions to the same value).
+// Unlike CiaLine, an unset dimension counts as 1 here, so simple mode always
+// shows a likelihood (the lowest) rather than a dash.
 export function ProbabilityLine({ label, values, editing = false, onChange, simpleMode = true }) {
   const val1d = Math.max(values.c ?? 1, values.i ?? 1, values.a ?? 1);
 

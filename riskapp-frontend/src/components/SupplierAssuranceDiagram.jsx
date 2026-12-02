@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SupplierAssuranceDiagram.jsx — the picture heading a supplier's
+// Assurance tab, drawn with RelationDiagram (THE box-and-stick diagram).
+// Used by: pages/SupplierDetailPage.jsx (which also uses assuranceCounts for
+// its CompletenessRing); the builder functions are tested directly.
+// No API calls.
 import { RelationDiagram } from './RelationDiagram';
 import { departmentColour } from '../utils/departmentColour';
 import { assuranceOf } from './SupplierRelationshipsDiagram';
@@ -23,12 +29,14 @@ import { contractState } from './SystemSuppliersDiagram';
 //   supplier  GET /suppliers/:id (relationships with objectives, evidence,
 //             assurance_finding)
 
-const MAX_OBJECTIVES = 12;
+const MAX_OBJECTIVES = 12;   // objective boxes drawn for the chosen relationship
 export const EVIDENCE_STRIPE = 'var(--accent)';
 export const NO_EVIDENCE_STRIPE = 'var(--red)';
+// Relationship type -> short tag word; evidence kind -> its name.
 const SHORT = { onshore: 'Onshore', contracted_service: 'Contracted', service_provider: 'SaaS', product: 'Product' };
 const KIND = { report: 'Report', contract_terms: 'Contract terms' };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// First letter upper case.
 const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
 
@@ -41,6 +49,8 @@ export function objectiveState(o) {
 }
 
 // Counts across the live relationships, for the summary ring.
+// Live = active or exiting (ended relationships expect nothing). Objectives that
+// are ours are not counted (v160). `findings` counts open, unaccepted findings.
 export function assuranceCounts(relationships) {
   const live = (relationships || []).filter((r) => ['active', 'exiting'].includes(r.status));
   const objs = live.flatMap((r) => (r.objectives || []).filter((o) => !o.ours));
@@ -56,12 +66,22 @@ export function assuranceCounts(relationships) {
   };
 }
 
+// The relationships in selector order: live before ended, then most unmet
+// supplier-side objectives first, then by the system or component name.
 export function relationshipsByAssurance(relationships) {
   const unmet = (r) => (r.objectives || []).filter((o) => !o.ours && !o.met).length;
   return [...(relationships || [])].sort((x, y) => Number(x.status === 'ended') - Number(y.status === 'ended')
     || unmet(y) - unmet(x) || (x.system_name || x.component_name || '').localeCompare(y.system_name || y.component_name || ''));
 }
 
+// Builds the boxes and lines: column 0 the relationships, column 1 the chosen
+// relationship's objectives, column 2 the evidence (plus a "No evidence" box).
+//   selectedId — chosen relationship id; the first (worst) when not found.
+//   active     — what is lit: 'obj:<control_id>' for one objective, 'none' for
+//                the No evidence box, null for nothing.
+//   onSelect(relationshipId), onObjective(activeValue) — click handlers.
+//   today      — injectable for tests (contract dates).
+// Returns { nodes, links, label, rels, chosen }.
 export function supplierAssuranceNodes(supplier, selectedId, { active = null, onSelect = () => {}, onObjective = () => {}, today = new Date() } = {}) {
   const rels = relationshipsByAssurance(supplier.relationships);
   const sel = Math.max(0, rels.findIndex((r) => r.id === selectedId));
@@ -72,6 +92,8 @@ export function supplierAssuranceNodes(supplier, selectedId, { active = null, on
   rels.forEach((r, k) => {
     const a = assuranceOf(r);
     const c = contractState(r, today);
+    // Named by what it touches: a component ("Through X"), a system, or failing
+    // both the contract's state in words.
     const title = r.component_name ? `Through ${r.component_name}` : (r.system_name || cap(c.word));
     nodes.push({ id: `r-${r.id}`, col: 0, row: k, kind: r.component_name ? 'control' : 'asset',
       stripe: departmentColour(r.department_id), tone: a.tone, selected: k === sel,
@@ -88,9 +110,12 @@ export function supplierAssuranceNodes(supplier, selectedId, { active = null, on
   const all = chosen.objectives || [];
   const ours = all.filter((o) => o.ours);
   const theirs = all.filter((o) => !o.ours).map((o) => ({ ...o, state: objectiveState(o) }));
+  // Worst first: not met, then expired, then met; then by reference and title.
   const rank = { missing: 0, expired: 1, met: 2 };
   theirs.sort((x, y) => rank[x.state.key] - rank[y.state.key] || (x.ref || '').localeCompare(y.ref || '') || x.title.localeCompare(y.title));
   // When they do not all fit, the gaps are kept and the met ones counted.
+  // (The cut is simply the first 12 after sorting, so an expired objective past
+  // the cut is counted in "N more met" too.)
   const shown = theirs.slice(0, MAX_OBJECTIVES);
   const moreMet = theirs.length - shown.length;
   const missing = shown.filter((o) => o.state.key === 'missing');
@@ -98,16 +123,23 @@ export function supplierAssuranceNodes(supplier, selectedId, { active = null, on
   // The evidence, each level with the middle of the objectives it covers.
   const evidence = chosen.evidence || [];
   const oRow = new Map(shown.map((o, k) => [o.control_id, k]));
+  // `covering(e)`: the drawn objectives a piece of evidence covers. `centre(e)`:
+  // the mean row of those, so evidence is sorted to sit level with them
+  // (evidence covering none of them goes to the bottom).
   const covering = (e) => (e.control_ids || []).filter((id) => oRow.has(id));
   const centre = (e) => { const ids = covering(e); return ids.length ? ids.reduce((s, id) => s + oRow.get(id), 0) / ids.length : shown.length; };
   const evs = [...evidence].sort((x, y) => centre(x) - centre(y) || x.title.localeCompare(y.title));
 
+  // Rows in the objectives and evidence columns; both columns are centred in a
+  // stack of the taller one's height, itself centred on the chosen relationship.
   const oCount = shown.length + (moreMet ? 1 : 0) + (ours.length ? 1 : 0);
   const eCount = evs.length + (missing.length ? 1 : 0);
   const stack = Math.max(oCount, eCount, 1);
   const base = Math.max(0, sel - (stack - 1) / 2);
   const oBase = base + (stack - oCount) / 2;
   const eBase = base + (stack - eCount) / 2;
+  // The objective the person picked, if any: its lines are lit and the
+  // others faded.
   const picked = shown.find((o) => active === `obj:${o.control_id}`) || null;
   const lineFor = (id) => (picked ? (id === picked.control_id ? { lit: EVIDENCE_STRIPE } : { faded: true }) : {});
 
@@ -170,6 +202,8 @@ export function supplierAssuranceNodes(supplier, selectedId, { active = null, on
   return { nodes, links, label, rels, chosen };
 }
 
+// The component. Props: supplier (GET /suppliers/:id), selected, active and the
+// two callbacks described on supplierAssuranceNodes.
 export function SupplierAssuranceDiagram({ supplier, selected, active, onSelect, onObjective }) {
   const { nodes, links, label } = supplierAssuranceNodes(supplier, selected, { active, onSelect, onObjective });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

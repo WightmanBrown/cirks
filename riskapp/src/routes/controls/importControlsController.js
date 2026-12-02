@@ -2,11 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// POST /controls/import — load control objectives from a CSV/TSV file.
+//
+// Guard: controls.import (default role: admin only), in index.js.
+// Reads controls (to skip existing titles and references); inserts controls
+// rows in one statement. No audit_log row is written and the insert is not
+// under withActor.
+//
+// The parser and the upload handler are also exported and reused by
+// routes/standards for its own CSV imports, so changes to parseCSV or
+// multerUpload affect those routes too.
+
 const multer = require('multer');
 const { query } = require('../../db/pool');
 
 // ── Multer setup ──────────────────────────────────────────────────────────────
 
+// Keeps the upload in memory (no file is written to disk), at most 5 MB, from
+// the multipart form field named "file". The extension check is on the file
+// name only; the content is not inspected.
 const multerUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
@@ -23,6 +37,9 @@ const multerUpload = multer({
 
 // ── Normalisation maps ────────────────────────────────────────────────────────
 
+// The file's control_type column (any case) → the database control_type.
+// NIST CSF function names are accepted and mapped to the nearest type.
+// framework_function is carried in the map but never read anywhere.
 const TYPE_MAP = {
   identify:   { control_type: 'preventive', framework_function: 'Identify' },
   protect:    { control_type: 'preventive', framework_function: 'Protect'  },
@@ -37,12 +54,15 @@ const TYPE_MAP = {
 
 // ── CSV / TSV parser ──────────────────────────────────────────────────────────
 
+// Tab-separated if the header line has at least as many tabs as commas.
 function detectSeparator(firstLine) {
   const tabs   = (firstLine.match(/\t/g)  || []).length;
   const commas = (firstLine.match(/,/g)   || []).length;
   return tabs >= commas ? '\t' : ',';
 }
 
+// Splits one row into trimmed fields. Handles double-quoted fields with the
+// separator inside them, and "" as an escaped quote.
 function parseLine(line, sep) {
   const fields = [];
   let current = '';
@@ -64,6 +84,9 @@ function parseLine(line, sep) {
   return fields;
 }
 
+// Splits the file into rows on newlines that are not inside quotes, so a quoted
+// field may span lines. Quotes are kept in each row for parseLine to handle.
+// Blank lines are dropped.
 function splitCSVRows(text) {
   const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const rows = [];
@@ -86,6 +109,11 @@ function splitCSVRows(text) {
   return rows;
 }
 
+// Returns { headers, rows: [{ lineNumber, fields }], sep }. Headers are
+// lower-cased with spaces turned into underscores ("Control Type" becomes
+// control_type). lineNumber counts rows, with the header as 1, for error
+// messages; after a blank line or a field spanning lines it no longer matches
+// the line number in the file.
 function parseCSV(text) {
   const rows = splitCSVRows(text);
   if (rows.length === 0) return { headers: [], rows: [] };
@@ -102,6 +130,8 @@ function parseCSV(text) {
 
 // ── Row transformer ───────────────────────────────────────────────────────────
 
+// Turns one row into the values to insert, or { lineNumber, errors } listing
+// what is wrong with it. `get` reads a column by header name ('' if absent).
 function transformRow(headers, fields, lineNumber) {
   const get = (name) => {
     const idx = headers.indexOf(name);
@@ -136,6 +166,15 @@ function transformRow(headers, fields, lineNumber) {
 
 // ── Controller ────────────────────────────────────────────────────────────────
 
+// Request: multipart/form-data with the file in field "file". Required columns:
+// control_type, title, description; optional: reference_code. Other columns
+// are ignored.
+// Responses:
+//   201 { imported, skipped, errors } — skipped = valid rows not inserted because
+//       an objective with that title already exists; errors = [{ row, message }]
+//       for rows that were rejected
+//   400 no file, wrong extension, over 5 MB, a required column missing, or no data rows
+//   422 { imported: 0, skipped: 0, errors, message } — no row was valid
 async function importControls(req, res, next) {
   // Run multer inline so we can return proper JSON errors on failure.
   try {
@@ -222,14 +261,18 @@ async function importControls(req, res, next) {
 
   // Batch insert native controls. Dedup by title (case-insensitive) against existing
   // rows so re-running the import is idempotent; no framework unique key any more.
+  // One multi-row INSERT: each row takes five parameters, so row 0 uses
+  // $1..$5, row 1 uses $6..$10, and so on.
   const params       = [];
   const placeholders = valid.map((row, i) => {
-    const b = i * 5;
+    const base = i * 5;
     params.push(row.title, row.description, row.control_type, req.user.id, row.reference_code);
-    return `($${b+1},$${b+2},$${b+3},$${b+4},$${b+5})`;
+    return `($${base+1},$${base+2},$${base+3},$${base+4},$${base+5})`;
   });
 
   try {
+    // The NOT EXISTS sees only objectives that existed before this statement, so
+    // two rows in the same file with the same title are BOTH inserted.
     const result = await query(
       `INSERT INTO controls (title, description, control_type, created_by, reference_code)
        SELECT v.title, v.description, v.control_type::control_type,

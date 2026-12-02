@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AssetSummaryCard.jsx — the summary card of one information asset:
+// unfolded under its row on pages/InformationAssetsPage.jsx (with an "Open
+// details" link) and at the head of pages/InformationAssetDetailPage.jsx
+// (compact). Built on EntitySummaryCard. No API calls: the page passes the
+// asset (GET /assets or /assets/:id; risk_paths and linked_services only come
+// with the detail).
+//
+// Props: asset; openHref — the "Open details" link (list unfold only);
+// isExpert — expert view shows the C/I/A numbers, business view one word for
+// the highest impact (CLAUDE.md "Summary cards honour business/expert view");
+// compact — the detail page's one-line form, below.
+// CLAUDE.md: CIA chips via CiaChipGroup (letter above number, no column
+// header here); a missing owner, manager or description is shown as a Gap.
 import { CiaChipGroup } from './CiaChipGroup';
 import { RatingChip } from './RatingChip';
 import { EntitySummaryCard } from './EntitySummaryCard';
@@ -14,8 +28,10 @@ import styles from './EntitySummaryCard.module.css';
 // are the page's tabs, so they are not repeated here.
 export function AssetSummaryCard({ asset, openHref, isExpert = true, compact = false }) {
   if (!asset) return null;
+  // Highest of C/I/A, or null when the asset is not rated at all.
   const maxImpact = [asset.confidentiality, asset.integrity, asset.availability].some(v => v != null)
     ? maxCia(asset.confidentiality, asset.integrity, asset.availability) : null;
+  // The worst risk score among the asset's risk paths (0 when none), and its band.
   const worst = (asset.risk_paths || []).reduce((m, p) => Math.max(m, p.risk_score ?? 0), 0);
   const worstLevel = worst ? scoreLevel(worst) : null;
 
@@ -23,6 +39,8 @@ export function AssetSummaryCard({ asset, openHref, isExpert = true, compact = f
   const hasManager = !!asset.manager_name;
   const hasDesc    = !!(asset.description && asset.description.trim());
 
+  // The detail endpoint gives the services themselves; the list gives only a
+  // count (service_count). Names are shown when we have them.
   const linkedServices = Array.isArray(asset.linked_services) ? asset.linked_services : null;
   const serviceCount   = linkedServices ? linkedServices.length : (asset.service_count ?? 0);
 

@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/SolutionPatternSection.jsx — the "Security solution pattern"
+// section of a security solution's page (/security-solutions/:id): the pattern
+// the solution implements (chosen from a list), the pattern drawn generically,
+// the solution drawn in the same shape, which required slots are "not needed",
+// and how the solution stands on systems. Both pictures are PatternDiagram,
+// THE pattern diagram.
+// Used by: pages/SecuritySolutionDetailPage.jsx (also imports slotOfPart).
+// No API calls of its own: changes go through onSave, which the page sends to
+// PATCH /controls/solutions/:id.
+// Props:
+//   s        — the solution from GET /controls/solutions/:id (kind,
+//              solution_pattern, slots_not_needed, pattern_fit, systems,
+//              need_without, name).
+//   patterns — the eight patterns from GET /controls/solution-patterns.
+//   canEdit  — the user holds controls.write.
+//   onSave(fields) — saves a partial change, e.g. { solution_pattern }.
 import { Link } from 'react-router-dom';
 import { HelpDot } from './HelpDot';
 import { PatternDiagram } from './PatternDiagram';
@@ -10,6 +27,8 @@ import styles from './SolutionPatternSection.module.css';
 // which pattern it implements, the pattern drawn generically, and this solution
 // drawn in the same shape directly under it, so what it lacks stands out. Then
 // where it is on systems. Report only: no objective's state follows from this.
+// The line above the pictures for each fit state. States without an entry
+// (no_pattern, per_supplier) show no banner.
 const BANNER = {
   incomplete: { cls: 'bad', text: (fit) => `Incomplete against its pattern. Missing: ${fit.missing.join(', ') || 'a part that is not yet in place'}.` },
   degraded: { cls: 'warn', text: () => 'Every part its pattern requires is recorded, and at least one is degraded.' },
@@ -17,6 +36,8 @@ const BANNER = {
 };
 
 export function SolutionPatternSection({ s, patterns, canEdit, onSave }) {
+  // A solution "provided by the supplier" has no parts to fit a pattern: it is
+  // assured per supplier relationship instead.
   if (s.kind === 'supplier') {
     return (
       <section className={shared.section}>
@@ -29,14 +50,18 @@ export function SolutionPatternSection({ s, patterns, canEdit, onSave }) {
   const pattern = patterns.find(p => p.code === s.solution_pattern) || null;
   const banner = fit && BANNER[fit.state];
   const notNeeded = new Set(s.slots_not_needed || []);
+  // Ticking or unticking a slot saves the whole new list straight away.
   const toggleNotNeeded = (key) => {
     const next = new Set(notNeeded);
     if (next.has(key)) next.delete(key); else next.add(key);
     onSave({ slots_not_needed: [...next] });
   };
+  // The systems the solution is on, counted by its state on each.
   const degradedSystems = (s.systems || []).filter(x => x.state === 'degraded');
   const complete = (s.systems || []).filter(x => x.state === 'complete').length;
   const incomplete = (s.systems || []).filter(x => x.state === 'incomplete').length;
+  // Systems that need an objective this solution delivers and have no
+  // solution in place for it.
   const need = s.need_without || [];
 
   return (
@@ -124,7 +149,10 @@ export function SolutionPatternSection({ s, patterns, canEdit, onSave }) {
   );
 }
 
-/** Which slot a part is in, by the fit: stated by a person, or matched. */
+/**
+ * Which slot a part is in, by the fit: stated by a person, or matched.
+ * Returns { key, label, stated } or null when the part fills no slot.
+ */
 export function slotOfPart(fit, partId) {
   const slot = (fit?.slots || []).find(x => x.parts.some(p => p.id === partId));
   return slot ? { key: slot.key, label: slot.label, stated: slot.parts.find(p => p.id === partId).stated } : null;

@@ -2,6 +2,16 @@
  * SPDX-License-Identifier: Apache-2.0
  * Copyright (C) 2026 Wightman Brown Limited
  */
+/*
+ * The one global stylesheet, loaded once by main.jsx. Everything else is a
+ * CSS module (Name.module.css beside its component), whose class names are
+ * made unique per component, so a rule here is the only kind that reaches
+ * every page. Keep it to tokens, the reset, and the few rules that really
+ * are global (links, focus, disabled fields, print).
+ *
+ * The comments in a component's code refer to these tokens by name; to change
+ * a colour everywhere, change it here.
+ */
 /* ── Design Tokens ──────────────────────────────────────────────────────────── */
 :root {
   /* ── Colour ──────────────────────────────────────────────────────────────────

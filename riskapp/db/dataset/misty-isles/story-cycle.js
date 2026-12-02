@@ -30,17 +30,32 @@
 // moving the history back to the dates it happened (the API stamps "now").
 //
 // Idempotent: every phase checks for what it already made.
+//
+// Who runs it: install.js step 8, last before the accounts are locked. Unlike
+// the other API steps it does NOT sign in: it reads each persona from the
+// database and signs its own access tokens with JWT_ACCESS_SECRET (so it needs
+// the same secret as the running API, and DATABASE_URL / DB_* for the reads and
+// the SQL writes; both from .env or the environment). Flag: --base <api>.
+//
+// How it fails: unlike the other steps, an API error does not stop it. Each
+// call goes through tolerate(), which counts and prints the failure ("✗ …")
+// and carries on; at the end "<n> failed." and exit 1 if n > 0, so install.js
+// still stops after it. A 409 is printed as "already exists" and not counted.
+// An SQL error or a missing persona stops it at once (exit 1, stack printed).
 
 require('dotenv').config();
 const jwt = require('jsonwebtoken');
 const { pool, query } = require('../../../src/db/pool');
 
-let BASE = 'http://localhost:3000/api/v1';
+let BASE = process.env.CIRKS_API_URL || 'http://localhost:3000/api/v1';
+// --base <api>; a trailing slash is removed.
 for (let i = 2; i < process.argv.length; i++) if (process.argv[i] === '--base') BASE = process.argv[++i].replace(/\/$/, '');
 
 const log = (...a) => console.log(...a);
 const phase = (t) => log(`\n── ${t} ${'─'.repeat(Math.max(4, 66 - t.length))}`);
-let failed = 0;
+let failed = 0;   // API calls that failed (409 excepted), reported at the end
+// One API call with a bearer token; returns the parsed body. Throws on any
+// non-2xx, with .status set so tolerate() can tell a 409 from a real failure.
 async function api(token, method, path, body) {
   const res = await fetch(BASE + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -49,20 +64,27 @@ async function api(token, method, path, body) {
   if (!res.ok) { const e = new Error(`${method} ${path} → ${res.status} ${json.error || text.slice(0, 160)}`); e.status = res.status; throw e; }
   return json;
 }
+// Run one API call; on failure log it and return null instead of throwing.
 async function tolerate(fn, label) {
   try { return await fn(); } catch (err) {
     if (err.status === 409) { log(`   · ${label} — already exists`); return null; }
     failed++; log(`   ✗ ${label} — ${err.message}`); return null;
   }
 }
+// day(n): the date n days from today (UTC), YYYY-MM-DD.
 const day = (n) => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
+// One active user per role (the earliest created) and a two-hour access token
+// for each of the four personas the story needs. The token carries what
+// authenticate.js reads (sub, email, role); signing it here means no password is
+// needed. A role with no active user fails here with a TypeError reading 'id'.
 async function personas() {
   const { rows } = await query(`SELECT DISTINCT ON (role) id, email, full_name, role FROM users WHERE is_active ORDER BY role, created_at`);
   const p = Object.fromEntries(rows.map((r) => [r.role, r]));
   const tok = (u) => jwt.sign({ sub: u.id, email: u.email, role: u.role }, process.env.JWT_ACCESS_SECRET, { expiresIn: '2h' });
   return { p, t: { analyst: tok(p.risk_analyst), ciso: tok(p.ciso), secretary: tok(p.meeting_secretary), siro: tok(p.siro) } };
 }
+// The first row of a query, or undefined.
 const one = async (sql, params) => (await query(sql, params)).rows[0];
 
 // ── 1. The risks the story's problems create ───────────────────────────────────
@@ -107,6 +129,7 @@ async function storyRisks({ t }) {
     if (!risk?.id) continue;
     // Judge every control that counters the threat here to what the story says it
     // achieves: a risk takes the best of its controls, so all must be judged.
+    // A judgement can only lower likelihood: cap each target at the threat's own.
     const cap = [th.pc, th.pi, th.pa];
     const [c, i, a] = target.map((v, k) => Math.min(v, cap[k]));
     const { rows: controls } = await query(`
@@ -193,6 +216,9 @@ async function actions({ t }) {
   for (const r of risks) {
     const cand = await tolerate(() => api(t.analyst, 'GET', `/risks/${r.id}/action-items/candidates`), `candidates for ${r.threat_name} / ${r.system_name}`);
     if (!cand) continue;
+    // Since v154 candidates carry components only (cand.controls is always [])
+    // and the API refuses a control item; the controls branch below is kept
+    // from before and does nothing today.
     const items = [
       ...(cand.components || []).filter((c) => !c.already_in_open_action)
         .map((c) => ({ element_type: 'component', component_id: c.component_id, comment: `Bring ${c.name} to an operational state on this system.` })),
@@ -207,6 +233,8 @@ async function actions({ t }) {
   }
   // Work lands on accepted actions — but never on the story's own problems,
   // which are still open (§6 of the sheet).
+  // The story's own risks, by (system, threat) pairs: builds
+  // WHERE (s.name, t.name) IN (($1,$2), ($3,$4), …) with one pair per STORY_RISKS row.
   const storyIds = new Set((await query(`
     SELECT r.id FROM risks r JOIN systems s ON s.id = r.system_id JOIN threats t ON t.id = r.threat_id
      WHERE (s.name, t.name) IN (${STORY_RISKS.map((_, k) => `($${2 * k + 1}, $${2 * k + 2})`).join(', ')})`,
@@ -304,6 +332,9 @@ async function tolerances({ t }) {
 async function history({ p, t }) {
   phase('5. A year of review cycles and SWG meetings');
   // SQL: nothing in CIRKS creates a review cycle yet (the ISO audit-pack work).
+  // Four quarters as [start, end] in days from today. The last is the current
+  // cycle and runs 91 days past today; the other three are closed, each with a
+  // meeting 10 days before its end.
   const quarters = [[-364, -274], [-273, -183], [-182, -92], [-91, 0]];
   const cycles = [];
   for (const [k, [a, b]] of quarters.entries()) {
@@ -361,6 +392,7 @@ async function history({ p, t }) {
 async function spreadActions(accepted) {
   phase('6. Spreading the actions across the year');
   for (const [k, id] of accepted.entries()) {
+    // A spread of 20–319 days ago that is the same on every build (no randomness).
     const ago = 20 + ((k * 37) % 300);
     await query(`UPDATE security_actions SET created_at = now() - make_interval(days => $2 + 7), accepted_at = now() - make_interval(days => $2),
                    target_date = (now() - make_interval(days => $2))::date + 120 WHERE id = $1`, [id, ago]);
@@ -370,6 +402,8 @@ async function spreadActions(accepted) {
 
 async function main() {
   const who = await personas();
+  // A first call that throws (and so stops the script) if the API is not up or
+  // will not accept the tokens signed here (a different JWT_ACCESS_SECRET).
   await api(who.t.ciso, 'GET', '/org/phase');
   await storyRisks(who);
   await backlog(who);

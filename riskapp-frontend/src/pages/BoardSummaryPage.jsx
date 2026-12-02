@@ -1,5 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/BoardSummaryPage.jsx — the board summary: the information-risk position
+// on one printable page, in pictures.
+//
+// URL: /reporting/board (reached from the Insights hub, /reporting). App.jsx
+// lets any signed-in user reach the address; the page itself shows a
+// CapabilityGate unless the user has reports.read (by default CISO, SIRO, risk
+// analyst, admin). Read-only except for one thing: users with
+// reports.tolerances (by default SIRO and admin) can set or clear the
+// green/amber tolerance on each headline tile. The API checks both
+// capabilities again; the checks here only decide what to show.
+//
+// API calls (../api):
+//   getBoardSummary()          GET    /reports/board   — every figure on the page
+//   setTolerance(key, body)    PUT    /reports/tolerances/:key
+//   clearTolerance(key)        DELETE /reports/tolerances/:key
+//
+// Built from: Shell, CompletenessRing (ring charts), HeatMap / StackedBar /
+// TrendLine (components/BoardCharts), PanelQuestions (the "questions this
+// raises" links to the /reporting/* question pages), SortableTh + useTableSort
+// (department table), HelpDot, CapabilityGate.
+//
+// The summary object is called `b` throughout and passed as the `b` prop to
+// the small section components below; its shape is whatever GET /reports/board
+// returns (see BoardSummaryPage.test.jsx for a full example).
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getBoardSummary, setTolerance, clearTolerance } from '../api';
@@ -19,9 +44,15 @@ import styles from './BoardSummaryPage.module.css';
 // page, in pictures, for a board that will not read the lists. The SIRO report
 // holds the detail behind every figure here.
 
+// Whole-number percentage of n out of d, rounded down; null when d is 0 so the
+// caller can show a dash rather than "NaN%".
 const pct = (n, d) => (d ? Math.floor((100 * n) / d) : null);
+// 'YYYY-MM' period → "November 2026". Built in UTC so a month never slips
+// back a day (and so a month) in time zones west of Greenwich.
 const month = (p) => new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
+// One titled box in the page's grid. `helpKey` is the help entry for the
+// title's HelpDot; `wide` makes the box span the full width of the grid.
 function Panel({ title, helpKey, wide, children }) {
   return (
     <section className={`${styles.panel} ${wide ? styles.wide : ''}`}>
@@ -31,19 +62,28 @@ function Panel({ title, helpKey, wide, children }) {
   );
 }
 
+// The words shown beside a tile's colour, keyed by the `rag` the API works out
+// from the tile's value and its tolerance.
 const RAG_WORD = { green: 'Within tolerance', amber: 'Near the limit', red: 'Outside tolerance' };
 
 // A tolerance the SIRO sets for one tile (v169): green up to one number, amber
 // up to another, red above, with the reason. Clearing it returns the tile to
 // "no tolerance set".
+// Props: tile (one entry of b.tiles: key, value, tolerance or null), label (the
+// tile's wording, shown so the SIRO knows which figure this is), onClose,
+// onSaved (the page closes the dialog and reloads the summary, because the API
+// re-rates the tile). The form fields start from the existing tolerance, if
+// any. API errors show inside the dialog and leave it open.
 function ToleranceDialog({ tile, label, onClose, onSaved }) {
-  const t = tile.tolerance;
-  const [green, setGreen] = useState(t ? String(t.green_max) : '');
-  const [amber, setAmber] = useState(t ? String(t.amber_max) : '');
-  const [reason, setReason] = useState(t?.reason || '');
+  const existing = tile.tolerance;
+  const [green, setGreen] = useState(existing ? String(existing.green_max) : '');
+  const [amber, setAmber] = useState(existing ? String(existing.amber_max) : '');
+  const [reason, setReason] = useState(existing?.reason || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // No check here that green is below amber: the API decides what is valid and
+  // its error message is shown.
   async function save(e) {
     e.preventDefault();
     setBusy(true); setError('');
@@ -80,7 +120,7 @@ function ToleranceDialog({ tile, label, onClose, onSaved }) {
           </label>
           {error && <p className={styles.errorText} role="alert">{error}</p>}
           <div className={styles.modalActions}>
-            {t && <button type="button" className={styles.danger} onClick={clear} disabled={busy}>Clear tolerance</button>}
+            {existing && <button type="button" className={styles.danger} onClick={clear} disabled={busy}>Clear tolerance</button>}
             <button type="button" className={styles.secondary} onClick={onClose}>Cancel</button>
             <button type="submit" className={styles.primary} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
           </div>
@@ -90,9 +130,14 @@ function ToleranceDialog({ tile, label, onClose, onSaved }) {
   );
 }
 
+// One headline figure. Props: tile (key, value, tolerance, rag from the API),
+// of (an optional total shown as "value / of"), label (the wording),
+// previous (last month's value, or null/undefined when there is no earlier
+// monthly capture), canSet (show the tolerance button), onSet (open the
+// tolerance dialog).
 // `to`: the question page listing what the tile counts (the tile is a link to it).
 function Tile({ tile, of, label, previous, canSet, onSet, to }) {
-  const { value, tolerance: t, rag } = tile;
+  const { value, tolerance, rag } = tile;
   // Direction of travel against the previous monthly capture, when there is one.
   const delta = previous == null ? null : value - previous;
   return (
@@ -104,7 +149,7 @@ function Tile({ tile, of, label, previous, canSet, onSet, to }) {
       {rag
         ? <span className={`${styles.rag} ${styles[`rag_${rag}`]}`}>{RAG_WORD[rag]}</span>
         : <span className={styles.tileDelta}>No tolerance set</span>}
-      {t && <span className={styles.tileDelta}>Green up to {t.green_max}, amber up to {t.amber_max}</span>}
+      {tolerance && <span className={styles.tileDelta}>Green up to {tolerance.green_max}, amber up to {tolerance.amber_max}</span>}
       {delta != null && (
         <span className={styles.tileDelta}>
           {delta === 0 ? 'no change' : `${delta > 0 ? '▲' : '▼'} ${Math.abs(delta)}`} since last month
@@ -112,33 +157,42 @@ function Tile({ tile, of, label, previous, canSet, onSet, to }) {
       )}
       {canSet && (
         <button type="button" className={styles.linkBtn} onClick={onSet} data-print="hide">
-          {t ? 'Change tolerance' : 'Set tolerance'}
+          {tolerance ? 'Change tolerance' : 'Set tolerance'}
         </button>
       )}
-      {t && <span className={styles.setBy}>Set by {t.set_by_name}, {new Date(t.set_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
+      {tolerance && <span className={styles.setBy}>Set by {tolerance.set_by_name}, {new Date(tolerance.set_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
     </div>
   );
 }
 
+// The wording of each headline tile, keyed by the tile key the API sends. Each
+// takes b.thresholds ({ action, owner_max }: the organisation's risk-score
+// thresholds), since the wording quotes them. A tile key the API sends that is
+// missing here would crash the page (TILE_LABEL[key] is undefined).
 const TILE_LABEL = {
-  'exposure.at_or_above_action': (t) => `risks scoring ${t.action} or higher, which must be treated`,
-  'exposure.above_owner_max': (t) => `above ${t.owner_max}: only the CISO, SIRO or admin may accept`,
+  'exposure.at_or_above_action': (thresholds) => `risks scoring ${thresholds.action} or higher, which must be treated`,
+  'exposure.above_owner_max': (thresholds) => `above ${thresholds.owner_max}: only the CISO, SIRO or admin may accept`,
   'exposure.decided_not_delivered': () => 'treatment decided, but no security action',
   'exposure.acceptances_expired': () => 'exceptions expired with the risk still open',
 };
 
-// Where each headline tile leads: the list of what it counts.
+// Where each headline tile leads: the list of what it counts. "Above owner_max"
+// means a score of owner_max + 1 or more, hence the + 1.
 const TILE_LINK = {
-  'exposure.at_or_above_action': (t) => `/reporting/exposure?by=risks&min=${t.action}`,
-  'exposure.above_owner_max': (t) => `/reporting/exposure?by=risks&min=${t.owner_max + 1}`,
+  'exposure.at_or_above_action': (thresholds) => `/reporting/exposure?by=risks&min=${thresholds.action}`,
+  'exposure.above_owner_max': (thresholds) => `/reporting/exposure?by=risks&min=${thresholds.owner_max + 1}`,
   'exposure.decided_not_delivered': () => '/reporting/exposure?by=risks&only=decided_not_delivered',
   'exposure.acceptances_expired': () => '/reporting/decisions?by=expiring',
 };
 
+// The row of headline tiles. Props: b (the summary), prev (last month's stored
+// summary, or undefined), canSet (may set tolerances), onSet(tile, label).
 function Headline({ b, prev, canSet, onSet }) {
   return (
     <div className={styles.tiles}>
       {b.tiles.map((tile) => {
+        // 'exposure.above_owner_max' → 'above_owner_max': the same name is the
+        // field in b.exposure and in last month's summary.exposure.
         const field = tile.key.split('.')[1];
         const label = TILE_LABEL[tile.key](b.thresholds);
         return (
@@ -152,9 +206,14 @@ function Headline({ b, prev, canSet, onSet }) {
   );
 }
 
+// The two-line exposure trend. b.trend holds one stored summary per month
+// ({ period: 'YYYY-MM', summary }); `e` on each point is that month's exposure
+// figures. When this month has not been captured yet, today's live figures are
+// added as the last point so the line always reaches now. With fewer than two
+// points there is no line to draw, so a sentence explains when it will appear.
 function Trend({ b }) {
   const points = b.trend.map((s) => ({ period: s.period, e: s.summary.exposure }));
-  const now = b.generated_at.slice(0, 7);
+  const now = b.generated_at.slice(0, 7); // 'YYYY-MM' of when the summary was produced
   if (!points.some((p) => p.period === now)) points.push({ period: now, e: b.exposure });
   if (points.length < 2) {
     return (
@@ -173,6 +232,11 @@ function Trend({ b }) {
   );
 }
 
+/**
+ * The page. State: b (the summary from the API; null while loading), error
+ * (shown as a banner when the summary cannot be loaded), editing ({ tile,
+ * label } of the tile whose tolerance dialog is open, or null).
+ */
 export function BoardSummaryPage() {
   const { hasCapability } = useAuth();
   const [b, setB] = useState(null);
@@ -181,11 +245,15 @@ export function BoardSummaryPage() {
   const allowed = hasCapability('reports.read');
   const canSet = hasCapability('reports.tolerances');
 
+  // Also called after a tolerance is saved, to fetch the re-rated tiles. A
+  // failure shows one fixed message; the API's own error text is not shown.
   const load = () => getBoardSummary().then(setB).catch(() => setError('The summary could not be produced.'));
   useEffect(() => { if (allowed) load(); }, [allowed]); // eslint-disable-line react-hooks/exhaustive-deps -- load once per permission
 
   if (!allowed) return <CapabilityGate capability="reports.read" feature="read the board summary" />;
 
+  // Last month's stored summary (the latest capture before this month), used
+  // for each tile's "since last month" change. Undefined in the first month.
   const prev = b?.trend?.filter((s) => s.period < b.generated_at.slice(0, 7)).slice(-1)[0]?.summary;
 
   return (
@@ -357,7 +425,10 @@ export function BoardSummaryPage() {
 }
 
 // The board's department table, every column sortable; a department opens its
-// My department report.
+// My department report. Risks with no department come as a row with no
+// department_id, shown as plain text (keyed 'none'). The bar in the second
+// column is scaled to the department with the most risks, so bars compare
+// across rows.
 function Departments({ b }) {
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(b.departments, { accessors: {
     name: (d) => d.department_name, at: (d) => d.at_or_above_action, none: (d) => d.unanswered, findings: (d) => d.findings,

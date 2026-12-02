@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/DecisionsQuestion.jsx — the question part "Which decisions are
+// waiting?", hosted by pages/DecisionsQuestionPage.jsx at /reporting/decisions
+// (CLAUDE.md "Question parts": a new question is a part plus a page).
+// No API calls of its own: the page fetches GET /reports/decisions and passes
+// it in. Each risk unfolds its RiskAnswer in place (CLAUDE.md: "A new list of
+// risks in a report uses it"), opened on its decision section.
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { SortableTh } from './SortableTh';
@@ -15,10 +22,16 @@ import styles from './CoverageQuestion.module.css';
 // waiting; or acceptances expired or running out. Every column sorts.
 // `by`: 'who' | 'department' | 'expiring'. `stage` narrows 'who' to one step.
 
+// plural "1 day"/"2 days"; day formats a date as "3 Nov 2026"; waited says how
+// long something has waited (a dash when the API does not know).
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const waited = (n) => (n == null ? '—' : n === 0 ? 'today' : plural(n, 'day'));
 
+// The decisions owed: one row per risk, with who must take the next step and
+// what it is (who/act from the API). ownerMax — the risk owner's acceptance
+// limit, named on risks above it. limit — how many rows to show at most.
+// State: which risk is unfolded (useRiskUnfold) and the sort.
 function Owed({ rows: given, ownerMax, limit }) {
   const [openId, toggle] = useRiskUnfold();
   const { sorted, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
@@ -59,6 +72,8 @@ function Owed({ rows: given, ownerMax, limit }) {
   );
 }
 
+// The departments with decisions waiting: how many and the longest wait.
+// deptLink(id) — where a department name links (by default narrows this page).
 function Departments({ rows: given, deptLink }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     name: (d) => d.name, count: (d) => d.count, longest: (d) => d.longest_days,
@@ -86,6 +101,9 @@ function Departments({ rows: given, deptLink }) {
   );
 }
 
+// Acceptances (risk exceptions) that have expired with the risk still open or
+// run out soon. days_left is negative once expired. Links go to the risk
+// page's "Who decided what?" section.
 function Expiring({ rows: given }) {
   const { sorted: rows, sortKey, sortDir, toggleSort } = useTableSort(given, { accessors: {
     risk: (e) => `${e.system_name} ${e.threat_name}`, score: (e) => e.score, by: (e) => e.accepted_by, expires: (e) => e.days_left,
@@ -115,6 +133,9 @@ function Expiring({ rows: given }) {
   );
 }
 
+// Props: data — the GET /reports/decisions answer; by, stage (above);
+// deptLink — see Departments; limit — passed to Owed. Each view says plainly
+// when it has nothing to show.
 export function DecisionsQuestion({ data, by, stage = '', deptLink = (id) => `?dept=${id}`, limit = 50 }) {
   if (by === 'department') {
     if (!data.by_department.length) return <p className={styles.note}>No decision is waiting.</p>;

@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// pages/DepartmentsPage.jsx — "Organisation": the list of departments.
+// URL: /departments (Business Architecture → Organisation in the menu).
+// Who: any signed-in user can see the list (plain ProtectedRoute in App.jsx).
+// Only a user with departments.write sees "+ New Department"; the API
+// (POST /departments) checks the same capability and is the real authority.
+// This is the one place departments are created; each row opens
+// DepartmentDetailPage, where they are edited and removed.
+// API: getDepartments (GET /departments, with per-department counts and the
+// IAO/IAM names); getUsers (GET /users, needs users.read) only for a manager, to
+// fill the new department's Owner list; createDepartment (POST /departments).
+// Built from: Shell, BackButton, SortableTh + useTableSort (clickable column
+// sorting), NewDepartmentModal (below), HelpDot.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -23,8 +36,14 @@ const DEPT_ACCESSORS = {
   tables:   (d) => d.impact_table_count,
   risks:    (d) => d.active_risk_count,
 };
+// The order before the user clicks a column heading: by name, A to Z.
 const byDeptName = (a, b) => a.name.localeCompare(b.name);
 
+// The "New Department" pop-up form. Props: onClose (cancel, or a click on the
+// dimmed background), onCreated(newDepartment) once the API has created it,
+// users (the people offered as Owner). Keeps the form fields, a saving flag
+// (disables the button against double submission) and an error message,
+// which is the API's own text when it sends one (e.g. a duplicate name).
 function NewDepartmentModal({ onClose, onCreated, users }) {
   const [name, setName]   = useState('');
   const [desc, setDesc]   = useState('');
@@ -39,6 +58,7 @@ function NewDepartmentModal({ onClose, onCreated, users }) {
     try {
       const result = await createDepartment({
         name: name.trim(),
+        // Blank optional fields are left out of the request rather than sent empty.
         description: desc.trim() || undefined,
         owner_user_id: ownerId || undefined,
       });
@@ -83,6 +103,9 @@ function NewDepartmentModal({ onClose, onCreated, users }) {
   );
 }
 
+// The page. No props. Keeps the department list, the users for the Owner list,
+// loading/error state, the search text (in memory only, not in the address)
+// and whether the new-department pop-up is open.
 export function DepartmentsPage() {
   const { hasCapability } = useAuth();
   const navigate = useNavigate();
@@ -93,18 +116,23 @@ export function DepartmentsPage() {
   const [search, setSearch]   = useState('');
   const [showAdd, setShowAdd] = useState(false);
 
+  // Shows the New Department button and decides whether users are fetched.
   const canManage = hasCapability('departments.write');
 
   useEffect(() => {
+    // Load departments, and the users only when they are needed for the pop-up.
+    // Re-runs if canManage changes (e.g. after a role switch). One error message
+    // covers both requests: if GET /users is refused, the list does not show either.
     Promise.all([
       getDepartments(),
       canManage ? getUsers() : Promise.resolve([]),
     ])
-      .then(([d, u]) => { setDepts(d); setUsers(u); })
+      .then(([deptList, userList]) => { setDepts(deptList); setUsers(userList); })
       .catch(err => setError(err.response?.data?.error || 'Failed to load departments'))
       .finally(() => setLoading(false));
   }, [canManage]);
 
+  // Case-insensitive name search, then the user's chosen sort on top.
   const filtered = useMemo(() => depts.filter(d =>
     !search || d.name.toLowerCase().includes(search.toLowerCase())), [depts, search]);
 
@@ -112,6 +140,7 @@ export function DepartmentsPage() {
     useTableSort(filtered, { accessors: DEPT_ACCESSORS, defaultCompare: byDeptName });
   const sortProps = { sortKey, sortDir, onSort: toggleSort };
 
+  // After creating, go straight to the new department's page to fill it in.
   function handleCreated(result) {
     setShowAdd(false);
     navigate(`/departments/${result.id}`);

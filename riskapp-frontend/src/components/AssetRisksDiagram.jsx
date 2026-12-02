@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+//
+// components/AssetRisksDiagram.jsx — the folded picture on an information
+// asset's Risks tab, drawn with RelationDiagram (THE box-and-stick diagram).
+// Used by: pages/InformationAssetDetailPage.jsx; the two builder functions are
+// also tested directly. No API calls.
 import { RelationDiagram } from './RelationDiagram';
 import { RatingChip } from './RatingChip';
 import { bandStripe } from './SystemRisksDiagram';
@@ -24,15 +29,20 @@ import { riskWord } from '../utils/ratingScale';
 //   asset  GET /assets/:id (name, department_id/name, is_shared, C/I/A,
 //          linked_systems, risk_paths: one row per active risk on its systems)
 
-const MAX_RISKS = 8;
+const MAX_RISKS = 8;   // risks drawn for the chosen system; the rest become "N more"
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // A box title wraps to two lines past about this many characters, leaving no
 // room for a detail line.
 const fitsOneLine = (t) => (t || '').length <= 24;
+// A numeric rating chip, or nothing for a missing / zero value.
 const chip = (v, scale) => (v ? <RatingChip value={v} scale={scale} variant="number" /> : null);
 
 // The asset's systems, worst risk first, each with its risks worst first.
 // A system holding it with no active risk is still one of them.
+// Systems seen in risk_paths but missing from linked_systems are added from the
+// path row, so a risk is never dropped. A risk appearing twice on one system is
+// kept once. `worst` is the system's highest score (null with no risks); a
+// system with no risks sorts after every system with one.
 export function assetSystemsOf(asset) {
   const paths = asset.risk_paths || [];
   const by = new Map((asset.linked_systems || []).map((s) => [s.id, { ...s, risks: [] }]));
@@ -49,18 +59,33 @@ export function assetSystemsOf(asset) {
   }).sort((x, y) => (y.worst ?? -1) - (x.worst ?? -1) || x.name.localeCompare(y.name));
 }
 
+// Builds the boxes and lines: column 0 the asset, column 1 its systems,
+// column 2 the risks of the chosen system.
+//   selectedId — the chosen system's id; when it is not one of the asset's
+//                systems, the first (worst) is chosen.
+//   onSelect(systemId, listAll?) — choose a system; listAll is true from the
+//                "N more" box, asking the page to list them all.
+//   onAsset — the asset box was clicked (list all its risks).
+//   onRisk(riskId) — a risk box was clicked.
+// Returns { nodes, links, label, systems, chosen }; label is the whole picture
+// in one sentence for screen readers.
 export function assetRisksNodes(asset, selectedId, { onSelect = () => {}, onAsset = () => {}, onRisk = () => {} } = {}) {
   const systems = assetSystemsOf(asset);
   const sel = Math.max(0, systems.findIndex((s) => s.id === selectedId));
   const chosen = systems[sel];
+  // The asset's highest C/I/A rating, for its badge (0, so no badge, if unrated).
   const impact = Math.max(asset.confidentiality ?? 0, asset.integrity ?? 0, asset.availability ?? 0);
   const nodes = [];
   const links = [];
 
   const risks = chosen ? chosen.risks.slice(0, MAX_RISKS) : [];
   const more = chosen ? chosen.risks.length - risks.length : 0;
+  // Boxes in the risk column: the risks, plus one for "N more"; at least one
+  // (the "None active" box).
   const count = Math.max(risks.length + (more ? 1 : 0), 1);
   // The chosen system's layer, lined up with it where it can be.
+  // `base` is the row of the first risk box, chosen so the column is centred on
+  // the chosen system's row (never above row 0); `mid` is the column's centre.
   const base = Math.max(0, sel - (count - 1) / 2);
   const mid = base + (count - 1) / 2;
 
@@ -83,6 +108,7 @@ export function assetRisksNodes(asset, selectedId, { onSelect = () => {}, onAsse
       onClick: () => onSelect(s.id) });
     links.push({ from: 'asset', to: `s-${s.id}`, arrow: false, strong: k === sel });
   });
+  // Held in no system: say so and stop, since there is nothing to choose.
   if (!systems.length) {
     nodes.push({ id: 's-none', col: 1, row: 0, tone: 'bad', tag: 'Systems', title: 'Held in none',
       detail: 'link it to the systems holding it' });
@@ -118,6 +144,8 @@ export function assetRisksNodes(asset, selectedId, { onSelect = () => {}, onAsse
   return { nodes, links, label, systems, chosen };
 }
 
+// The component. Props: asset (GET /assets/:id), selected (system id) and the
+// three callbacks described on assetRisksNodes.
 export function AssetRisksDiagram({ asset, selected, onSelect, onAsset, onRisk }) {
   const { nodes, links, label } = assetRisksNodes(asset, selected, { onSelect, onAsset, onRisk });
   return <RelationDiagram nodes={nodes} links={links} label={label} />;

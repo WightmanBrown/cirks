@@ -16,6 +16,7 @@ const KEEP    = '55555555-0000-0000-0000-000000000001'; // MFA Enforcement
 const EXCLUDE = '55555555-0000-0000-0000-000000000002'; // Patch Management
 
 let systemId, riskId;
+let seedLinked = [];   // links to THREAT that existed before this suite ran
 
 const patch = (controlId, body, who = 'ciso') => request(app)
   .patch(`/api/v1/systems/${systemId}/controls/${controlId}`)
@@ -39,6 +40,11 @@ beforeAll(async () => {
                         risk_score, rationale, validation_status)
      VALUES ($1,$2,4,4,4,1,'EXCLUSION risk','validated') RETURNING id`, [systemId, THREAT]);
   riskId = r.rows[0].id;
+  // The seed may already link these controls to THREAT, and other suites rely
+  // on those links (auditJudgements judges a risk on THREAT with MFA in place).
+  // Note which ones were there, so the clean-up removes only what this suite added.
+  seedLinked = (await query(`SELECT control_id FROM control_threats WHERE threat_id = $1 AND control_id = ANY($2)`,
+    [THREAT, [KEEP, EXCLUDE]])).rows.map((r) => r.control_id);
   for (const c of [KEEP, EXCLUDE]) {
     await query(`INSERT INTO control_threats (control_id, threat_id, created_by)
                  VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [c, THREAT, USERS.analyst.id]);
@@ -56,7 +62,7 @@ afterAll(async () => {
   await query(`DELETE FROM risks WHERE id = $1`, [riskId]);
   await query(`DELETE FROM systems WHERE id = $1`, [systemId]);
   await query(`DELETE FROM control_threats WHERE threat_id = $1 AND control_id = ANY($2)`,
-    [THREAT, [KEEP, EXCLUDE]]);
+    [THREAT, [KEEP, EXCLUDE].filter((c) => !seedLinked.includes(c))]);
 });
 
 test('excluding without a reason is refused', async () => {

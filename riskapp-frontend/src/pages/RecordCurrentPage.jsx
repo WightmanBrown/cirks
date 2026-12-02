@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+// pages/RecordCurrentPage.jsx
+//
+// The "Is the record current and trusted?" report, at /reporting/record.
+// Read-only; printable. Three panels: Written down (how complete each kind
+// of record is), Kept up to date (changed recently, never changed, the
+// longest unchanged), Read by the business (searches, SOC lookups, readers
+// by role).
+// Access: any signed-in user reaches the route; the page needs reports.read
+//   and shows CapabilityGate without it. The API checks the same.
+// API: GET /reports/record (getRecordCurrent), built in
+//   riskapp/src/reports/record.js. Returns { generated_at, headline,
+//   kinds: [{ kind, label, total, page, written, current }], used }. Lists
+//   in the reply are capped by the API; the *_count fields give the full
+//   number.
+// Built from: Shell, BackButton, HelpDot, CapabilityGate, CompletenessRing,
+//   and the Tile below. Styles borrowed from four other report pages.
+
 import { Fragment, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getRecordCurrent } from '../api';
@@ -19,9 +36,12 @@ import local from './OwnersReportPage.module.css';
 // whether systems, services, assets and components are written down, whether
 // they are kept up to date, and whether the business reads CIRKS.
 
+// plural(2, 'search', 'searches') → "2 searches". day(): "5 Nov 2026".
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
+// One headline number: "value of N", a label and a line of explanation.
+// `of` and `detail` are optional.
 function Tile({ value, of, label, detail }) {
   return (
     <div className={styles.tile}>
@@ -32,8 +52,13 @@ function Tile({ value, of, label, detail }) {
   );
 }
 
+// A record's name, linked to its page when the API gives the kind a `page`
+// prefix (e.g. "/systems/"), otherwise plain text. k = the kind, x = the record.
 const recordLink = (k, x) => (k.page ? <Link to={`${k.page}${x.id}`}>{x.name}</Link> : x.name);
 
+// The page. State: `r` (the report, null until loaded), `error`, and `open`
+// (which one expandable list is shown: "w:<kind>" for a kind's incomplete
+// records, "c:<kind>" for its longest-unchanged records; null for none).
 export function RecordCurrentPage() {
   const { hasCapability } = useAuth();
   const allowed = hasCapability('reports.read');
@@ -41,6 +66,8 @@ export function RecordCurrentPage() {
   const [error, setError] = useState(null);
   const [open, setOpen] = useState(null);
 
+  // Fetch only when the role may read reports; the API's error text is shown
+  // if it fails.
   useEffect(() => {
     if (!allowed) return;
     getRecordCurrent().then(setR).catch((err) => setError(err.response?.data?.error || 'The report could not be produced.'));
@@ -49,6 +76,7 @@ export function RecordCurrentPage() {
   if (!allowed) return <Shell><CapabilityGate capability="reports.read" feature="read whether the record is current" /></Shell>;
 
   const h = r?.headline;
+  // Open one list, or close it if it is already open.
   const toggle = (key) => setOpen(open === key ? null : key);
   return (
     <Shell>
@@ -117,6 +145,8 @@ export function RecordCurrentPage() {
                   <thead>
                     <tr>
                       <th>Records <HelpDot k="record.col.kind" placement="bottom" /></th>
+                      {/* "12" is written here, while the tile above uses the
+                          API's `months` (CURRENT_MONTHS in record.js, 12). */}
                       <th className={styles.num}>Changed in 12 months <HelpDot k="record.col.changed" placement="bottom" /></th>
                       <th className={styles.num}>Never changed <HelpDot k="record.col.untouched" placement="bottom" /></th>
                       <th>Longest unchanged <HelpDot k="record.col.stalest" placement="bottom" /></th>

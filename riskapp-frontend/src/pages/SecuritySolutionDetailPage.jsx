@@ -1,5 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
+/**
+ * pages/SecuritySolutionDetailPage.jsx
+ *
+ * One security solution (v147): the control objectives it delivers, its
+ * pattern (v176), its estimated cost and effort, its parts (the components it
+ * is made of), and the systems it is in place on. A solution is defined once
+ * and shared, so everything changed here changes it for every objective it
+ * delivers — the page warns before a change that reaches more than one.
+ * "Where it is in place" and how it measures up to its pattern are derived by
+ * the server from what systems record; nothing here sets them.
+ *
+ * URL: /security-solutions/:id (from the Security solutions list, an
+ * objective's page, or a system).
+ *
+ * Who: the route is open to any signed-in user; reading needs controls.read on
+ * the server. Every change needs controls.write (admin, ciso, risk_analyst);
+ * without it the page is read only with a ReadOnlyBadge.
+ *
+ * API: getSecuritySolution (GET /controls/solutions/:id),
+ *      updateSecuritySolution (PATCH /controls/solutions/:id — name, notes,
+ *        pattern, cost, effort), deleteSecuritySolution (DELETE …/:id),
+ *      add/removeSecuritySolutionObjective (…/:id/objectives[/:controlId]),
+ *      add/removeSecuritySolutionPart (…/:id/parts[/:partId]),
+ *      setSecuritySolutionPartSlot (PATCH …/:id/parts/:partId),
+ *      getControls, listComponents, getSolutionPatterns
+ *        (GET /controls/solution-patterns).
+ *
+ * Built from: Shell, BackButton, ReadOnlyBadge, HelpDot, DeliveryChip,
+ * SecuritySolutionSummaryCard (the heading card), SolutionPatternSection,
+ * SolutionPartForm (adding a part), TypeBadge, and the local PartSlot,
+ * CostSection and EffortSection below.
+ */
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -21,11 +53,19 @@ import parts from '../components/DeliveryPatternsSection.module.css';
 import { HelpDot } from '../components/HelpDot';
 import { SolutionPatternSection, slotOfPart } from '../components/SolutionPatternSection';
 
-// One security solution (v147): the objectives it delivers, its parts, and the
-// systems it is in place on. Everything changed here changes the solution for
-// every objective it delivers — which is the point of defining it once.
-// Report only: where it is in place is derived from what systems record, and
-// how it measures up to its security solution pattern (v176) is derived too.
+// The page. State:
+//   s          — the solution as the API returns it (objectives, parts,
+//                systems, pattern_fit, cost and effort fields); null while
+//                loading. Every successful change replaces it with the
+//                server's new copy.
+//   error      — the last refusal or load failure, shown at the top
+//   notFound   — the API said 404 (removed, or a bad address)
+//   controls   — every control objective, for the "It also delivers…" list
+//   components — every component, for the part form (null until loaded)
+//   pick       — the objective chosen in that list
+//   editing, draft — the rename/notes form
+//   patterns   — the eight security solution patterns
+// controls and components are only fetched for editors.
 export function SecuritySolutionDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -42,6 +82,7 @@ export function SecuritySolutionDetailPage() {
   const [patterns, setPatterns] = useState([]);
   useEffect(() => { getSolutionPatterns().then(setPatterns).catch(() => setPatterns([])); }, []);
 
+  // Load the solution; a 404 shows the "does not exist" page instead.
   const load = useCallback(() => {
     getSecuritySolution(id).then(setS).catch(err => {
       if (err?.response?.status === 404) setNotFound(true);
@@ -50,6 +91,8 @@ export function SecuritySolutionDetailPage() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
+  // The component list is reloaded after the part form states a component's
+  // scope (once for the organisation / per system), which changes where it may go.
   const loadComponents = () => listComponents().then(setComponents).catch(() => setComponents([]));
   useEffect(() => {
     if (!canEdit) return;
@@ -57,12 +100,17 @@ export function SecuritySolutionDetailPage() {
     loadComponents();
   }, [canEdit]);
 
+  // Run one change. fn returns the updated solution (or nothing). On success the
+  // page shows the new copy and run returns true; on a refusal the API's
+  // message is shown and run returns false (so a form can stay open).
   const run = async (fn) => {
     setError('');
     try { const next = await fn(); if (next) setS(next); return true; }
     catch (err) { setError(err?.response?.data?.error || 'That change was not saved.'); return false; }
   };
 
+  // The objectives not yet delivered, ordered by reference (numbers compared
+  // as numbers, so 2 comes before 10; no reference sorts last via '~'), then title.
   const delivered = useMemo(() => new Set((s?.objectives || []).map(o => o.id)), [s]);
   const addable = useMemo(() => [...controls].filter(c => !delivered.has(c.id)).sort((a, b) =>
     (a.framework_ref || '~').localeCompare(b.framework_ref || '~', undefined, { numeric: true }) || a.title.localeCompare(b.title)),
@@ -73,8 +121,9 @@ export function SecuritySolutionDetailPage() {
       <p className={shared.muted}>That security solution does not exist — it may have been removed.</p></div></Shell>;
   }
 
-  const n = s?.objectives.length || 0;
-  const reach = n > 1 ? ` It delivers ${n} objectives, so a change here changes it for all of them.` : '';
+  const objectiveCount = s?.objectives.length || 0;
+  // The warning added to confirmations when the change reaches several objectives.
+  const reach = objectiveCount > 1 ? ` It delivers ${objectiveCount} objectives, so a change here changes it for all of them.` : '';
 
   return (
     <Shell>
@@ -106,7 +155,7 @@ export function SecuritySolutionDetailPage() {
                 </button>
               )}
               <button className={shared.danger} onClick={() => window.confirm(
-                `Remove "${s.name}" from the library?${n ? ` It stops delivering its ${n} objective${n === 1 ? '' : 's'}.` : ''}`)
+                `Remove "${s.name}" from the library?${objectiveCount ? ` It stops delivering its ${objectiveCount} objective${objectiveCount === 1 ? '' : 's'}.` : ''}`)
                 && run(async () => { await deleteSecuritySolution(id); navigate('/security-solutions'); })}>
                 Remove from the library
               </button>
@@ -117,8 +166,8 @@ export function SecuritySolutionDetailPage() {
             onSave={(body) => run(() => updateSecuritySolution(id, body))} />
 
           <section className={shared.section}>
-            <h2 className={shared.sectionTitle}>Control objectives it delivers <span className={shared.count}>{n}</span> <HelpDot k="security_solution.objectives" placement="bottom" /></h2>
-            {n === 0 ? <p className={shared.muted}>None yet — it delivers nothing until an objective is added.</p> : (
+            <h2 className={shared.sectionTitle}>Control objectives it delivers <span className={shared.count}>{objectiveCount}</span> <HelpDot k="security_solution.objectives" placement="bottom" /></h2>
+            {objectiveCount === 0 ? <p className={shared.muted}>None yet — it delivers nothing until an objective is added.</p> : (
               <table className={shared.table}>
                 <tbody>
                   {s.objectives.map(o => (
@@ -220,28 +269,37 @@ export function SecuritySolutionDetailPage() {
 
 // The pattern slot a part fills: matched by its type and place, or chosen by a
 // person (a record looks like any other document, so it is never guessed).
+// Props: s (the solution), part, patterns, canEdit, onSet(slotKey | null).
+// currentSlot is the slot the server's pattern_fit puts the part in (`stated`
+// = chosen by a person, otherwise matched). Editors get a select whose blank
+// option means "let it be matched"; readers get a sentence.
 function PartSlot({ s, part, patterns, canEdit, onSet }) {
   const pattern = patterns.find(p => p.code === s.solution_pattern);
   if (!pattern) return null;
-  const now = slotOfPart(s.pattern_fit, part.id);
+  const currentSlot = slotOfPart(s.pattern_fit, part.id);
   if (!canEdit) {
-    return <span className={parts.where}>{now ? `fills ${now.label.toLowerCase()}` : 'outside the pattern\'s slots'}</span>;
+    return <span className={parts.where}>{currentSlot ? `fills ${currentSlot.label.toLowerCase()}` : 'outside the pattern\'s slots'}</span>;
   }
   return (
     <select className={shared.input} aria-label={`The slot ${part.component_name} fills`} value={part.slot_key || ''}
       onChange={e => onSet(e.target.value || null)}>
-      <option value="">{now && !now.stated ? `Fills ${now.label.toLowerCase()} (matched)` : 'Matched by type and place'}</option>
+      <option value="">{currentSlot && !currentSlot.stated ? `Fills ${currentSlot.label.toLowerCase()} (matched)` : 'Matched by type and place'}</option>
       {pattern.slots.map(x => <option key={x.key} value={x.key}>Fills {x.label.toLowerCase()}</option>)}
     </select>
   );
 }
 
+// Words for cost_basis; amount() adds thousands separators.
 const BASIS_LABEL = { organisation: 'for the organisation, bought once', per_system: 'for each system it is put on' };
 const amount = (v) => (v == null ? null : Number(v).toLocaleString());
 
 // The estimated effort to operate (v173, docs/reporting-iam.md decision 3):
-// hours a month, optional and never defaulted, like the cost above. The IAM's
+// hours a month, optional and never defaulted, like the cost (shown above it on
+// the page; CostSection is further down this file). The IAM's
 // system report sums it for the people needed to run a system.
+// Props: s, canEdit, onSave(body) → true when saved. State: editing, draft
+// (the form's values as typed; the server parses and checks them). "Clear the
+// estimate" sends hours and basis as null; the server then clears the note too.
 function EffortSection({ s, canEdit, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({});
@@ -295,6 +353,7 @@ function EffortSection({ s, canEdit, onSave }) {
 // The estimated cost (v170, docs/reporting-ciso.md): optional, never defaulted.
 // The CISO's investment report divides the risk a solution removes by it; left
 // blank, the report says the cost is not known rather than treating it as free.
+// Same shape as EffortSection: an estimate is "known" once it has a basis.
 function CostSection({ s, canEdit, onSave }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({});

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 
+// Exports switchRole. Tables: users, departments, v_user_roles (read),
+// refresh_tokens (active_role), audit_log (insert).
+//
+// `jwt` below is not used in this file (tokens are made by signAccessToken).
 const jwt       = require('jsonwebtoken');
 const { query } = require('../db/pool');
 const { signAccessToken } = require('./authController');
@@ -12,6 +16,15 @@ const { signAccessToken } = require('./authController');
 // Requires a valid access token (authenticate middleware applied in router).
 // Issues a new access token carrying the requested role.
 // Writes to audit_log — role switches are governance-relevant events.
+//
+// Body { role }. Answers:
+//   400 "role is required."
+//   403 "Not authorised."                       account deactivated or gone
+//   403 'Not authorised to switch to role "x".'  the person does not hold that role
+//   200 { access_token, token_type, expires_in, user }  the new access token; the
+//       refresh token is unchanged (its session now remembers the role)
+// A `role` that is not a string (a number, say) throws on .trim() before the
+// try block, so the error never reaches next() and the request gets no answer.
 
 async function switchRole(req, res, next) {
   const { role: requestedRole } = req.body;

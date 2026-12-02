@@ -7,6 +7,11 @@
 // reads identically across every page, and gives i18n a single place to
 // translate (see the i18n sprint). Keep definitions to 1–2 plain-English
 // sentences; the expert/ISO framing goes in the second clause.
+//
+// Used by components/InfoTip.jsx and pages/HelpContentPage.jsx, where an admin
+// can override a definition under the help key `glossary.<term>` (e.g.
+// glossary.currentRisk). The object keys are those term names, so renaming
+// one orphans any saved override.
 export const GLOSSARY = {
   currentRisk: {
     term: 'Current risk',
