@@ -33,6 +33,19 @@ function tlsOptions(cfg) {
   return o;
 }
 
+// A connection error a person can read. When a name resolves to several
+// addresses (localhost is ::1 and 127.0.0.1 on many machines), Node tries each
+// and, if all fail, reports an AggregateError whose own message is EMPTY: the
+// admin page then said only "AggregateError". This puts each address's reason
+// in the message instead, e.g. "connect ECONNREFUSED ::1:6514; connect
+// ECONNREFUSED 127.0.0.1:6514", and keeps the first code (ECONNREFUSED).
+function readable(err) {
+  if (!err || err.message || !Array.isArray(err.errors) || err.errors.length === 0) return err;
+  const out = new Error(err.errors.map((e) => (e && e.message) || String(e)).join('; '));
+  out.code = err.errors[0] && err.errors[0].code;
+  return out;
+}
+
 class SyslogTls {
   constructor(cfg) { this.cfg = cfg; this.socket = null; }
 
@@ -40,7 +53,7 @@ class SyslogTls {
   connect() {
     return new Promise((resolve, reject) => {
       const s = tls.connect({ host: this.cfg.host, port: this.cfg.port, ...tlsOptions(this.cfg) });
-      const fail = (err) => { s.destroy(); reject(err); };
+      const fail = (err) => { s.destroy(); reject(readable(err)); };
       s.setTimeout(TIMEOUT_MS, () => fail(new Error(`no answer from ${this.cfg.describe} in ${TIMEOUT_MS / 1000} s`)));
       s.once('error', fail);
       s.once('secureConnect', () => {
@@ -66,7 +79,7 @@ class SyslogTls {
       const t = setTimeout(() => { s.destroy(); reject(new Error(`writing to ${this.cfg.describe} took over ${TIMEOUT_MS / 1000} s`)); }, TIMEOUT_MS);
       s.write(payload, 'utf8', (err) => {
         clearTimeout(t);
-        if (err) { s.destroy(); reject(err); } else resolve();
+        if (err) { s.destroy(); reject(readable(err)); } else resolve();
       });
     });
   }
@@ -109,7 +122,7 @@ class OtlpHttps {
         });
       });
       req.on('timeout', () => req.destroy(new Error(`no answer from ${this.cfg.describe} in ${TIMEOUT_MS / 1000} s`)));
-      req.on('error', reject);
+      req.on('error', (err) => reject(readable(err)));
       req.end(body);
     });
   }
@@ -121,4 +134,4 @@ function transportFor(cfg) {
   return cfg.kind === 'syslog' ? new SyslogTls(cfg) : new OtlpHttps(cfg);
 }
 
-module.exports = { transportFor, SyslogTls, OtlpHttps };
+module.exports = { transportFor, SyslogTls, OtlpHttps, readable };

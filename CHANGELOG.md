@@ -11,6 +11,22 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.5.2
+
+Two fixes found after v1.5.1 was published.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. There is no
+migration.
+
+- **Installing or upgrading could stop at the first start** with
+  `image "cirks:latest" already exists`. The application image was built twice
+  at once, for the app and for the container that upgrades the database; now
+  only once. If it happened to you on v1.5.1, running the same command again
+  will have worked.
+- **Log shipping says why a log server cannot be reached.** When the server's
+  name has several addresses and none answers, the admin page's last error said
+  only *AggregateError*; it now names each address and the reason.
+
 ## v1.5.1
 
 Security hardening. Nothing changes in how CIRKS models risk, and the screens

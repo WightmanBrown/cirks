@@ -74,11 +74,13 @@ services:
   # app took them itself, it could). It hands the app one thing, through the
   # `app-db` volume: the restricted role's password.
   migrate:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    # Both migrate and app name the same image; `up --build` builds it once.
+    # The app's image, built by the app service below. Only one service may
+    # build it: when migrate built it too, Compose built both at once and the
+    # second sometimes failed with 'image "cirks:latest" already exists' (an
+    # install of v1.5.1 stopped at 2.3, 2026-12-02). `never` because the image
+    # is made here, not downloaded; `up --build` builds before it starts this.
     image: cirks:latest
+    pull_policy: never
     # Passed to the entrypoint as its mode (docker/entrypoint.sh).
     command: ["migrate"]
     restart: "no"

@@ -97,3 +97,24 @@ describe('the admin page state', () => {
     expect(stateOf(s, now)).toBe(state);
   });
 });
+
+// When a log server's name has several addresses and none answers, Node's own
+// error has an empty message; the admin page must still say why (v1.5.1's
+// public CI, 2026-12-02).
+describe('a connection error a person can read', () => {
+  const { readable } = require('../logShipper/transports');
+  const refused = (addr) => Object.assign(new Error(`connect ECONNREFUSED ${addr}`), { code: 'ECONNREFUSED' });
+
+  test('every address tried is named, with its reason, and the code is kept', () => {
+    const e = readable(new AggregateError([refused('::1:6514'), refused('127.0.0.1:6514')]));
+    expect(e.message).toBe('connect ECONNREFUSED ::1:6514; connect ECONNREFUSED 127.0.0.1:6514');
+    expect(e.code).toBe('ECONNREFUSED');
+  });
+
+  test('an error that already says something is passed on unchanged', () => {
+    const e = refused('127.0.0.1:6514');
+    expect(readable(e)).toBe(e);
+    const said = new AggregateError([refused('::1:1')], 'already explained');
+    expect(readable(said)).toBe(said);
+  });
+});

@@ -141,12 +141,12 @@ test('off by default: rows are written as always and nothing is queued', async (
 });
 
 test('switched on: audited, and every audit and request row is sent over TLS as RFC 5424, then removed', async () => {
-  const cfg = cfgFor(`syslog+tls://localhost:${syslog.port}`);
+  const cfg = cfgFor(`syslog+tls://127.0.0.1:${syslog.port}`);
   expect((await start(pool, cfg)).changed).toBe(true);
   expect((await start(pool, cfg)).changed).toBe(false);   // a restart with the same destination says nothing new
   const { rows: on } = await query(`SELECT human_narrative FROM audit_log WHERE entity_type = 'log_shipping'`);
   expect(on).toHaveLength(1);
-  expect(on[0].human_narrative).toMatch(/^Log shipping switched on: a copy of the audit trail and the request log now goes to syslog\+tls:\/\/localhost:\d+/);
+  expect(on[0].human_narrative).toMatch(/^Log shipping switched on: a copy of the audit trail and the request log now goes to syslog\+tls:\/\/127\.0\.0\.1:\d+/);
 
   await auditMark('sent');
   await request(app).get('/api/v1/departments').set('Authorization', `Bearer ${tokenFor('ciso')}`);
@@ -176,9 +176,15 @@ test('switched on: audited, and every audit and request row is sent over TLS as 
   expect(status.body).toMatchObject({ state: 'delivering', enabled: true, queued: 0, delivered_total: n });
 });
 
+// Destinations are written as 127.0.0.1, not localhost: on GitHub's runners
+// localhost is also ::1, where nothing listens, and Node's try-both logic made
+// these tests depend on the machine (v1.5.1's public CI, 2026-12-02). The test
+// certificate names 127.0.0.1, so the TLS checks are the same. What an
+// operator sees when a name has several addresses is unit-tested
+// (logShipper.test.js, readable).
 test('the destination is down: nothing is dropped, the admin page says so, and it all goes when it is back', async () => {
   const port = syslog.port;
-  const cfg = cfgFor(`syslog+tls://localhost:${port}`);
+  const cfg = cfgFor(`syslog+tls://127.0.0.1:${port}`);
   await start(pool, cfg);
   await auditMark('while-down');
   await syslog.stop();
@@ -202,7 +208,7 @@ test('the destination is down: nothing is dropped, the admin page says so, and i
 });
 
 test('a log server whose certificate is not trusted is refused, and the rows wait', async () => {
-  const cfg = config.load({ LOG_DESTINATION: `syslog+tls://localhost:${syslog.port}`, LOG_HOSTNAME: 'cirks-test' });
+  const cfg = config.load({ LOG_DESTINATION: `syslog+tls://127.0.0.1:${syslog.port}`, LOG_HOSTNAME: 'cirks-test' });
   await start(pool, cfg);
   await auditMark('untrusted');
   await expect(turn(pool, transport(cfg), cfg)).rejects.toThrow(/self[- ]signed|certificate/i);
@@ -210,8 +216,8 @@ test('a log server whose certificate is not trusted is refused, and the rows wai
 });
 
 test('OpenTelemetry over HTTPS: acknowledged delivery; a refusal or a partial rejection keeps the rows', async () => {
-  const cfg = cfgFor(`https://localhost:${otlp.port}/v1/logs`, { LOG_OTLP_HEADERS: 'authorization=Bearer%20s3cret' });
-  expect(cfg.describe).toBe(`https://localhost:${otlp.port}/v1/logs`);
+  const cfg = cfgFor(`https://127.0.0.1:${otlp.port}/v1/logs`, { LOG_OTLP_HEADERS: 'authorization=Bearer%20s3cret' });
+  expect(cfg.describe).toBe(`https://127.0.0.1:${otlp.port}/v1/logs`);
   await start(pool, cfg);
   await auditMark('otlp');
   const t = transport(cfg);
@@ -238,7 +244,7 @@ test('OpenTelemetry over HTTPS: acknowledged delivery; a refusal or a partial re
 });
 
 test('a heartbeat is sent, so the receiver can alert when CIRKS goes quiet', async () => {
-  const cfg = cfgFor(`syslog+tls://localhost:${syslog.port}`);
+  const cfg = cfgFor(`syslog+tls://127.0.0.1:${syslog.port}`);
   await start(pool, cfg);
   await query('DELETE FROM log_outbox');
   await beat(pool, transport(cfg));
@@ -248,7 +254,7 @@ test('a heartbeat is sent, so the receiver can alert when CIRKS goes quiet', asy
 });
 
 test('LOG_SHIP_REQUESTS=false: the audit trail only', async () => {
-  const cfg = cfgFor(`syslog+tls://localhost:${syslog.port}`, { LOG_SHIP_REQUESTS: 'false' });
+  const cfg = cfgFor(`syslog+tls://127.0.0.1:${syslog.port}`, { LOG_SHIP_REQUESTS: 'false' });
   await start(pool, cfg);
   await query('DELETE FROM log_outbox');
   await auditMark('audit-only');
@@ -258,7 +264,7 @@ test('LOG_SHIP_REQUESTS=false: the audit trail only', async () => {
 });
 
 test('switching off on the host: refused while rows wait unless --discard, audited, and then nothing is queued', async () => {
-  const cfg = cfgFor(`syslog+tls://localhost:${syslog.port}`);
+  const cfg = cfgFor(`syslog+tls://127.0.0.1:${syslog.port}`);
   await start(pool, cfg);
   await auditMark('before-off');
   await expect(logShippingCli.main(['node', 'log-shipping.js', 'off'], pool)).rejects.toThrow(/have not been delivered yet/);
