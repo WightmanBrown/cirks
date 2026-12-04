@@ -540,7 +540,8 @@ export function RiskSummaryPage({ view }) {
         <div className={styles.pageHeader}>
           <BackButton fallback="/dashboard" />
           <div className={styles.headingGroup}>
-            <h1 className={styles.heading}>
+            {/* data-tour: the tour's "your risk register" step points here (tour/steps.js). */}
+            <h1 className={styles.heading} data-tour={isCurrent ? 'risk-register' : undefined}>
               {isCurrent ? 'Current Risk Summary' : 'New Risk Summary'}
               {isCurrent
                 ? <> <HelpDot k="risk_summary.title_current" placement="bottom" /></>

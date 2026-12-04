@@ -11,6 +11,45 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.6.1
+
+A short guided tour of the CIRKS model, offered to everyone the first time
+they sign in.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. There is no
+migration.
+
+### The tour
+
+- **"Take a quick tour?"** On their first sign-in, each person is offered a
+  short tour in a card over the page. *Start tour* walks through nine steps;
+  *Not now* closes it.
+- **Each step points at the model.** The page is dimmed and one thing is
+  ringed in amber, with an arrow and a few words: information assets, systems
+  (and on to business services), threats, risks, controls, then the risk
+  register and the information asset register. Most steps point at a box in
+  Automap, so the tour teaches the same picture people use to get about.
+  Someone who holds more than one role is also shown *Change Role*.
+- **Offered once.** *Not now*, *End tour*, Escape or *Finish* means it is not
+  offered again on that browser. **Tour**, a new button in the top bar,
+  replays it at any time.
+- **Never pointing at nothing.** A step whose page your role does not open is
+  shown in the middle of the screen, saying so, and the tour carries on.
+- **The words are yours to change.** They are help text, so an administrator
+  can reword any step in the help editor (switch on *Edit help* and use the ⓘ
+  on the tour's card).
+- **Keyboard and screen readers.** The card takes the focus; Escape ends the
+  tour and the arrow keys step through it; a screen reader is told in words
+  what each step points at. Nothing moves if your device asks for reduced
+  motion.
+- **Automap is left as you had it.** If you had folded it away, the tour opens
+  it for the steps that need it and folds it again at the end.
+
+### Also
+
+- **The likelihood column's ⓘ** was still titled *Probability*; it now says
+  *Likelihood*, like the column.
+
 ## v1.6.0
 
 Automap: the CIRKS model drawn above every page, with the page you are on

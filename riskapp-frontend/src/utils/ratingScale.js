@@ -34,11 +34,11 @@ export const IMPACT_WORDS = ['Minimal', 'Minor', 'Moderate', 'Major', 'Severe'];
 // ordinal scale but worth knowing: risk score = impact × frequency is an
 // ordinal product, not arithmetic with units.
 //
-// The UI label stays "Probability" deliberately (decided 2026-08-24). The values
-// are frequencies, so "Frequency" would be more literal — but "Probability" is
-// the term risk practitioners and ISO 27001 readers expect in that column, and
-// the words themselves say what is meant. Not worth a ten-file rename or a
-// column rename in the DB (`probability_c/i/a` stay).
+// The screens say "Likelihood" (PR #338, 2026-11-23; it was "Probability" from
+// 2026-08-24). The values are frequencies, so "Frequency" would be more literal,
+// but likelihood is the word risk practitioners and ISO 27001 readers expect,
+// and the words themselves say what is meant. The code and the database keep
+// "probability" (`probability_c/i/a`, PROBABILITY_WORDS): never shown.
 export const PROBABILITY_WORDS = ['< Decadal', 'Triennial', 'Annual', 'Quarterly', '> Monthly'];
 
 // Risk score (1–25) bands. `min` is the inclusive lower bound on the score;

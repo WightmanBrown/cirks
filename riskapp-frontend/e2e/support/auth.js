@@ -12,6 +12,11 @@ export async function loginAs(page, roleKey) {
   await page.fill('input[type="password"]', PASSWORD);
   await page.click('button[type="submit"]');
   await page.waitForURL(url => !url.pathname.endsWith('/login'), { timeout: 10000 });
+  // A first sign-in offers the tour of the CIRKS model (components/Tour.jsx),
+  // which covers the page. Every test starts in a fresh browser, so it is
+  // always offered: turn it down, as a person would, before the test goes on.
+  const notNow = page.getByRole('dialog', { name: 'Take a quick tour?' }).getByRole('button', { name: 'Not now' });
+  await notNow.click({ timeout: 10000 }).catch(() => { /* not offered: carry on */ });
   return user;
 }
 

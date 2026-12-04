@@ -11,7 +11,7 @@ export default {
   'col.confidentiality': { title: 'Confidentiality', body: 'The harm if the information were disclosed to someone who should not see it, rated 1–5.' },
   'col.integrity':   { title: 'Integrity', body: 'The harm if the information were altered or corrupted, rated 1–5.' },
   'col.availability':{ title: 'Availability', body: 'The harm if the information or service were unavailable when needed, rated 1–5.' },
-  'col.probability': { title: 'Probability', body: 'How likely the threat is to succeed against this system, rated 1–5, taking account of the controls in place.' },
+  'col.probability': { title: 'Likelihood', body: 'How likely the threat is to succeed against this system, rated 1–5, taking account of the controls in place.' },
   'col.threat':      { title: 'Threat', body: 'Something that could harm a system, such as ransomware or a lost laptop. Threats come from the threat catalogue.' },
   'col.system':      { title: 'System', body: 'A system holds information assets and is made of components (people, process, information, technology, facilities). Risks are assessed against systems.' },
   'col.control':     { title: 'Control objective', body: 'A security job that needs doing, such as “multi-factor authentication for remote access”. It is met by a security solution.' },

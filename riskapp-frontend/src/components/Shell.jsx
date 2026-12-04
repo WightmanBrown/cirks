@@ -2,14 +2,15 @@
 // Copyright (C) 2026 Wightman Brown Limited
 //
 // components/Shell.jsx — the frame around every signed-in page: the top bar with
-// the CIRKS brand, the main menu, the help-editing switch, the active role, the
-// Change Role button, the account link and Sign out. Pages wrap their content in
+// the CIRKS brand, the main menu, the Automap and Tour buttons, the help-editing
+// switch, the active role, the Change Role button, the account link and Sign out. Pages wrap their content in
 // <Shell>; almost every page in pages/ does (RunMeetingPage is the deliberate
 // exception: the meeting kiosk is full screen). Also used by ReviewQueue,
 // QuestionPage and CapabilityGate.
 //
 // Props: children — the page content, drawn under the top bar, after Automap
-// (components/Automap.jsx) when the person has it unfolded.
+// (components/Automap.jsx) when the person has it unfolded. The first-sign-in
+// tour (components/Tour.jsx) floats over it all when it is showing.
 // API calls: none directly. useMenuMode reads and saves the person's menu
 // choice (GET/PUT /users/me/menu-mode); logout() comes from AuthContext.
 // CLAUDE.md: "CIRKS is the user-facing brand only" — the top-bar tag is one of
@@ -23,6 +24,7 @@ import { useNavigate, useLocation }   from 'react-router-dom';
 import { getRoleHome }                from '../utils/getRoleHome';
 import { useMenuMode }                from '../hooks/useMenuMode';
 import { Automap, useAutomap }        from './Automap';
+import { Tour, useTour }              from './Tour';
 import styles from './Shell.module.css';
 import FoldChevron from './FoldChevron';
 
@@ -252,13 +254,19 @@ function DropdownNavItem({ label, items, location, navigate, menu }) {
 
 // The frame itself. Holds no state of its own beyond what the hooks keep.
 export function Shell({ children }) {
-  const { user, logout, hasCapability } = useAuth();
+  const { user, logout, hasCapability, capabilitiesReady } = useAuth();
   const { canEditHelp, editMode, setEditMode } = useHelp();
   const navigate = useNavigate();
   const location = useLocation();
   const role = user?.role;
   // Automap (docs/automap.md): folded or not, and its view, for this person.
   const automap = useAutomap(user);
+  // The tour (docs/tour.md): offered once, on a person's first sign-in, when
+  // their capabilities are known (a step's page depends on them).
+  const tour = useTour(user);
+  useEffect(() => {
+    if (user?.id && capabilitiesReady && !tour.seen && !tour.run) tour.offer();
+  }, [user?.id, capabilitiesReady, tour.seen, tour.run]); // eslint-disable-line react-hooks/exhaustive-deps -- tour.offer is a new function each render
 
   // An item is visible if its capability is held, or (legacy) its role matches.
   // Header/divider items are structural — always passed through.
@@ -364,6 +372,16 @@ export function Shell({ children }) {
           >
             <FoldChevron open={!automap.folded} /> Automap
           </button>
+          {/* Replays the tour of the CIRKS model (the first-sign-in tour). */}
+          <button
+            type="button"
+            className={styles.changeRoleBtn}
+            data-tour-button
+            onClick={() => tour.offer()}
+            title="Take the quick tour of the CIRKS model again"
+          >
+            Tour
+          </button>
           {/* Only those allowed to edit help (HelpContext) see this switch. */}
           {canEditHelp && (
             <button
@@ -382,6 +400,7 @@ export function Shell({ children }) {
           {user?.roles?.length > 1 && (
             <button
               className={styles.changeRoleBtn}
+              data-tour="change-role"
               onClick={() => navigate('/select-role')}
             >
               Change Role
@@ -399,6 +418,7 @@ export function Shell({ children }) {
         {!automap.folded && <Automap view={automap.view} setView={automap.setView} />}
         {children}
       </main>
+      <Tour tour={tour} automap={automap} />
     </div>
   );
 }

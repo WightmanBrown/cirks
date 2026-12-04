@@ -1,0 +1,169 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2026 Wightman Brown Limited
+ *
+ * The first-sign-in tour (components/Tour.jsx). Colours are tokens only
+ * (styles/colours.test.js). Above the top bar and modals (200), below a help
+ * dot's popover (10000), so an administrator can reword a step while it shows.
+ */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  pointer-events: none;
+}
+
+/* Catches clicks on the page while the tour shows. Dimmed only when nothing
+   is ringed; otherwise the ring's shadow does the dimming. */
+.blocker {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+}
+.dimmed {
+  background: color-mix(in srgb, var(--shade) 62%, transparent);
+}
+
+/* The ring round what the step points at; its shadow dims everything else. */
+.spot {
+  position: fixed;
+  border: 2px solid var(--amber);
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 200vmax color-mix(in srgb, var(--shade) 62%, transparent);
+  transition: top 0.2s ease, left 0.2s ease, width 0.2s ease, height 0.2s ease;
+}
+
+/* The box a step leads on to: a dashed ring, with an arrow running to it. */
+.alsoRing {
+  position: fixed;
+  border: 2px dashed var(--amber);
+  border-radius: var(--radius-md);
+}
+
+.overlaySvg {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: visible;
+}
+.arrow {
+  stroke: var(--amber);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.arrowHead,
+.head {
+  fill: var(--amber);
+}
+.onLine {
+  stroke: var(--amber);
+  stroke-width: 3;
+  stroke-dasharray: 8 6;
+  animation: march 0.9s linear infinite;
+}
+
+/* The arrow nods towards what it points at. */
+.bobUp { animation: bobUp 1.2s ease-in-out infinite; }
+.bobDown { animation: bobDown 1.2s ease-in-out infinite; }
+@keyframes bobUp { 50% { transform: translateY(-6px); } }
+@keyframes bobDown { 50% { transform: translateY(6px); } }
+@keyframes march { to { stroke-dashoffset: -14; } }
+
+/* Nothing moves for someone who has asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .bobUp, .bobDown, .onLine { animation: none; }
+  .spot { transition: none; }
+}
+
+.card {
+  position: fixed;
+  width: min(380px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 40px color-mix(in srgb, var(--shade) 55%, transparent);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  pointer-events: auto;
+}
+.card:focus { outline: none; }
+.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* No target: the middle of the window. */
+.centred {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 32px));
+}
+
+.count {
+  margin: 0 0 4px;
+  font-size: var(--text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.title {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-amber);
+}
+.body {
+  margin: 0 0 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.note {
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+/* Read by a screen reader, not shown. */
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spacer { flex: 1; }
+.buttons button {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.primary {
+  border: 1px solid var(--amber);
+  background: var(--amber);
+  color: var(--text-on-fill);
+  font-weight: 600;
+}
+.primary:hover { background: var(--amber-light); }
+.secondary {
+  border: 1px solid var(--border-accent);
+  background: transparent;
+  color: var(--text-primary);
+}
+.secondary:hover:not(:disabled) { background: var(--bg-hover); }
+.quiet {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  padding-left: 0 !important;
+}
+.quiet:hover { color: var(--text-primary); }

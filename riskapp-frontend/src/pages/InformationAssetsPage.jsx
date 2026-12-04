@@ -139,7 +139,8 @@ export function InformationAssetsPage() {
         <BackButton />
         <div className={styles.header}>
           <div>
-            <h1 className={styles.title}>Information Assets <HelpDot k="information_assets.title" placement="bottom" /></h1>
+            {/* data-tour: the tour's "your information asset register" step points here (tour/steps.js). */}
+            <h1 className={styles.title} data-tour="asset-register">Information Assets <HelpDot k="information_assets.title" placement="bottom" /></h1>
             {!loading && (
               <span className={styles.subtitle}>
                 {sorted.length} asset{sorted.length !== 1 ? 's' : ''}
