@@ -146,3 +146,63 @@ describe('GET /api/v1/help/coverage', () => {
     expect(res.body.keys[0]).toMatchObject({ help_key: 'a', locales: ['en'] });
   });
 });
+
+// ── The Help menu's settings (issue #410, lib/helpMenuSettings.js) ────────────
+const { helpMenuSettings } = require('../lib/helpMenuSettings');
+
+describe('GET /api/v1/help/menu', () => {
+  it('401 unauthenticated: the version and any service desk are for signed-in people only', async () => {
+    const res = await request(app).get('/api/v1/help/menu');
+    expect(res.status).toBe(401);
+  });
+
+  it('any signed-in role reads it, without touching the database', async () => {
+    const res = await request(app).get('/api/v1/help/menu').set('Authorization', nonAdmin());
+    expect(res.status).toBe(200);
+    expect(res.body.reports.to).toBeDefined();
+    expect(res.body.docs_url).toMatch(/^https:\/\//);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('helpMenuSettings', () => {
+  it('defaults: GitHub issue forms upstream, email as the fallback, version not known', () => {
+    expect(helpMenuSettings({})).toEqual({
+      version: null,
+      docs_url: 'https://wightmanbrown.github.io/cirks/',
+      source_url: 'https://github.com/WightmanBrown/cirks',
+      reports: { to: 'github', github_repo: 'https://github.com/WightmanBrown/cirks', url: null, email: 'cirks@wightmanbrown.ltd.uk' },
+    });
+  });
+
+  it('the version the image was built with, without its v', () => {
+    expect(helpMenuSettings({ CIRKS_VERSION: 'v1.7.0' }).version).toBe('1.7.0');
+    expect(helpMenuSettings({ CIRKS_VERSION: '1.7.0' }).version).toBe('1.7.0');
+  });
+
+  it('a service desk form, https only', () => {
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'url', CIRKS_REPORTS_URL: 'https://desk.example.org/new' }).reports)
+      .toEqual({ to: 'url', github_repo: null, url: 'https://desk.example.org/new', email: null });
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'url', CIRKS_REPORTS_URL: 'http://desk.example.org/new' }).reports.to).toBe('off');
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'url', CIRKS_REPORTS_URL: 'javascript:alert(1)' }).reports.to).toBe('off');
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'url' }).reports.to).toBe('off');
+  });
+
+  it('email only, to the organisation\'s own address', () => {
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'email', CIRKS_CONTACT_EMAIL: 'it.help@example.org' }).reports)
+      .toEqual({ to: 'email', github_repo: null, url: null, email: 'it.help@example.org' });
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'email', CIRKS_CONTACT_EMAIL: 'not an address' }).reports.to).toBe('off');
+  });
+
+  it('off, or anything it does not recognise, hides the report items', () => {
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'off' }).reports.to).toBe('off');
+    expect(helpMenuSettings({ CIRKS_REPORTS: 'jira' }).reports.to).toBe('off');
+  });
+
+  it('a modified CIRKS kept outside GitHub reports by email, not to upstream', () => {
+    const r = helpMenuSettings({ CIRKS_SOURCE_URL: 'https://git.example.org/us/cirks' }).reports;
+    expect(r).toEqual({ to: 'email', github_repo: null, url: null, email: 'cirks@wightmanbrown.ltd.uk' });
+    expect(helpMenuSettings({ CIRKS_SOURCE_URL: 'https://github.com/us/cirks-fork' }).reports.github_repo)
+      .toBe('https://github.com/us/cirks-fork');
+  });
+});

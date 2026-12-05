@@ -10,7 +10,7 @@
 // in the drawing with no entry here.
 export default {
   // The panel's title (components/Automap.jsx)
-  'automap.title': { title: 'Automap', body: 'The CIRKS model, drawn once. The box for the page you are on is highlighted, with what it connects to. Each box opens its page, as the menu does. The Automap button in the top bar folds it away on every page, and unfolds it again.' },
+  'automap.title': { title: 'Automap', body: 'The CIRKS model, drawn once. The box for the page you are on is highlighted, with what it connects to. Each box opens its page, as the menu does. Show Automap, in the Help menu in the top bar, folds it away on every page, and unfolds it again.' },
   // Boxes
   'automap.system': { title: "System", body: "What the organisation runs. Risks, components and security solutions are all recorded on a system." },
   'automap.risk': { title: "Risk", body: "A threat assessed against a system." },

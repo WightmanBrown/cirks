@@ -22,5 +22,5 @@ export default {
   'tour.step.risk-register': { title: 'Your risk register', body: 'This is your risk register.' },
   'tour.step.asset-register': { title: 'Your information asset register', body: 'This is your information asset register.' },
   'tour.step.change-role': { title: 'Change role', body: 'You hold more than one role. Switch here to see CIRKS as each of them sees it.' },
-  'tour.step.finish': { title: "That's the tour", body: 'Try adding a system or a threat. You can replay this tour from Tour in the top bar.' },
+  'tour.step.finish': { title: "That's the tour", body: 'Try adding a system or a threat. You can replay this tour from the Help menu in the top bar.' },
 };

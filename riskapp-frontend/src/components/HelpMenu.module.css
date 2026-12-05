@@ -1,0 +1,57 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright (C) 2026 Wightman Brown Limited
+ *
+ * The Help menu (HelpMenu.jsx) and its dialogs (ReportDialog.jsx). The menu
+ * reuses the top bar's dropdown styles (Shell.module.css); this file adds only
+ * what differs. Colours are tokens only (styles/colours.test.js).
+ */
+
+/* The chevron on the Help button: pointing down, a menu opens below. */
+.caret { width: 14px; height: 14px; margin-left: 2px; vertical-align: -2px; color: inherit; }
+
+/* The top bar's dropdowns open to the right; this one sits near the right
+   edge, so it opens to the left. */
+.menu { left: auto; right: 0; min-width: 240px; }
+.menu a { text-decoration: none; }
+.menu [role^="menuitem"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* The tick column of a checkbox item, kept the same width ticked or not so
+   the words line up. */
+.tick { display: inline-block; width: 1.25em; color: var(--amber); }
+
+/* ── Dialogs ─────────────────────────────────────────────────────────────── */
+.dialog { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 20px 22px; width: min(560px, 94vw); max-height: 86vh; overflow: auto; }
+.title { margin: 0 0 14px; font-size: 1.05rem; }
+
+.choice { border: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.legend { font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; padding: 0; }
+.radio { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-primary); }
+
+.warning { border: 1px solid var(--amber); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px;
+  font-size: 12.5px; color: var(--text-secondary); background: var(--amber-faint); }
+.warning strong { color: var(--amber-light); }
+.note { font-size: 12.5px; color: var(--text-secondary); margin: 0 0 14px; }
+
+.context { margin: 0 0 16px; }
+.contextLines { margin: 0; padding: 8px 10px; background: var(--bg-inset); border: 1px solid var(--border);
+  border-radius: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);
+  white-space: pre-wrap; word-break: break-word; }
+
+.about { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 14px; font-size: 13px; }
+.about dt { color: var(--text-muted); }
+.about dd { margin: 0; color: var(--text-primary); word-break: break-word; }
+.about a { color: var(--accent); }
+
+.actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.primary, .secondary { font: inherit; font-size: 13px; border-radius: 6px; padding: 7px 14px; cursor: pointer;
+  text-decoration: none; display: inline-flex; align-items: center; }
+.secondary { background: none; border: 1px solid var(--border); color: var(--text-secondary); }
+.secondary:hover { border-color: var(--accent); color: var(--accent); }
+.primary { background: var(--accent); border: 1px solid var(--accent); color: var(--text-on-fill); font-weight: 600; }
+.primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog { animation: none; }
+}

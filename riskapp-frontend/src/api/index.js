@@ -1415,6 +1415,13 @@ export async function getHelpCoverage() {
   return data;
 }
 
+// The Help menu's settings (issue #410): { version, docs_url, source_url,
+// reports: { to: github|url|email|off, github_repo, url, email } }.
+export async function getHelpMenu() {
+  const { data } = await client.get('/help/menu');
+  return data;
+}
+
 // ── Reports (Insights) and the question pages ───────────────────────────────
 // Reports (v167) — admin, CISO, SIRO
 export async function getBoardSummary() {

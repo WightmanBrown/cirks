@@ -22,8 +22,9 @@ import admin from './admin';
 import reports from './reports';
 import automap from './automap';
 import tour from './tour';
+import helpMenu from './helpMenu';
 
-const SOURCES = { shared, risk, architecture, controls, meetings, admin, reports, automap, tour };
+const SOURCES = { shared, risk, architecture, controls, meetings, admin, reports, automap, tour, helpMenu };
 
 // Join the per-area files into one { key: entry } object. A key defined in
 // two files throws at start-up (and in the test), naming the second file,

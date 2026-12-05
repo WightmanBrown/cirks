@@ -252,8 +252,3 @@
 }
 .dropSwitch:hover { background: var(--bg-hover); text-decoration: underline; }
 
-/* The Automap button while Automap is unfolded. */
-.automapOn {
-  border-color: var(--amber);
-  color: var(--amber);
-}

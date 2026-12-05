@@ -11,6 +11,50 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.6.2
+
+A Help menu in the top bar, with a way to report a bug or suggest a change
+from whatever page you are on.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. There is no
+migration. Three new settings in `.env` choose where reports go; with none of
+them set, reports go to the CIRKS issue forms on GitHub (see below).
+
+### The Help menu
+
+- **One menu for help.** *Help* in the top bar replaces the separate
+  *Automap*, *Tour* and *Edit help* buttons. It holds *Take the tour*, *Show
+  Automap* (a tick), *Documentation*, *Report a bug…*, *Suggest a change or
+  feature…*, *Edit help text* (a tick, for those who may edit help) and
+  *About CIRKS*.
+- **Reports know which page you are on.** *Report a bug…* and *Suggest a
+  change or feature…* ask whether it is about *this page* (named, such as
+  *Risk*) or *something else*, then open a form or an email already filled in
+  for you to finish and send. CIRKS never sends anything itself.
+- **It shows exactly what it adds**: the page's fixed name and pattern (such
+  as `/risks/:id`), the CIRKS version, your role and your browser. Never the
+  record you were looking at, nor anything shown on the page.
+- **You choose where reports go**, in `.env`:
+  - `CIRKS_REPORTS=github` (the default): the public CIRKS issue forms on
+    GitHub, with *Email us instead* for people without a GitHub account. The
+    dialog warns that GitHub issues are public.
+  - `CIRKS_REPORTS=url` with `CIRKS_REPORTS_URL`: your own service desk form
+    (https only).
+  - `CIRKS_REPORTS=email` with `CIRKS_CONTACT_EMAIL`: an email to that
+    address.
+  - `CIRKS_REPORTS=off`: the two report items are hidden.
+- **About CIRKS** shows the version you are running, the licence and links to
+  the source and the documentation.
+- **Keyboard and screen readers.** The menu follows the standard menu-button
+  pattern: Enter, Space or the arrow keys open it, the arrow keys, Home and End
+  move through it, and Escape closes it.
+
+### Also
+
+- **A dependency update.** `glob`, used inside the export's zip library, is
+  moved to a version without a newly published advisory (GHSA-c6wh-w8c3-cv3g).
+  Exports work as before.
+
 ## v1.6.1
 
 A short guided tour of the CIRKS model, offered to everyone the first time

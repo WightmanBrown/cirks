@@ -77,6 +77,13 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
+# The release this image is, shown in Help → About CIRKS and put in bug reports
+# (lib/helpMenuSettings.js). The Release workflow passes the tag's version;
+# build by hand with `docker build --build-arg CIRKS_VERSION=1.7.0 .`. Left
+# blank, CIRKS says the version is not known. Declared here, in the last stage,
+# so a new version does not rebuild the stages before it.
+ARG CIRKS_VERSION=
+ENV CIRKS_VERSION=${CIRKS_VERSION}
 WORKDIR /app
 
 # Backend source + production deps.

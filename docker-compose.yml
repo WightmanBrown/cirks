@@ -156,6 +156,10 @@ services:
       # The source link on the login screen. Defaults to upstream; set it to
       # YOUR repository if you run a modified CIRKS.
       CIRKS_SOURCE_URL: ${CIRKS_SOURCE_URL:-}
+      # Where Help → Report a bug / Suggest a change send people (.env.docker.example).
+      CIRKS_REPORTS: ${CIRKS_REPORTS:-}
+      CIRKS_REPORTS_URL: ${CIRKS_REPORTS_URL:-}
+      CIRKS_CONTACT_EMAIL: ${CIRKS_CONTACT_EMAIL:-}
     volumes:
       - uploads:/app/riskapp/uploads/meetings
       # Its own database password, written by the migrate container. Read-only.

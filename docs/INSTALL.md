@@ -488,6 +488,12 @@ rm ~/cirks/import/*.csv
 - CIRKS starts in its **setup phase**. When onboarding is finished, a person with
   the *security consultant* role moves it to operational (one way only).
 - **Do not load Misty Isles into this instance**, and never use its password.
+- Decide where your staff's bug reports and suggestions go. **Help → Report a
+  bug** and **Suggest a change** open the CIRKS project's public GitHub issue
+  forms unless you say otherwise; most organisations will want their own service
+  desk instead. Set `CIRKS_REPORTS` (with `CIRKS_REPORTS_URL` or
+  `CIRKS_CONTACT_EMAIL`) in `.env` as `.env.docker.example` explains, then
+  `docker compose up -d`. See `help-menu.md`.
 
 ---
 

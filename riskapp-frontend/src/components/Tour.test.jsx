@@ -3,7 +3,7 @@
 //
 // Tests: the first-sign-in tour (components/Tour.jsx, docs/tour.md, issue
 // #407), through the real Shell and Automap. Offered once; Not now, Escape and
-// Finish stop it being offered again; Tour in the top bar replays it; each step
+// Finish stop it being offered again; Take the tour (Help menu) replays it; each step
 // points at its box or marker, opening the step's page; a step whose page the
 // role cannot open is a centred card; Automap is unfolded for the tour and put
 // back as it was.
@@ -23,6 +23,8 @@ vi.mock('../context/HelpContext', () => ({
 vi.mock('../api', () => ({
   getMenuMode: vi.fn(async () => ({ menu_mode: 'full', chosen: null, role_default: 'full' })),
   putMenuMode: vi.fn(),
+  getHelpMenu: vi.fn(async () => ({ version: '1.7.0', docs_url: 'https://docs.example/', source_url: null,
+    reports: { to: 'off', github_repo: null, url: null, email: null } })),
 }));
 
 import { Shell } from './Shell';
@@ -64,12 +66,13 @@ test('a new person is offered the tour once; Not now stops it being offered agai
   expect(card()).toBeNull();
 });
 
-test('Tour in the top bar replays it', async () => {
+test('Take the tour, in the Help menu, replays it', async () => {
   localStorage.setItem('cirks.tour.u1', JSON.stringify({ seen: true }));
   show();
   await screen.findByText('dashboard');
   expect(card()).toBeNull();
-  click('Tour');
+  click('Help');
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Take the tour' }));
   expect(screen.getByText('Take a quick tour?')).toBeInTheDocument();
 });
 

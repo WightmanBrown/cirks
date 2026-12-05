@@ -12,6 +12,8 @@
 //   POST   /help/keys        — register an instrumented key (admin; idempotent)
 //   PUT    /help/:key        — upsert/clear the text for a key+locale (admin)
 //   GET    /help/coverage    — every registered key + which locales have text (admin)
+//   GET    /help/menu        — the Help menu's settings: version, docs, where
+//                              reports go (any signed-in person; issue #410)
 //
 // Tables: help_keys (one row per instrumented UI element: key, placement,
 // page_hint) and help_content (the text, one row per key per locale). Edits
@@ -22,6 +24,9 @@ const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
 const { requireCapability } = require('../../auth/permissions');
 const { query }    = require('../../db/pool');
+const { helpMenuSettings } = require('../../lib/helpMenuSettings');
+const validate     = require('../../middleware/validate');
+const { z }        = require('zod');
 
 const router = Router();
 router.use(authenticate);
@@ -197,6 +202,19 @@ router.get('/coverage', canEdit, async (req, res, next) => {
     );
     res.json({ keys: rows, default_locale: DEFAULT_LOCALE });
   } catch (err) { next(err); }
+});
+
+// ── GET /help/menu ───────────────────────────────────────────────────────────
+// What the Help menu needs from the server (components/HelpMenu.jsx,
+// docs/help-menu.md): the CIRKS version, the documentation address, and where
+// "Report a bug" / "Suggest a change" send people — the operator's settings in
+// .env, read by lib/helpMenuSettings.js. No database. Signed-in people only:
+// the version and an internal service-desk address are not shown to anyone who
+// merely reaches the sign-in page. Returns { version, docs_url, source_url,
+// reports: { to, github_repo, url, email } }.
+// It takes nothing: the schema (H-07) drops anything sent with it.
+router.get('/menu', validate({ query: z.object({}) }), (req, res) => {
+  res.json(helpMenuSettings());
 });
 
 module.exports = router;

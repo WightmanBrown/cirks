@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Wightman Brown Limited
 //
 // components/Shell.jsx — the frame around every signed-in page: the top bar with
-// the CIRKS brand, the main menu, the Automap and Tour buttons, the help-editing
-// switch, the active role, the Change Role button, the account link and Sign out. Pages wrap their content in
+// the CIRKS brand, the main menu, the Help menu (components/HelpMenu.jsx: the
+// tour, Automap's fold, documentation, bug reports, help editing, About), the active role, the Change Role button, the account link and Sign out. Pages wrap their content in
 // <Shell>; almost every page in pages/ does (RunMeetingPage is the deliberate
 // exception: the meeting kiosk is full screen). Also used by ReviewQueue,
 // QuestionPage and CapabilityGate.
@@ -19,12 +19,12 @@
 import { PatternChip } from './PatternChip';
 import { useState, useRef, useEffect } from 'react';
 import { useAuth }                    from '../context/AuthContext';
-import { useHelp }                    from '../context/HelpContext';
 import { useNavigate, useLocation }   from 'react-router-dom';
 import { getRoleHome }                from '../utils/getRoleHome';
 import { useMenuMode }                from '../hooks/useMenuMode';
 import { Automap, useAutomap }        from './Automap';
 import { Tour, useTour }              from './Tour';
+import { HelpMenu }                   from './HelpMenu';
 import styles from './Shell.module.css';
 import FoldChevron from './FoldChevron';
 
@@ -255,7 +255,6 @@ function DropdownNavItem({ label, items, location, navigate, menu }) {
 // The frame itself. Holds no state of its own beyond what the hooks keep.
 export function Shell({ children }) {
   const { user, logout, hasCapability, capabilitiesReady } = useAuth();
-  const { canEditHelp, editMode, setEditMode } = useHelp();
   const navigate = useNavigate();
   const location = useLocation();
   const role = user?.role;
@@ -361,38 +360,10 @@ export function Shell({ children }) {
         </nav>
 
         <nav className={styles.nav}>
-          {/* One button folds and unfolds Automap on every page at once. */}
-          <button
-            type="button"
-            className={automap.folded ? styles.changeRoleBtn : `${styles.changeRoleBtn} ${styles.automapOn}`}
-            aria-expanded={!automap.folded}
-            aria-controls="automap"
-            onClick={() => automap.setFolded(!automap.folded)}
-            title={automap.folded ? 'Show Automap, the CIRKS model, above every page' : 'Fold Automap away on every page'}
-          >
-            <FoldChevron open={!automap.folded} /> Automap
-          </button>
-          {/* Replays the tour of the CIRKS model (the first-sign-in tour). */}
-          <button
-            type="button"
-            className={styles.changeRoleBtn}
-            data-tour-button
-            onClick={() => tour.offer()}
-            title="Take the quick tour of the CIRKS model again"
-          >
-            Tour
-          </button>
-          {/* Only those allowed to edit help (HelpContext) see this switch. */}
-          {canEditHelp && (
-            <button
-              className={styles.changeRoleBtn}
-              onClick={() => setEditMode(e => !e)}
-              title="Toggle in-app help editing — click any ⓘ to write its description"
-              style={editMode ? { borderColor: 'var(--amber)', color: 'var(--amber)' } : undefined}
-            >
-              {editMode ? '✓ Editing help' : '✎ Edit help'}
-            </button>
-          )}
+          {/* The Help menu (issue #410): the tour, Automap's fold, the
+              documentation, bug reports and change requests, help editing and
+              About CIRKS, which were separate buttons until then. */}
+          <HelpMenu tour={tour} automap={automap} />
           <span className={styles.badge}>
             {role?.replace(/_/g, ' ').toUpperCase()}
           </span>

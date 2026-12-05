@@ -63,6 +63,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The version shown in Help → About CIRKS and put in bug reports.
+          build-args: |
+            CIRKS_VERSION=${{ steps.meta.outputs.version }}
 
   release:
     name: GitHub release
