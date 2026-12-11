@@ -4,27 +4,31 @@
 
 const { withActor } = require('../../db/pool');
 
-// PATCH /controls/:id/rate — record how effective (mature) an objective is,
-// organisation-wide, on a 1–5 scale, with the reason.
+// PATCH /controls/:id/rate — record how capable an attacker would have to be to
+// get past an objective, organisation-wide, with the reason (v196): resists
+// attacks up to 1 Minimal, 2 Intermediate, 3 Advanced, 4 Expert, 5 State-level;
+// or 'supporting', for an objective that does not resist attacks itself.
 //
 // Guard: controls.write (default roles: admin, ciso, risk_analyst), in index.js.
-// Writes controls.effectiveness / effectiveness_notes / rated_by / rated_at.
-// The z_audit_judgement trigger (migration 0192) writes the audit_log row with
+// Writes controls.effectiveness / effectiveness_supporting / effectiveness_notes /
+// rated_by / rated_at. The z_audit_resistance trigger (migration 0196) writes the audit_log row with
 // the before and after, naming the caller because the write runs in withActor.
 //
-// Body: { effectiveness: 1–5 (a number or numeric string), effectiveness_notes: text, required }
+// Body: { effectiveness: 1–5 (a number or numeric string) or 'supporting',
+//         effectiveness_notes: text, required }
 // Responses:
-//   200 { control: { id, effectiveness, effectiveness_notes, rated_at, status, rated_by_name } }
-//   400 effectiveness not a whole number 1–5, or no notes
+//   200 { control: { id, effectiveness, effectiveness_supporting, effectiveness_notes, rated_at, status, rated_by_name } }
+//   400 effectiveness neither a whole number 1–5 nor 'supporting', or no notes
 //   404 no control with that id
 async function rateControl(req, res, next) {
   const { id }                        = req.params;
   const { effectiveness, effectiveness_notes } = req.body;
   const actorId = req.user.id;
 
-  const score = parseInt(effectiveness, 10);
-  if (!Number.isInteger(score) || score < 1 || score > 5) {
-    return res.status(400).json({ error: 'effectiveness must be an integer 1–5.' });
+  const supporting = effectiveness === 'supporting';
+  const score = supporting ? null : (/^[1-5]$/.test(String(effectiveness)) ? Number(effectiveness) : NaN);
+  if (!supporting && Number.isNaN(score)) {
+    return res.status(400).json({ error: "effectiveness must be a whole number 1–5 or 'supporting'." });
   }
   if (!effectiveness_notes || effectiveness_notes.trim() === '') {
     return res.status(400).json({ error: 'effectiveness_notes is required.' });
@@ -40,6 +44,7 @@ async function rateControl(req, res, next) {
     const result = await withActor(actorId, (db) => db.query(
       `UPDATE controls c
           SET effectiveness       = $1,
+              effectiveness_supporting = $5,
               effectiveness_notes = $2,
               rated_by            = $3,
               rated_at            = now(),
@@ -48,14 +53,14 @@ async function rateControl(req, res, next) {
         LEFT JOIN soa_entries se ON se.control_id = $4
         WHERE c.id = $4
         RETURNING
-          c.id, c.effectiveness, c.effectiveness_notes, c.rated_at,
+          c.id, c.effectiveness, c.effectiveness_supporting, c.effectiveness_notes, c.rated_at,
           -- RETURNING sees the row before this statement's own write is visible to
           -- a view, so derive the status inline from the values just set.
           CASE WHEN se.control_id IS NULL THEN 'not_decided'
                WHEN NOT se.applicable     THEN 'not_applicable'
                ELSE 'adopted' END AS status,
           (SELECT full_name FROM users WHERE id = $3) AS rated_by_name`,
-      [score, effectiveness_notes.trim(), actorId, id]
+      [score, effectiveness_notes.trim(), actorId, id, supporting]
     ));
 
     if (result.rowCount === 0) {

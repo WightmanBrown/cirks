@@ -43,7 +43,7 @@ const action = async () => (await query('SELECT mandatory_action_score FROM org_
 // $1 = the action threshold. Only objectives the SoA marks applicable appear.
 // owner_name: the SoA entry's owner if named, else the objective's own owner.
 const QUALITY_SQL = `
-  SELECT c.id AS control_id, c.title, vr.framework_ref, c.delivery, c.effectiveness, c.rated_at,
+  SELECT c.id AS control_id, c.title, vr.framework_ref, c.delivery, c.effectiveness, c.effectiveness_supporting, c.rated_at,
          ru.full_name AS rated_by_name, ou.full_name AS owner_name,
          (SELECT COUNT(*) FROM system_controls sc WHERE sc.control_id = c.id AND sc.status IN ('operational', 'degraded'))::int AS systems_in_place,
          (SELECT COUNT(DISTINCT r.id) FROM risks r
@@ -57,30 +57,38 @@ const QUALITY_SQL = `
     LEFT JOIN users ou ON ou.id = COALESCE(se.owner_user_id, c.owner_user_id)`;
 
 // Control quality. No inputs. Returns { action_threshold, totals, objectives[],
-// owners[] }. Bands: effectiveness 1-2 weak, 3 adequate, 4-5 strong, NULL
-// not_rated. owners[] counts the weak and not-rated objectives per owner name
-// ('' collects those with no owner, shown with owner_name null).
+// owners[] }. Each objective keeps its rating as rated: effectiveness 1-5
+// (resists attacks up to, v196: Minimal … State-level), effectiveness_supporting
+// (resists no attack itself), or neither (not rated). No grouping into weak or
+// strong: the scale has no threshold (owner, 2026-12-09).
+//   totals  { not_rated, by_level: [count at 1, …, at 5], supporting, total }
+//   owners  per owner name, their not-rated, Minimal (1) and Intermediate (2)
+//           objectives, the ones to rate or look at first ('' collects those
+//           with no owner, shown with owner_name null); owners with none are left out.
 async function computeQuality() {
   const threshold = await action();
   const { rows } = await query(QUALITY_SQL, [threshold]);
-  const band = (e) => (e == null ? 'not_rated' : e <= 2 ? 'weak' : e === 3 ? 'adequate' : 'strong');
-  const objectives = rows.map((r) => ({ ...r, band: band(r.effectiveness) }))
-    // The ones to look at first: weak, then not rated, then adequate, then strong;
-    // within each, the most high risks leaning on it.
-    .sort((a, b) => ['weak', 'not_rated', 'adequate', 'strong'].indexOf(a.band) - ['weak', 'not_rated', 'adequate', 'strong'].indexOf(b.band)
-      || b.high_risks_leaning - a.high_risks_leaning || (a.effectiveness ?? 0) - (b.effectiveness ?? 0) || a.title.localeCompare(b.title));
-  const count = (k) => objectives.filter((o) => o.band === k).length;
+  // Rating order: not rated, then 1 … 5, then supporting.
+  const rank = (o) => (o.effectiveness_supporting ? 6 : o.effectiveness ?? 0);
+  // Within each rating, the most high risks leaning on it first.
+  const objectives = [...rows].sort((a, b) => rank(a) - rank(b) || b.high_risks_leaning - a.high_risks_leaning || a.title.localeCompare(b.title));
+  const notRated = (o) => !o.effectiveness_supporting && o.effectiveness == null;
+  const at = (v) => objectives.filter((o) => !o.effectiveness_supporting && o.effectiveness === v).length;
   const owners = new Map();
-  for (const o of objectives.filter((x) => x.band === 'weak' || x.band === 'not_rated')) {
-    const k = o.owner_name || '';
-    if (!owners.has(k)) owners.set(k, { owner_name: o.owner_name, weak: 0, not_rated: 0 });
-    owners.get(k)[o.band] += 1;
+  for (const o of objectives) {
+    const k = notRated(o) ? 'not_rated' : o.effectiveness_supporting ? null : o.effectiveness === 1 ? 'minimal' : o.effectiveness === 2 ? 'intermediate' : null;
+    if (!k) continue;
+    const name = o.owner_name || '';
+    if (!owners.has(name)) owners.set(name, { owner_name: o.owner_name, not_rated: 0, minimal: 0, intermediate: 0 });
+    owners.get(name)[k] += 1;
   }
+  const sum = (x) => x.not_rated + x.minimal + x.intermediate;
   return {
     action_threshold: threshold,
-    totals: { strong: count('strong'), adequate: count('adequate'), weak: count('weak'), not_rated: count('not_rated'), total: objectives.length },
+    totals: { not_rated: objectives.filter(notRated).length, by_level: [1, 2, 3, 4, 5].map(at),
+              supporting: objectives.filter((o) => o.effectiveness_supporting).length, total: objectives.length },
     objectives,
-    owners: [...owners.values()].sort((a, b) => (b.weak + b.not_rated) - (a.weak + a.not_rated)),
+    owners: [...owners.values()].sort((a, b) => sum(b) - sum(a)),
   };
 }
 

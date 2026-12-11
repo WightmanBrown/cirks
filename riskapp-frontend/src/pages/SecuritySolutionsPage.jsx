@@ -26,7 +26,7 @@ import { listSecuritySolutions, getSolutionPatterns } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { Shell } from '../components/Shell';
 import { BackButton } from '../components/BackButton';
-import { SecuritySolutionSummaryCard } from '../components/SecuritySolutionSummaryCard';
+import { SecuritySolutionSummaryCard, reachText } from '../components/SecuritySolutionSummaryCard';
 import { PatternChip } from '../components/PatternChip';
 import { PatternFitChips } from '../components/PatternFitChips';
 import styles from './ThreatsPage.module.css';
@@ -67,7 +67,8 @@ export const SOLUTION_ACCESSORS = {
   name:     (s) => s.name,
   delivers: (s) => s.objectives.length,
   fit:      (s) => patternShortfall(s.pattern_fit),
-  in_place: (s) => s.systems_in_place,
+  // Organisation-wide first, then by the share of the systems needing it.
+  in_place: (s) => (s.per_system ? (s.systems_needing ? s.systems_in_place / s.systems_needing : 0) : 2),
 };
 
 // The page. State: `solutions` (null until loaded), `patterns` (for the
@@ -235,7 +236,7 @@ export function SecuritySolutionsPage() {
                             </td>
                             <td className={styles.tdMeta}><PatternFitChips fit={s.pattern_fit} /></td>
                             <td className={styles.tdUsage}>
-                              <span className={styles.usageBadge}>{s.systems_in_place} system{s.systems_in_place !== 1 ? 's' : ''}</span>
+                              <span className={styles.usageBadge}>{reachText(s)}</span>
                             </td>
                           </tr>
                           {isSelected && (

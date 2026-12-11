@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 // ControlEffectivenessWidget — risk analyst dashboard tile: how many control
-// objectives still await an effectiveness rating, linking to the control
+// objectives still await a rating (how capable an attacker they resist), linking to the control
 // library. Registered in ROLE_WIDGETS in pages/DashboardPage.jsx.
 // No props. API: getControls() (GET /controls); only its `summary.needs_rating`
 // count is read, so the whole library is fetched for one number.
@@ -17,8 +17,8 @@ export function ControlEffectivenessWidget() {
       badge="ANALYST"
       fetchCount={async () => (await getControls()).summary.needs_rating}
       errorText="Could not load control data."
-      singular="control awaiting effectiveness rating"
-      plural="controls awaiting effectiveness rating"
+      singular="control awaiting a rating"
+      plural="controls awaiting a rating"
       zeroText="All controls have been rated."
       to="/controls"
       linkLabel="Open control library →"

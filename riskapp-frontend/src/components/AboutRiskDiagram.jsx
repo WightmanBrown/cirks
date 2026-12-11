@@ -24,8 +24,18 @@ import { RelationDiagram } from './RelationDiagram';
 
 // At most this many assets are drawn; the rest are one "N more" box.
 const MAX_ASSETS = 4;
-// 'C3 I2 A–' for a box's tag line (a dash for a dimension not rated).
+// 'C3 I2 A–' for the picture's spoken description (a dash for a dimension not rated).
 const cia = (c, i, a) => `C${c ?? '–'} I${i ?? '–'} A${a ?? '–'}`;
+// The values as coloured chips (owner, 2026-12-08): C, I and A in the box, and
+// on the line out of it a single chip with the highest, which is what the next
+// box takes from it.
+const ciaChips = (c, i, a) => [{ prefix: 'C', value: c ?? null }, { prefix: 'I', value: i ?? null }, { prefix: 'A', value: a ?? null }];
+const maxChip = (c, i, a) => {
+  const rated = [c, i, a].filter((v) => v != null);
+  return rated.length ? [{ value: Math.max(...rated) }] : undefined;
+};
+// Room on the lines out of the assets and the system for their chip.
+export const ABOUT_COL_GAPS = [96, 96];
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null);
 // Shortens text to n characters with an ellipsis, so the rationale fits a box.
 const clip = (t, n) => (t && t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
@@ -49,9 +59,10 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
   const links = [];
 
   shown.forEach((a, k) => {
-    nodes.push({ id: `a-${a.id}`, col: 0, row: k, kind: 'asset', tag: `Asset · ${cia(a.c, a.i, a.a)}`,
+    nodes.push({ id: `a-${a.id}`, col: 0, row: k, kind: 'asset', tag: 'Asset', chips: ciaChips(a.c, a.i, a.a),
       title: a.name, onClick: go(`risk-asset-${a.id}`) });
-    links.push({ from: `a-${a.id}`, to: 'system' });
+    // The asset lines join before the system box, so the chip sits where each leaves its asset.
+    links.push({ from: `a-${a.id}`, to: 'system', chips: maxChip(a.c, a.i, a.a), labelAt: 'start' });
   });
   if (more > 0) {
     nodes.push({ id: 'a-more', col: 0, row: shown.length, kind: 'asset', tone: 'quiet', tag: 'Information assets',
@@ -64,7 +75,7 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
     links.push({ from: 'a-none', to: 'system', dashed: true });
   }
 
-  nodes.push({ id: 'system', col: 1, row: mid, tag: `System · ${cia(risk.impact_c, risk.impact_i, risk.impact_a)}`,
+  nodes.push({ id: 'system', col: 1, row: mid, tag: 'System', chips: ciaChips(risk.impact_c, risk.impact_i, risk.impact_a),
     title: risk.system_name || 'No system', detail: risk.department_name, onClick: go('risk-system') });
 
   // The threat goes under the assets and joins the risk box from below.
@@ -78,7 +89,7 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
     title: clip(risk.rationale, 70) || 'No rationale written',
     detail: risk.identified_by_name ? `identified by ${risk.identified_by_name}` : null,
     onClick: go('risk-rationale') });
-  links.push({ from: 'system', to: 'risk', label: 'on' });
+  links.push({ from: 'system', to: 'risk', label: 'on', chips: maxChip(risk.impact_c, risk.impact_i, risk.impact_a) });
   links.push({ from: 'threat', to: 'risk', into: 'bottom', label: 'against' });
 
   nodes.push({ id: 'owner', col: 3, row: mid - 0.6, tag: 'Risk owner', title: risk.owner_name || 'Nobody',
@@ -102,5 +113,5 @@ export function aboutRiskNodes(risk, onGo = () => {}, today = new Date()) {
 // The component: computes the picture and draws it.
 export function AboutRiskDiagram({ risk, onGo }) {
   const { nodes, links, label } = aboutRiskNodes(risk, onGo);
-  return <RelationDiagram nodes={nodes} links={links} label={label} />;
+  return <RelationDiagram nodes={nodes} links={links} label={label} colGaps={ABOUT_COL_GAPS} />;
 }

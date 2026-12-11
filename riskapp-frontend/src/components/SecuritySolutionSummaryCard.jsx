@@ -22,13 +22,23 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 //
 // Props: solution (s) — a row from GET /controls/solutions or
 // /controls/solutions/:id: name, kind ('parts' | 'supplier'), parts, objectives,
-// notes, and either `systems` (the detail page's full list) or
-// `systems_in_place` (the list page's count). openHref — where "Open details"
+// notes, and its reach (per_system, systems_in_place, systems_needing; see
+// reachText). openHref — where "Open details"
 // goes; omitted on the solution's own page.
+// Where a solution is in place, in words (owner, 2026-12-08): a count of systems
+// means something only for a solution delivered on each system, and then
+// against the systems that need it. Reads per_system, systems_in_place and
+// systems_needing (GET /controls/solutions and /:id).
+export function reachText(s) {
+  if (!s || s.per_system == null) return null;
+  if (!s.per_system) return 'Organisation-wide';
+  if (!s.systems_needing) return s.delivery_unstated ? 'Delivery not stated' : 'No system needs it yet';
+  return `On ${s.systems_in_place}/${plural(s.systems_needing, 'system')}`;
+}
+
 export function SecuritySolutionSummaryCard({ solution: s, openHref }) {
   if (!s) return null;
-  // The detail page carries the systems themselves, the list only a count.
-  const inPlace = s.systems ? s.systems.length : s.systems_in_place;
+  const reach = reachText(s);
   return (
     <EntitySummaryCard
       name={s.name}
@@ -39,7 +49,7 @@ export function SecuritySolutionSummaryCard({ solution: s, openHref }) {
         <PatternChip kind="solution" />
         <span className={styles.metaChip}>{s.kind === 'supplier' ? 'Provided by the supplier' : plural(s.parts.length, 'component part')}</span>
         <span className={styles.metaChip}>Delivers {plural(s.objectives.length, 'objective')}</span>
-        {inPlace != null && <span className={styles.metaChip}>In place on {plural(inPlace, 'system')}</span>}
+        {reach && <span className={styles.metaChip}>{s.per_system ? `In place: ${reach.toLowerCase()}` : reach}</span>}
       </>}
     >
       <div className={styles.body}>

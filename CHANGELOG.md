@@ -11,6 +11,94 @@ Upgrading migrates your data in place, and CIRKS backs up the database before
 it changes anything. See [Upgrade](docs/INSTALL.md#upgrade) in the install
 guide.
 
+## v1.6.3
+
+Controls are rated by how capable an attacker must be to get past them, a
+page that reads the risk register the same way, and the NCSC Cyber
+Assessment Framework as a shipped standard. Also review cycles made from the
+screens, owners rating their own information, a reason for every degraded
+part, and changing your own password.
+
+**To upgrade:** `git pull`, then `docker compose up -d --build`. Five
+migrations run (v196 to v200), after the usual backup. **Read the first
+section before you upgrade: every control objective's rating is cleared**, and
+needs rating again on the new scale.
+
+### Controls rated by the attacker they resist
+
+- **A new scale.** A control objective's rating now says how capable an
+  attacker must be to get past it: *resists attacks up to* Minimal (1),
+  Intermediate (2), Advanced (3), Expert (4) or State-level (5). It replaces
+  the COBIT maturity scale.
+- **n/a (supporting)** is for an objective that resists no attack itself,
+  such as a policy, a register or the risk process. It needs a reason, and
+  counts as rated.
+- **Every existing rating is cleared on upgrade**, because a maturity level
+  says nothing about the attacker a control holds back. Each cleared rating
+  and its reason is written to the audit log first, so nothing is lost. An
+  export made before this version imports without its ratings.
+- **Likelihood and scores do not change.** Where you judge a likelihood, the
+  objective's rating is shown beside it as a cue, and the help suggests
+  reading likelihood as how easy the attack is to carry through.
+- **No good-enough line.** Control quality (*Insights*) no longer groups
+  ratings into weak, adequate and strong: it counts objectives at each level,
+  and filters by them.
+- **Attacker Capability** (*Risk Management*, and in *Insights* as *How
+  capable would an attacker have to be?*): each current risk from a
+  deliberate threat on a line from Minimal to State-level, with the target
+  after planned work. Accidental and environmental threats are listed apart.
+  It reads the register; it judges and stores nothing.
+
+### The NCSC Cyber Assessment Framework
+
+- **CAF 4.0 is a shipped standard**, beside ISO 27001, CIS v8.1 and NIST
+  CSF. Its 41 contributing outcomes, in the NCSC's own words (Open Government
+  Licence v3.0), are mapped onto the CIRKS objectives.
+- **It reports from your Statement of Applicability**, like every standard:
+  the board summary and *meeting a standard* show it once it is switched on.
+- **An upgraded install gains it.** The mapping loads once, on any install
+  whose CAF has none, and your own edits to it are kept afterwards. C2.a,
+  threat hunting, is deliberately left unmapped.
+
+### Review cycles from the screens
+
+- **Review Cycles** (*Risk Management → Security Meetings*): create a cycle
+  as a draft, edit it, and open it. Until now nothing on the screens made a
+  cycle, so an organisation could not open its first quarterly review.
+- **Who:** the CISO, the meeting secretary and the administrator
+  (`cycles.manage`). Everyone else sees the list.
+- **One open at a time.** Opening a cycle creates its security action plan;
+  opening a second is refused, naming the one still open. Once a cycle has
+  gone to the SIRO its dates are fixed. Every change is audited.
+
+### For everyone
+
+- **Change your own password** on *My account*: your current password, then
+  the new one twice. Your other sessions are signed out, this one stays.
+- **Information Asset Owners rate their own department's information**: the
+  ratings and which impact tables an asset is rated against, nothing more
+  (`assets.rate`). Linking an impact table to an asset now checks the
+  department for everyone, so an Information Asset Manager can no longer link
+  one to another department's asset.
+- **A degraded part says why.** Marking a component degraded on a system
+  asks for a reason, shown under the part with who set it and when. Parts
+  marked degraded before this version read *No reason recorded*.
+
+### Also
+
+- **A department's owner** is whoever holds the Information Asset Owner role
+  in it. The *Owner* field on the department forms, which saved a value
+  nothing used, is gone; the department page names the real owner, or the
+  SIRO standing in.
+- **Security solutions say their reach**: *Organisation-wide*, or *On x/y
+  systems*, instead of "in place on 0 systems".
+- **The risk page's *About this risk* picture** shows C, I and A in each box,
+  and only the highest on each line.
+- **The top bar** has no Dashboard entry (the CIRKS mark opens it), a menu
+  keeps its name however few entries it has, and the Statement of
+  Applicability is back in the simple menu.
+- **New screenshots** in the README.
+
 ## v1.6.2
 
 A Help menu in the top bar, with a way to report a bug or suggest a change

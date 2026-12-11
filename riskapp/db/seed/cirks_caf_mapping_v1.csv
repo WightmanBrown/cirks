@@ -1,0 +1,42 @@
+CAF outcome,CIRKS objectives,Note
+A1.a,"CIRKS1.IRM-12, CIRKS1.IRM-15, CIRKS1.IRM-09",Board-level ownership of security policy and risk appetite; regular reporting to the board
+A1.b,"CIRKS1.IRM-03, CIRKS1.IRM-16, CIRKS1.PER-02",Defined and resourced security roles at every level
+A1.c,"CIRKS1.IRM-08, CIRKS1.AI-03",Senior accountability and delegated authority for risk decisions
+A2.a,"CIRKS1.IRM-01, CIRKS1.IRM-02, CIRKS1.IRM-04, CIRKS1.IRM-05, CIRKS1.IRM-07, CIRKS1.IRM-11, CIRKS1.RAST-01",The risk management process from scope to treatment
+A2.b,CIRKS1.IRM-06,Understanding threat actors and what they could compromise
+A2.c,"CIRKS1.IRM-13, CIRKS1.RAST-02, CIRKS1.RAST-03, CIRKS1.RAST-04, CIRKS1.RAST-05",Assurance from testing and independent review
+A3.a,"CIRKS1.EST-01, CIRKS1.EST-02, CIRKS1.EST-03, CIRKS1.EST-04, CIRKS1.EST-05, CIRKS1.AI-02","Registers of information, systems, devices, software and AI use, kept current"
+A4.a,"CIRKS1.SCM-01, CIRKS1.SCM-02, CIRKS1.SCM-03, CIRKS1.SCM-04, CIRKS1.SCM-05, CIRKS1.SCM-06, CIRKS1.SCM-07, CIRKS1.SCM-10, CIRKS1.AI-08",Supplier risk understood and managed through the relationship
+A4.b,"CIRKS1.SD-01, CIRKS1.SD-02, CIRKS1.SD-03, CIRKS1.SD-04, CIRKS1.SD-05, CIRKS1.SD-06, CIRKS1.SD-07, CIRKS1.SD-08, CIRKS1.SD-09, CIRKS1.SCM-08, CIRKS1.SVM-04","Secure, supported software, whether built or bought"
+B1.a,"CIRKS1.IRM-10, CIRKS1.PER-05, CIRKS1.DCH-02, CIRKS1.AI-01",Security policies developed and kept under review
+B1.b,"CIRKS1.RAST-06, CIRKS1.PER-03, CIRKS1.AI-07",Policies implemented and their effect checked
+B2.a,"CIRKS1.IDA-02, CIRKS1.IDA-04, CIRKS1.IDA-05, CIRKS1.AA-02, CIRKS1.AA-07, CIRKS1.AA-10, CIRKS1.AI-04","Verifying, authenticating and authorising access"
+B2.b,"CIRKS1.CS-03, CIRKS1.CVM-06, CIRKS1.DCH-12",Trusted devices only
+B2.c,"CIRKS1.AA-04, CIRKS1.AA-08, CIRKS1.CS-08, CIRKS1.CS-13, CIRKS1.IDA-06",Privileged access closely managed
+B2.d,"CIRKS1.IDA-01, CIRKS1.IDA-03, CIRKS1.IDA-07, CIRKS1.AA-01, CIRKS1.AA-03, CIRKS1.AA-05, CIRKS1.AA-06, CIRKS1.AA-11, CIRKS1.PER-04, CIRKS1.AI-05",The identity and access lifecycle
+B3.a,"CIRKS1.DCH-01, CIRKS1.DCH-08, CIRKS1.DCH-10, CIRKS1.DCH-11","Knowing the important data, where it is and who needs it"
+B3.b,"CIRKS1.DCH-03, CIRKS1.DCH-05",Data protected in transit
+B3.c,"CIRKS1.DCH-04, CIRKS1.DCH-06, CIRKS1.DCH-07, CIRKS1.DCH-09, CIRKS1.DCH-13, CIRKS1.PHY-09",Stored data protected
+B3.d,"CIRKS1.CVM-05, CIRKS1.CVM-06, CIRKS1.PHY-10",Data on mobile devices and removable media
+B3.e,CIRKS1.EST-06,Sanitising equipment and media before reuse or disposal
+B4.a,"CIRKS1.CS-01, CIRKS1.CS-02, CIRKS1.CS-04, CIRKS1.CS-05, CIRKS1.SD-02",Attack surface reduced by design
+B4.b,"CIRKS1.CVM-01, CIRKS1.CVM-02, CIRKS1.CVM-04, CIRKS1.SVM-06, CIRKS1.CS-06, CIRKS1.CS-07",Secure configuration
+B4.c,"CIRKS1.CVM-03, CIRKS1.CS-09, CIRKS1.CS-10, CIRKS1.CS-14, CIRKS1.PHY-08",Systems managed securely
+B4.d,"CIRKS1.SVM-01, CIRKS1.SVM-02, CIRKS1.SVM-03, CIRKS1.SVM-05, CIRKS1.CVM-09, CIRKS1.SD-10",Known vulnerabilities managed
+B5.a,"CIRKS1.BRR-04, CIRKS1.BRR-06",Prepared to restore essential functions
+B5.b,"CIRKS1.BRR-05, CIRKS1.BRR-07, CIRKS1.CS-11, CIRKS1.PHY-05, CIRKS1.PHY-06, CIRKS1.PHY-07","Resilient design, including power, environment and capacity"
+B5.c,"CIRKS1.BRR-01, CIRKS1.BRR-02, CIRKS1.BRR-03","Current, secured and tested backups"
+B6.a,"CIRKS1.SAT-01, CIRKS1.SAT-03",A positive security culture
+B6.b,"CIRKS1.SAT-02, CIRKS1.SAT-04",Staff trained for their roles
+C1.a,"CIRKS1.DM-01, CIRKS1.DM-02, CIRKS1.DM-03, CIRKS1.DM-05, CIRKS1.DM-10, CIRKS1.AI-06",What is logged and monitored
+C1.b,CIRKS1.DM-09,Logs held securely for a suitable period
+C1.c,"CIRKS1.DM-07, CIRKS1.CS-12",Alerts raised from monitoring data
+C1.d,"CIRKS1.DM-08, CIRKS1.IR-03",Alerts triaged with knowledge of the threat
+C1.e,CIRKS1.DM-08,Skilled monitoring and detection staff
+C1.f,"CIRKS1.IRM-06, CIRKS1.SCM-09",Normal behaviour and threat intelligence used for detection
+C2.a,,"No CIRKS objective covers threat hunting: the requirement reads as a gap until the organisation adds an objective of its own and maps it"
+D1.a,"CIRKS1.IR-01, CIRKS1.IR-02, CIRKS1.IR-06",An incident response plan grounded in risk
+D1.b,"CIRKS1.IR-04, CIRKS1.IR-05, CIRKS1.IR-09, CIRKS1.IR-10",The capability to carry out the plan
+D1.c,"CIRKS1.IR-08, CIRKS1.BRR-03",Plans exercised
+D2.a,CIRKS1.IR-07,Causes of incidents understood
+D2.b,"CIRKS1.IR-07, CIRKS1.IRM-14",Lessons drive improvement

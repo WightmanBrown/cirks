@@ -174,7 +174,7 @@ describe('the datasets', () => {
     const res = await exp('controls');
     // status is derived (v124) and not exported; delivery and reference travel.
     expect(res.text.split('\r\n')[0]).toBe(
-      'title,description,control_type,reference_code,delivery,effectiveness,effectiveness_notes,owner_email'
+      'title,description,control_type,reference_code,delivery,effectiveness,effectiveness_supporting,effectiveness_notes,owner_email'
     );
     expect(res.text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
   });
@@ -215,7 +215,7 @@ describe('the datasets', () => {
       { system_name: 'CRM', component_name: 'IAM team', component_type: 'people', role: null, status: 'operational' },
     ] });
     const res = await exp('system-components');
-    expect(res.text.split('\r\n')[0]).toBe('system_name,component_name,component_type,role,status,slot_key');
+    expect(res.text.split('\r\n')[0]).toBe('system_name,component_name,component_type,role,status,slot_key,status_reason');
   });
 
   test('8b — system-threats header row', async () => {

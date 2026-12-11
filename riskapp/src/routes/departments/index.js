@@ -9,7 +9,7 @@
 //   POST   /departments        create            (departments.write: admin, ciso)
 //   GET    /departments        list with counts  (any signed-in user)
 //   GET    /departments/:id    one department, its staff and what it holds (any signed-in user)
-//   PATCH  /departments/:id    edit name/description/owner (departments.write)
+//   PATCH  /departments/:id    edit name/description (departments.write)
 //   DELETE /departments/:id    delete, only when empty (departments.write)
 //
 // Tables: writes departments. Reads users, information_assets, systems,
@@ -31,22 +31,33 @@ router.use(authenticate);
 
 const canManage = requireCapability('departments.write');
 
+// A department's owner is not typed in here (2026-12-09). It is whoever holds
+// the Information Asset Owner role with this department on their account
+// (lib/departmentRoles.js, v_department_risk_owner): that decides the risk
+// owner and the default owner of new systems and assets. The old
+// departments.owner_user_id, set by an "Owner" field on these routes, made no
+// one the owner and drifted from the real one, so the field is refused with
+// where to go instead. (db/import.js still fills the column; nothing reads it.)
+const OWNER_REFUSED = 'A department\'s owner is whoever holds the Information Asset Owner role in it: '
+  + 'give a person that role and this department on Account Management.';
+
 // POST /departments — create a new department
-// Body: { name (required), description?, owner_user_id? }. Blank strings are
-// stored as NULL. Returns 201 with the new row. 400 when name is missing or
-// blank. A duplicate name breaks the UNIQUE constraint departments_name_key
+// Body: { name (required), description? }. Blank strings are stored as NULL.
+// Returns 201 with the new row. 400 when name is missing or blank, or when
+// owner_user_id is sent (OWNER_REFUSED). A duplicate name breaks the UNIQUE constraint departments_name_key
 // and reaches the error handler as a 500, not a friendly 409.
 router.post('/', canManage, async (req, res, next) => {
   try {
-    const { name, description, owner_user_id } = req.body;
+    const { name, description } = req.body;
+    if (req.body.owner_user_id !== undefined) return res.status(400).json({ error: OWNER_REFUSED });
     if (!name || !name.trim()) {
       return res.status(400).json({ error: 'name is required.' });
     }
     const { rows } = await query(
-      `INSERT INTO departments (name, description, owner_user_id)
-       VALUES ($1, $2, $3)
-       RETURNING id, name, description, owner_user_id`,
-      [name.trim(), description?.trim() || null, owner_user_id || null]
+      `INSERT INTO departments (name, description)
+       VALUES ($1, $2)
+       RETURNING id, name, description`,
+      [name.trim(), description?.trim() || null]
     );
     res.status(201).json(rows[0]);
   } catch (err) { next(err); }
@@ -99,7 +110,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /departments/:id — full department summary (profile + staff + roll-ups)
-// Returns the department row (with owner name/email) merged with the counts
+// Returns the department row merged with the counts
 // below, plus arrays staff, systems (with the highest active risk score on
 // each), assets and services. Staff includes inactive users, listed after the
 // active ones. 404 when no department has that id. A malformed id (not a UUID)
@@ -108,11 +119,13 @@ router.get('/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
     const dept = await query(
-      `SELECT d.id, d.name, d.description, d.owner_user_id,
-              o.full_name AS owner_name, o.email AS owner_email,
+      // owner_names: its Information Asset Owners, else the SIRO
+      // (owner_is_siro_fallback), the same answer as everywhere else.
+      `SELECT d.id, d.name, d.description,
+              o.owner_names, COALESCE(o.is_siro_fallback, FALSE) AS owner_is_siro_fallback,
               d.created_at, d.updated_at
          FROM departments d
-         LEFT JOIN users o ON o.id = d.owner_user_id
+         LEFT JOIN v_department_risk_owner o ON o.department_id = d.id
         WHERE d.id = $1`,
       [id]
     );
@@ -156,15 +169,16 @@ router.get('/:id', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// PATCH /departments/:id — edit name / description / owner
-// Body: any of { name, description, owner_user_id }; fields left out are kept.
-// Because COALESCE keeps the old value when given NULL, this route can change a
-// description or owner but cannot CLEAR one (sending null or '' leaves it as
+// PATCH /departments/:id — edit name / description
+// Body: any of { name, description }; fields left out are kept; owner_user_id
+// is refused (OWNER_REFUSED). Because COALESCE keeps the old value when given
+// NULL, this route can change a description but cannot CLEAR one (sending null or '' leaves it as
 // it was). 400 when name is sent blank; 404 when the department does not exist.
 // Renaming to a name another department already has is a 500 (unique constraint).
 router.patch('/:id', canManage, async (req, res, next) => {
   try {
-    const { name, description, owner_user_id } = req.body;
+    const { name, description } = req.body;
+    if (req.body.owner_user_id !== undefined) return res.status(400).json({ error: OWNER_REFUSED });
     if (name !== undefined && !name.trim()) {
       return res.status(400).json({ error: 'name cannot be blank.' });
     }
@@ -172,11 +186,10 @@ router.patch('/:id', canManage, async (req, res, next) => {
       `UPDATE departments SET
          name          = COALESCE($1, name),
          description   = COALESCE($2, description),
-         owner_user_id = COALESCE($3, owner_user_id),
          updated_at    = now()
-       WHERE id = $4
-       RETURNING id, name, description, owner_user_id`,
-      [name?.trim() ?? null, description?.trim() ?? null, owner_user_id ?? null, req.params.id]
+       WHERE id = $3
+       RETURNING id, name, description`,
+      [name?.trim() ?? null, description?.trim() ?? null, req.params.id]
     );
     if (rowCount === 0) return res.status(404).json({ error: 'Department not found.' });
     res.json(rows[0]);

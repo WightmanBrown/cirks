@@ -33,9 +33,14 @@ beforeEach(() => { resetMenuModeCache(); saved = null; });
 test('an owner gets the simple menu: no control library or security architecture, and a switch to the full menu', async () => {
   who = { id: 'u1', role: 'information_asset_owner', email: 'g@x' };
   show();
-  // Security Controls is left with one entry, so it becomes a plain link.
-  expect(await screen.findByRole('button', { name: 'Policies & documents' })).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /^Security Controls/ })).toBeNull();
+  // Security Controls stays a menu under its own name, with the SoA in it;
+  // there is no Dashboard entry (the CIRKS mark goes home).
+  open('Security Controls');
+  expect(await screen.findByRole('button', { name: 'Statement of Applicability' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Policies & documents' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Control Library' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Dashboard' })).toBeNull();
+  open('Security Controls');   // shut it again
   open('Risk Management');
   expect(screen.queryByRole('button', { name: 'Threats' })).toBeNull();
   open('Business Architecture');

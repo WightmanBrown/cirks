@@ -112,6 +112,7 @@ async function getControls(req, res, next) {
            c.description,
            c.control_type,
            c.effectiveness,
+           c.effectiveness_supporting,
            c.effectiveness_notes,
            vcs.status,
            ${APPLICABILITY_COLUMNS},

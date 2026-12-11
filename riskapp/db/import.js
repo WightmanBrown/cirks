@@ -324,13 +324,18 @@ const DATASETS = [
   // returns null, which the update keeps), so a blank reference_code clears
   // the seeded one, and an owner_email that matches nobody clears the owner.
   // The row is counted as "skipped" even though it was updated.
-  { slug: 'controls', columns: ['title', 'description', 'control_type', 'reference_code', 'delivery', 'effectiveness', 'effectiveness_notes', 'owner_email'],
+  // A file with no effectiveness_supporting column was exported before v196,
+  // when effectiveness was a COBIT maturity level: its rating means something
+  // else, so it is not loaded (the objective stays not rated).
+  { slug: 'controls', columns: ['title', 'description', 'control_type', 'reference_code', 'delivery', 'effectiveness', 'effectiveness_supporting', 'effectiveness_notes', 'owner_email'],
     handle: async (r, c) => {
       const title = req(r.title, 'title');
+      const maturityEra = r.effectiveness_supporting === undefined;
       const fields = {
         reference_code: txt(r.reference_code), delivery: txt(r.delivery),
-        effectiveness: intOpt(r.effectiveness),
-        effectiveness_notes: txt(r.effectiveness_notes), owner_user_id: await c.userId(r.owner_email),
+        effectiveness: maturityEra ? undefined : intOpt(r.effectiveness),
+        effectiveness_supporting: maturityEra ? undefined : boolOpt(r.effectiveness_supporting),
+        effectiveness_notes: maturityEra ? undefined : txt(r.effectiveness_notes), owner_user_id: await c.userId(r.owner_email),
       };
       const { rows } = await c.q('SELECT id FROM controls WHERE title = $1', [title]);
       if (rows.length) {
@@ -458,10 +463,11 @@ const DATASETS = [
       { system_id: await c.systemId(r.system_name), asset_id: await c.assetId(r.asset_name), notes: txt(r.notes) },
       ['system_id', 'asset_id']) ? 'imported' : 'skipped') },
 
-  { slug: 'system-components', columns: ['system_name', 'component_name', 'component_type', 'role', 'status', 'slot_key'],
+  // status_reason (v199): why the part is in its state here, kept with it.
+  { slug: 'system-components', columns: ['system_name', 'component_name', 'component_type', 'role', 'status', 'slot_key', 'status_reason'],
     handle: async (r, c) => (await insertRow(c, 'system_components',
       { system_id: await c.systemId(r.system_name), component_id: await c.componentId(r.component_name, r.component_type),
-        role: txt(r.role), status: defOpt(r.status), slot_key: txt(r.slot_key) },
+        role: txt(r.role), status: defOpt(r.status), slot_key: txt(r.slot_key), status_reason: txt(r.status_reason) },
       ['system_id', 'component_id']) ? 'imported' : 'skipped') },
 
   // The system's threat exposure — one half of the risk surface (a risk is

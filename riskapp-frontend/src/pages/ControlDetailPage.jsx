@@ -20,7 +20,7 @@
 // make their own calls (decision, implementation, findings, withdrawal,
 // security solutions).
 // Built from: Shell, BackButton, EntityKind, Spinner, ApplicabilityBadge,
-// MaturityChip, HelpDot, DecisionForm / ImplementationForm / ImplementationView
+// ResistanceChip, HelpDot, DecisionForm / ImplementationForm / ImplementationView
 // (ObjectiveDecision), SoaFindingsPanel, WithdrawControlDialog,
 // ControlDeployments, DeliveryPatternsSection, and Readout,
 // MaturityCeilingSection, DeliveredOnce, Section, Th and StatusPill below.
@@ -34,7 +34,7 @@ import { EntityKind }       from '../components/EntityKind';
 import { Spinner }          from '../components/Spinner';
 import { ApplicabilityBadge } from '../components/ControlBadges';
 import { HelpDot }          from '../components/HelpDot';
-import { MaturityChip }     from '../components/MaturityChip';
+import { ResistanceChip }  from '../components/ResistanceChip';
 import styles               from './ControlDetailPage.module.css';
 import { personLabel } from '../utils/roles';
 import { OBJECTIVE_STATUS } from '../utils/objectiveStatus';
@@ -63,6 +63,7 @@ const FRAMEWORK_LABELS = {
   iso27001: 'ISO 27001',
   cis_v8:   'CIS v8.1',
   nist_csf: 'NIST CSF',
+  ncsc_caf: 'NCSC CAF',
   custom:   'Custom',
 };
 
@@ -706,13 +707,13 @@ function Readout({ control, soa, readout, soaPath, fmtDate }) {
           </div>
 
           <div className={styles.readoutRow}>
-            <span className={styles.readoutLabel}>Effectiveness</span>
+            <span className={styles.readoutLabel}>Resists attacks up to</span>
             <span>
-              {control.effectiveness === null ? (
+              {control.effectiveness === null && !control.effectiveness_supporting ? (
                 <span className={styles.readoutMuted}>Not yet assessed</span>
               ) : (
                 <span className={styles.ratingRow}>
-                  <MaturityChip value={control.effectiveness} />
+                  <ResistanceChip value={control.effectiveness} supporting={control.effectiveness_supporting} />
                 </span>
               )}
               {control.effectiveness_notes && <span className={styles.readoutNote}>{control.effectiveness_notes}</span>}

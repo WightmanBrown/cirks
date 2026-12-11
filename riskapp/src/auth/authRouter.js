@@ -13,6 +13,7 @@ const { Router } = require('express');
 const { login, refresh, logout } = require('./authController');
 const { switchRole }             = require('./switchRoleController');
 const totp                       = require('./totpController');
+const { changeOwnPassword }      = require('./passwordController');
 const authRateLimit              = require('../middleware/authRateLimit');
 const authenticate               = require('../middleware/authenticate');
 const { requireJson }            = require('./refreshCookie');
@@ -34,6 +35,7 @@ const schemas = {
   switchRole: z.object({ role: z.string().max(64).nullish() }),
   code:       z.object({ code }),
   disable:    z.object({ password: z.string().max(1024).nullish(), code }),
+  password:   z.object({ current_password: z.string().max(1024).nullish(), new_password: z.string().max(1024).nullish() }),
 };
 
 router.post('/login',       validate({ body: schemas.login }), login);
@@ -52,5 +54,7 @@ router.post('/totp/setup',   authenticate.allowingGate, totp.setup);
 router.post('/totp/confirm', authRateLimit, authenticate.allowingGate, validate({ body: schemas.code }), totp.confirm);
 router.post('/totp/disable', authRateLimit, authenticate, validate({ body: schemas.disable }), totp.disable);
 router.post('/totp/recovery-codes', authRateLimit, authenticate, validate({ body: schemas.code }), totp.recoveryCodes);
+// Change your own password (2026-12-09): auth/passwordController.js.
+router.post('/password', authRateLimit, authenticate, validate({ body: schemas.password }), changeOwnPassword);
 
 module.exports = router;

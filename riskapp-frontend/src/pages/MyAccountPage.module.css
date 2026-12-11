@@ -45,3 +45,5 @@
 .menuOption { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
 .menuOption input { margin-top: 3px; }
 .linkBtn { background: none; border: none; padding: 0; margin-top: 6px; color: var(--accent); cursor: pointer; font-size: var(--text-hint); }
+.passwordForm { display: flex; flex-direction: column; gap: 10px; max-width: 420px; }
+.passwordField { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-secondary); }

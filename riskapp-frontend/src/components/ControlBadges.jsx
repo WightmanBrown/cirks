@@ -17,6 +17,7 @@ const FRAMEWORK_LABELS = {
   iso27001: 'ISO',
   cis_v8:   'CIS',
   nist_csf: 'NIST',
+  ncsc_caf: 'CAF',
   custom:   'CUSTOM',
 };
 

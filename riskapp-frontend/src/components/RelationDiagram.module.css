@@ -89,6 +89,9 @@
 
 .linkLabel {
   position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -99,12 +102,29 @@
   pointer-events: none;
 }
 
+/* A coloured value on a line, with its word (C, I, A, max). */
+.linkChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+/* Smaller than a table's chip, so a line between two boxes can carry four. */
+.linkChip > span:last-child {
+  font-size: 11px;
+  line-height: 14px;
+  padding: 0 4px;
+  min-width: 18px;
+  border-width: 1px;
+}
+
 /* The chosen one of a list (its picture is the one drawn). */
 .selected { border-color: var(--accent); border-width: 2px; border-left-width: 6px;
   background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated)); }
 
 .tagRow { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .badge { flex: none; display: inline-flex; }
+/* A box's own values (node.chips), at the right of its tag row. */
+.boxChips { flex: none; display: inline-flex; gap: 6px; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-secondary); }
 /* A chip in a box is slimmed to the tag line's height, so a two-line title and
    its detail still fit beneath it. */
 .badge > * { padding-top: 0; padding-bottom: 0; line-height: 16px; min-height: 0; font-size: var(--text-sm); }

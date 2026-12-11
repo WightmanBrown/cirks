@@ -146,8 +146,11 @@ export async function setSystemControlStatus(systemId, controlId, status, exclus
     status, ...(exclusionReason ? { exclusion_reason: exclusionReason } : {}),
   });
 }
-export async function setSystemComponentStatus(systemId, componentId, status) {
-  await client.patch(`/systems/${systemId}/components/${componentId}`, { status });
+// reason (v199): why it is in that state; required by the API for degraded.
+export async function setSystemComponentStatus(systemId, componentId, status, reason) {
+  await client.patch(`/systems/${systemId}/components/${componentId}`, {
+    status, ...(reason ? { status_reason: reason } : {}),
+  });
 }
 
 // Changes to one risk. Retiring a risk with a reason is retireRisk() below;
@@ -378,6 +381,23 @@ export async function getSoa(framework = 'all') {
 }
 export async function updateSoaEntry(controlId, body) {
   const { data } = await client.patch(`/soa/${controlId}`, body);
+  return data;
+}
+// ── Review cycles (v197): the periods the SWG reviews ─────────────────────────
+export async function getCycles() {
+  const { data } = await client.get('/cycles');
+  return data;
+}
+export async function createCycle(body) {
+  const { data } = await client.post('/cycles', body);
+  return data;
+}
+export async function updateCycle(id, body) {
+  const { data } = await client.patch(`/cycles/${id}`, body);
+  return data;
+}
+export async function openCycle(id) {
+  const { data } = await client.post(`/cycles/${id}/open`, {});
   return data;
 }
 // ── Scopes (v126): where a control objective applies ─────────────────────────
@@ -833,6 +853,11 @@ export async function confirmTotp(code) {
 }
 export async function disableTotp(password, code) {
   const { data } = await client.post('/auth/totp/disable', { password, code });
+  return data;
+}
+// Change your own password (2026-12-09): ends your other sessions.
+export async function changeOwnPassword(currentPassword, newPassword) {
+  const { data } = await client.post('/auth/password', { current_password: currentPassword, new_password: newPassword });
   return data;
 }
 // Ten new recovery codes, replacing the old ones; needs a code from the app (v187).
@@ -1737,8 +1762,10 @@ export async function previewSystemBuild(systemId, buildId) {
 // confirmOverlap: the person has confirmed a second answer to a once-only
 // question (decision 24); without it the API refuses with 409 build_overlaps.
 // setPattern: take the build's pattern for a system with none (decision 22).
-export async function applySystemBuild(systemId, buildId, status, { confirmOverlap = false, setPattern = false } = {}) {
+// statusReason (v199): why the copied components are degraded; required for degraded.
+export async function applySystemBuild(systemId, buildId, status, { confirmOverlap = false, setPattern = false, statusReason } = {}) {
   const body = { status };
+  if (statusReason) body.status_reason = statusReason;
   if (confirmOverlap) body.confirm_overlap = true;
   if (setPattern) body.set_pattern = true;
   const { data } = await client.post(`/systems/${systemId}/builds/${buildId}/apply`, body);

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Wightman Brown Limited
 import { useState, useEffect } from 'react';
 import { updateSoaEntry, rateControl, getScopes, updateControl } from '../api';
-import { MaturityChip } from './MaturityChip';
-import { maturityWord } from '../utils/ratingScale';
+import { ResistanceChip } from './ResistanceChip';
+import { resistanceWord, RESISTANCE_MEANINGS, SUPPORTING_WORD, SUPPORTING_MEANING } from '../utils/ratingScale';
 import { DRIVERS, IMPLEMENTATION_STATUSES, IMPLEMENTATION_LABEL, DELIVERY_MODES, DELIVERY_LABEL } from '../utils/soaVocabulary';
 import { explainImplementation, partialQualifier } from '../utils/implementationStatus';
 import styles from './ObjectiveDecision.module.css';
@@ -12,7 +12,7 @@ import styles from './ObjectiveDecision.module.css';
 //
 //   DecisionForm       — the SoA's own subject: does it apply, why, and drivers.
 //   ImplementationForm — how our control meets it: status, a one-line "how", and
-//                        maturity. Part of the control, so shown in Edit control mode.
+//                        attack resistance. Part of the control, so shown in Edit control mode.
 //
 // A failed save KEEPS what was typed and says so. The SoA page used to roll a
 // failure back to the server's last values and lost someone's afternoon of edits;
@@ -130,7 +130,8 @@ export function DecisionForm({ controlId, soa, treatsLine, onSaved, onCancel }) 
 
 // ImplementationForm — how our control meets the objective: how it is
 // delivered, its implementation status (typed, unless it is delivered on each
-// system), a one-line description, and its effectiveness rating with evidence.
+// system), a one-line description, and its rating (how capable an attacker must
+// be to get past it, or supporting; v196) with evidence.
 // Props: controlId, soa (the SoA entry), control (the control record),
 // onSaved(patch) where patch is { soa?, control? } — only what changed.
 export function ImplementationForm({ controlId, soa, control, onSaved }) {
@@ -140,7 +141,9 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
   const statedStatus = soa?.stated_status ?? soa?.implementation_status ?? 'not_implemented';
   const [status, setStatus] = useState(statedStatus);
   const [how, setHow]       = useState(soa?.implementation_description ?? '');
-  const [level, setLevel]   = useState(control?.effectiveness ?? 0);  // 0 = no rating chosen
+  // The rating: 1–5 (resists attacks up to), 'supporting', or 0 = none chosen.
+  const savedLevel = control?.effectiveness_supporting ? 'supporting' : (control?.effectiveness ?? 0);
+  const [level, setLevel]   = useState(savedLevel);
   const [evidence, setEvidence] = useState(control?.effectiveness_notes ?? '');
   const [busy, setBusy]     = useState(false);
   const [err, setErr]       = useState('');
@@ -152,13 +155,13 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
   const derived = delivery === 'system';
   const statusChanged = !derived && status !== statedStatus;
   const implChanged = statusChanged || how !== (soa?.implementation_description ?? '');
-  const ratingChanged = level !== (control?.effectiveness ?? 0) || evidence !== (control?.effectiveness_notes ?? '');
+  const ratingChanged = level !== savedLevel || evidence !== (control?.effectiveness_notes ?? '');
   const deliveryChanged = delivery !== (control?.delivery ?? null);
 
   // Save each changed part in turn. A rating needs evidence. The three calls are
   // separate: if a later one fails, the earlier ones have already been saved.
   async function save() {
-    if (ratingChanged && level && !evidence.trim()) { setErr('Evidence is required for an effectiveness rating.'); return; }
+    if (ratingChanged && level && !evidence.trim()) { setErr('A reason is required with a rating.'); return; }
     setBusy(true); setErr(''); setDone('');
     try {
       const patch = {};
@@ -225,19 +228,24 @@ export function ImplementationForm({ controlId, soa, control, onSaved }) {
                   placeholder="e.g. Provided by our endpoint management platform" />
       </label>
       <div className={styles.field}>
-        <span className={styles.label}>Control effectiveness</span>
-        <div className={styles.chips} role="group" aria-label="Control effectiveness level">
+        <span className={styles.label}>Resists attacks up to: how capable must an attacker be to get past it, where it is in place?</span>
+        <div className={styles.chips} role="group" aria-label="Resists attacks up to">
           {[1, 2, 3, 4, 5].map(n => (
-            <button key={n} type="button" aria-pressed={level === n} aria-label={`Effectiveness ${n}: ${maturityWord(n)}`}
-                    className={`${styles.pick} ${level === n ? styles.pickOn : ''}`} title={maturityWord(n)}
+            <button key={n} type="button" aria-pressed={level === n} aria-label={`Resists attacks up to ${resistanceWord(n)} (${n})`}
+                    className={`${styles.pick} ${level === n ? styles.pickOn : ''}`} title={`${resistanceWord(n)}: ${RESISTANCE_MEANINGS[n - 1]}`}
                     onClick={() => setLevel(level === n ? 0 : n)}>
-              <MaturityChip value={n} variant="number" />
+              <ResistanceChip value={n} variant="number" />
             </button>
           ))}
-          {level > 0 && <MaturityChip value={level} />}
+          <button type="button" aria-pressed={level === 'supporting'} aria-label={`${SUPPORTING_WORD}: does not resist attacks itself`}
+                  className={`${styles.pick} ${level === 'supporting' ? styles.pickOn : ''}`} title={SUPPORTING_MEANING}
+                  onClick={() => setLevel(level === 'supporting' ? 0 : 'supporting')}>
+            <ResistanceChip supporting variant="number" />
+          </button>
+          {level !== 0 && <ResistanceChip value={level === 'supporting' ? null : level} supporting={level === 'supporting'} />}
         </div>
         <textarea className={styles.input} rows={2} value={evidence} onChange={e => setEvidence(e.target.value)}
-                  placeholder="Evidence for this rating (required with a rating)" />
+                  placeholder="Why: the easiest way round it, and what that would take (required with a rating)" />
       </div>
       {err && <p className={styles.error} role="alert">{err}</p>}
       <div className={styles.actions}>
@@ -280,13 +288,13 @@ export function ImplementationView({ soa, control, fmtDate }) {
       <dt>How it is implemented</dt>
       <dd>{soa?.implementation_description || <span className={styles.none}>Not described</span>}</dd>
 
-      <dt>Effectiveness</dt>
+      <dt>Resists attacks up to</dt>
       <dd>
-        {control?.effectiveness == null ? (
+        {control?.effectiveness == null && !control?.effectiveness_supporting ? (
           <span className={styles.none}>Not yet assessed</span>
         ) : (
           <span className={styles.maturity}>
-            <MaturityChip value={control.effectiveness} />
+            <ResistanceChip value={control.effectiveness} supporting={control.effectiveness_supporting} />
           </span>
         )}
         {control?.effectiveness_notes && <span className={styles.evidence}>{control.effectiveness_notes}</span>}

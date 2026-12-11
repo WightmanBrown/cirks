@@ -42,7 +42,7 @@
  * Built from: Shell, BackButton, EntityKind, HelpDot, ViewModeToggle,
  * ThreatSystemsDiagram and ThreatControlsDiagram (the two pictures),
  * FilterChip, RatingScaleRow, RatingChip, ChipSelector, FrameworkRef,
- * TypePill, MaturityChip, and RiskCreateModal (to assess a system).
+ * TypePill, ResistanceChip, and RiskCreateModal (to assess a system).
  */
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -60,7 +60,7 @@ import { RatingChip } from '../components/RatingChip';
 import { RiskCreateModal } from '../components/RiskCreateModal';
 import { ChipSelector } from '../components/CiaTable';
 import { FrameworkRef, TypePill } from '../components/ControlBadges';
-import { MaturityChip } from '../components/MaturityChip';
+import { ResistanceChip } from '../components/ResistanceChip';
 import { ThreatControlsDiagram, reachOf, OBJECTIVE_STRIPE, NO_SOLUTION_STRIPE } from '../components/ThreatControlsDiagram';
 import { STATE } from '../components/SystemThreatsDiagram';
 import { FilterChip } from '../components/FilterChip';
@@ -735,7 +735,7 @@ export function ThreatDetailPage() {
                     <span className={styles.controlTitle}>{c.title}</span>
                     <span className={styles.reach}>{reach.words}</span>
                     <TypePill type={c.control_type} />
-                    {c.effectiveness != null && <MaturityChip value={c.effectiveness} />}
+                    {(c.effectiveness != null || c.effectiveness_supporting) && <ResistanceChip value={c.effectiveness} supporting={c.effectiveness_supporting} />}
                     {canWrite && (
                       <button
                         className={styles.controlRemove}

@@ -13,11 +13,10 @@
 // (below); "Set up services" goes to DepartmentSetupWizard.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { getDepartment, updateDepartment, deleteDepartment } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { Shell } from '../components/Shell';
-import { personLabel } from '../utils/roles';
 import { BackButton } from '../components/BackButton';
 import { EntityKind } from '../components/EntityKind';
 import { ReadOnlyBadge } from '../components/ReadOnlyBadge';
@@ -35,14 +34,13 @@ const ROLE_LABEL = {
 };
 
 // The "Edit Department" pop-up. Props: dept (the loaded department, which
-// pre-fills the form and supplies its own staff as the Owner choices), onClose,
+// pre-fills the form), onClose,
 // onSaved (called after a successful save; the page then reloads). Keeps the
 // form fields, a saving flag and an error message (the API's own text when
 // it sends one).
 function EditModal({ dept, onClose, onSaved }) {
   const [name, setName]   = useState(dept.name || '');
   const [desc, setDesc]   = useState(dept.description || '');
-  const [ownerId, setOwner] = useState(dept.owner_user_id || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -54,9 +52,6 @@ function EditModal({ dept, onClose, onSaved }) {
       await updateDepartment(dept.id, {
         name: name.trim(),
         description: desc.trim(),
-        // Choosing "— none —" sends no owner, and the API (COALESCE) then keeps the
-        // current one, so an owner cannot be cleared from here.
-        owner_user_id: ownerId || undefined,
       });
       onSaved();
     } catch (err) {
@@ -79,13 +74,10 @@ function EditModal({ dept, onClose, onSaved }) {
             Description
             <textarea className={styles.textarea} value={desc} onChange={e => setDesc(e.target.value)} rows={3} />
           </label>
-          <label className={styles.fieldLabel}>
-            Owner
-            <select className={styles.select} value={ownerId} onChange={e => setOwner(e.target.value)}>
-              <option value="">— none —</option>
-              {dept.staff.map(u => <option key={u.id} value={u.id}>{personLabel(u)}</option>)}
-            </select>
-          </label>
+          <p className={styles.fieldNote}>
+            The owner is not set here: it is whoever has the Information Asset Owner role and this
+            department on their account, on <Link to="/admin/users">Account Management</Link>.
+          </p>
           {error && <p className={styles.error}>{error}</p>}
           <div className={styles.modalActions}>
             <button type="button" onClick={onClose} className={styles.btnSecondary}>Cancel</button>
@@ -185,10 +177,18 @@ export function DepartmentDetailPage() {
           ? <p className={styles.desc}>{dept.description}</p>
           : <p className={styles.muted}>No description.</p>}
 
+        {/* The owner is whoever holds the Information Asset Owner role here
+            (the same answer as the risk owner everywhere); with nobody, the
+            SIRO stands in. Set on Account Management, never on this page. */}
         <div className={styles.metaRow}>
-          <span className={styles.metaLabel}>Owner</span>
+          <span className={styles.metaLabel}>Owner (IAO)</span>
           <span className={styles.metaValue}>
-            {dept.owner_name || <span className={styles.muted}>— unassigned —</span>}
+            {dept.owner_names && !dept.owner_is_siro_fallback
+              ? dept.owner_names
+              : <span className={styles.muted}>
+                  No Information Asset Owner{dept.owner_names ? ` — the SIRO (${dept.owner_names}) stands in as owner of its risks` : ''}.
+                  {' '}Give a person that role and this department on <Link to="/admin/users">Account Management</Link>.
+                </span>}
           </span>
         </div>
 

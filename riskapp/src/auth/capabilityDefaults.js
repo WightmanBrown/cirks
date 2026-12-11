@@ -50,6 +50,10 @@
 module.exports = {
   "admin": [
     {
+      "key": "cycles.manage",
+      "scope": "all_depts"
+    },
+    {
       "key": "bil.reputational",
       "scope": "all_depts"
     },
@@ -271,6 +275,10 @@ module.exports = {
     }
   ],
   "ciso": [
+    {
+      "key": "cycles.manage",
+      "scope": "all_depts"
+    },
     {
       "key": "bil.reputational",
       "scope": "all_depts"
@@ -612,6 +620,10 @@ module.exports = {
   ],
   "information_asset_owner": [
     {
+      "key": "assets.rate",
+      "scope": "own_dept"
+    },
+    {
       "key": "decisions.record_view",
       "scope": "own_dept"
     },
@@ -701,6 +713,10 @@ module.exports = {
     }
   ],
   "meeting_secretary": [
+    {
+      "key": "cycles.manage",
+      "scope": "all_depts"
+    },
     {
       "key": "findings.read",
       "scope": "all_depts"

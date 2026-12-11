@@ -24,6 +24,7 @@ export const PAGE_NAMES = {
 
   '/risks/current':              'Current risks',
   '/risks/future':               'New risks',
+  '/risks/difficulty':           'Attacker capability',
   '/risks/pending':              'Pending review',
   '/risks/:id':                  'Risk',
   '/threats':                    'Threats',
@@ -68,6 +69,7 @@ export const PAGE_NAMES = {
   '/soa':                        'Statement of Applicability',
   '/soa/:framework':             'Statement of Applicability',
   '/scopes':                     'Scopes',
+  '/review-cycles':              'Review cycles',
   '/scopes/:id':                 'Scope',
   '/policies-documents':         'Policies & documents',
   '/security-solutions':         'Security solutions',

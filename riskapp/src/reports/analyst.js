@@ -82,7 +82,7 @@ async function computeUnknown() {
     query(`SELECT c.id AS control_id, c.title, vr.framework_ref AS ref
              FROM controls c JOIN soa_entries se ON se.control_id = c.id AND se.applicable
              LEFT JOIN v_control_reference vr ON vr.control_id = c.id
-            WHERE c.effectiveness IS NULL ORDER BY vr.framework_ref NULLS LAST, c.title`),
+            WHERE c.effectiveness IS NULL AND NOT c.effectiveness_supporting ORDER BY vr.framework_ref NULLS LAST, c.title`),
     query(`SELECT id AS component_id, name, component_type::text AS component_type FROM control_components
             WHERE instantiation IS NULL ORDER BY name`),
     query(`SELECT r.id AS risk_id, r.risk_score AS score, r.review_date, s.name AS system_name, s.department_id, t.name AS threat_name

@@ -11,12 +11,12 @@ let caps = new Set(['controls.read']);
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasCapability: (c) => caps.has(c) }) }));
 
 const EDR = {
-  id: 's1', name: 'CrowdStrike EDR', kind: 'parts', notes: null, systems_in_place: 22,
+  id: 's1', name: 'CrowdStrike EDR', kind: 'parts', notes: null, systems_in_place: 22, systems_needing: 30, per_system: true,
   solution_pattern: 'P5', slots_not_needed: [], pattern_fit: EDR_FIT, need_without: [{ id: 'n1', name: 'HR System' }],
   objectives: [{ id: 'o1', title: 'Networks are monitored', reference_code: 'DE.CM-01' }, { id: 'o2', title: 'Logs', reference_code: 'PR.PS-04' }],
   parts: [{ id: 'p1', component_id: 'c1', component_name: 'Crowdstrike Falcon Agent', component_type: 'technology', location: 'on_system' }],
 };
-const SUP = { id: 's2', name: 'Provided by the supplier', kind: 'supplier', systems_in_place: 7, objectives: [], parts: [],
+const SUP = { id: 's2', name: 'Provided by the supplier', kind: 'supplier', systems_in_place: 7, systems_needing: 7, per_system: true, objectives: [], parts: [],
   solution_pattern: null, pattern_fit: { pattern: null, state: 'per_supplier', slots: [], also: [], missing: [] } };
 vi.mock('../api', () => ({
   listSecuritySolutions: vi.fn(async () => [EDR, SUP]),
@@ -38,7 +38,7 @@ describe('SecuritySolutionsPage', () => {
     render(<MemoryRouter initialEntries={['/security-solutions']}><SecuritySolutionsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByText('CrowdStrike EDR')).toBeInTheDocument());
     expect(screen.getByText('2 objectives')).toBeInTheDocument();
-    expect(screen.getByText('22 systems')).toBeInTheDocument();
+    expect(screen.getByText('On 22/30 systems')).toBeInTheDocument();
     expect(screen.queryByText('Open details →')).toBeNull();
     fireEvent.click(screen.getByText('CrowdStrike EDR'));
     expect(screen.getByRole('link', { name: 'Open details →' })).toHaveAttribute('href', '/security-solutions/s1');
@@ -93,5 +93,15 @@ describe('SecuritySolutionDetailPage', () => {
     expect(screen.getByRole('link', { name: 'HR System' })).toHaveAttribute('href', '/systems/n1');
     expect(screen.getByLabelText('The pattern this solution implements')).toHaveValue('P5');
     expect(screen.getByLabelText('The slot Crowdstrike Falcon Agent fills')).toBeInTheDocument();
+  });
+});
+
+describe('reachText', () => {
+  it('says organisation-wide, or on x/y systems, never a bare count', async () => {
+    const { reachText } = await import('../components/SecuritySolutionSummaryCard');
+    expect(reachText({ per_system: false, systems_in_place: 0, systems_needing: 0 })).toBe('Organisation-wide');
+    expect(reachText({ per_system: true, systems_in_place: 3, systems_needing: 12 })).toBe('On 3/12 systems');
+    expect(reachText({ per_system: true, systems_in_place: 0, systems_needing: 0 })).toBe('No system needs it yet');
+    expect(reachText({ per_system: true, delivery_unstated: true, systems_in_place: 0, systems_needing: 0 })).toBe('Delivery not stated');
   });
 });

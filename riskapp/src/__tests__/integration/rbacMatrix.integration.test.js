@@ -74,11 +74,12 @@ const MATRIX = [
   ['post', '/api/v1/assets', ['ciso', 'admin', 'consultant', 'iam']],
   ['get',  `/api/v1/assets/${U}`, ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
   ['put',  `/api/v1/assets/${U}`, ['ciso', 'admin', 'consultant', 'iam']],
-  ['put',  `/api/v1/assets/${U}/rate`, ['ciso', 'admin', 'consultant', 'iam']],
+  // v198: rating and the impact-table links need assets.write or assets.rate (the IAO).
+  ['put',  `/api/v1/assets/${U}/rate`, ['ciso', 'admin', 'consultant', 'iam', 'owner']],
   ['delete',`/api/v1/assets/${U}`, ['ciso', 'admin']],
   ['get',  `/api/v1/assets/${U}/suggested-impact-tables`, ['analyst', 'ciso', 'siro', 'consultant', 'iam', 'owner', 'admin', 'soc']],
-  ['post', `/api/v1/assets/${U}/impact-tables`, ['ciso', 'admin', 'consultant', 'iam']],
-  ['delete',`/api/v1/assets/${U}/impact-tables/${U}`, ['ciso', 'admin', 'consultant', 'iam']],
+  ['post', `/api/v1/assets/${U}/impact-tables`, ['ciso', 'admin', 'consultant', 'iam', 'owner']],
+  ['delete',`/api/v1/assets/${U}/impact-tables/${U}`, ['ciso', 'admin', 'consultant', 'iam', 'owner']],
 
   // ── bil (denyIAMOnOrgScope 404s IAM on a missing table, so IAM stays admitted) ──
   ['get',  '/api/v1/bil/reference', ['analyst', 'ciso', 'consultant', 'iam', 'siro', 'admin', 'owner', 'soc']],
@@ -302,6 +303,14 @@ const MATRIX = [
   // DELETE /api/v1/risks/:id retired in v100 — replaced by POST /risks/:id/retire
   // (above), which requires a reason. An ending with no recorded reason is what
   // let my-risk-trends count typos as achievements.
+
+  // ── review cycles (v197) ──
+  ['get',   '/api/v1/cycles', ALL],
+  ['post',  '/api/v1/cycles', ['admin', 'ciso', 'secretary']],
+  ['patch', `/api/v1/cycles/${U}`, ['admin', 'ciso', 'secretary']],
+  ['post',  `/api/v1/cycles/${U}/open`, ['admin', 'ciso', 'secretary']],
+  // ── your own password (2026-12-09): any signed-in person ──
+  ['post', '/api/v1/auth/password', ALL],
 
   // ── meetings ──
   ['get',  '/api/v1/meetings', ['secretary', 'ciso', 'siro', 'analyst', 'admin']],

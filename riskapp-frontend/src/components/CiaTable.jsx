@@ -14,6 +14,7 @@ import { HelpDot } from './HelpDot';
 import { chipClass, rawColorClass } from '../utils/riskColors';
 import { RatingChip } from './RatingChip';
 import { RatingScaleRow } from './RatingScaleRow';
+import { ScaleKeyTip } from './ScaleKey';
 import styles from './CiaTable.module.css';
 
 // ── ChipSelector ──────────────────────────────────────────────────────────────
@@ -24,7 +25,9 @@ import styles from './CiaTable.module.css';
 // that updates as the value changes — plain-English feedback for the level set.
 // `max` caps the selectable range (default 5) — e.g. a per-control probability
 // can't exceed the threat inherent. `disabled` renders a read-only chip row.
-export function ChipSelector({ value, onChange, wordScale, max = 5, disabled = false }) {
+// A likelihood picker (wordScale 'probability', or `keyTip` where it has no
+// word chip) carries a ScaleKeyTip: what each value means.
+export function ChipSelector({ value, onChange, wordScale, max = 5, disabled = false, keyTip = false }) {
   return (
     <span className={styles.chipSelector}>
       {Array.from({ length: max }, (_, i) => i + 1).map(n => (
@@ -43,6 +46,8 @@ export function ChipSelector({ value, onChange, wordScale, max = 5, disabled = f
           <RatingChip value={value} scale={wordScale} variant="word" />
         </span>
       )}
+      {/* Every likelihood picker carries the key to the scale (owner, 2026-12-07). */}
+      {(wordScale === 'probability' || keyTip) && !disabled && <ScaleKeyTip scale="probability" />}
     </span>
   );
 }
@@ -174,7 +179,10 @@ export function ProbabilityLine({ label, values, editing = false, onChange, simp
 
   return (
     <div className={styles.ciaLine}>
-      <span className={styles.ciaLineLabel}>{label}</span>
+      <span className={styles.ciaLineLabel}>
+        {label}
+        {editing && !simpleMode && <ScaleKeyTip scale="probability" />}
+      </span>
       {simpleMode
         ? (editing
             ? <>

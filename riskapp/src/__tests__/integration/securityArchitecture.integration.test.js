@@ -532,7 +532,7 @@ describe('an objective\'s status on a system follows its security solution (v152
   });
 
   test('a degraded part degrades it — on this system only, for a part that lives on the system', async () => {
-    expect((await api('ciso', 'patch', `/systems/${ids.X}/components/${own.AGENT}`).send({ status: 'degraded' })).status).toBeLessThan(300);
+    expect((await api('ciso', 'patch', `/systems/${ids.X}/components/${own.AGENT}`).send({ status: 'degraded', status_reason: 'Agent behind the manager' })).status).toBeLessThan(300);
     expect(await status()).toBe('degraded');
     const { rows } = await query(
       `SELECT human_narrative FROM audit_log WHERE entity_id = $1 AND new_value = 'degraded' AND changes->>'control_id' = $2`, [ids.X, own.O6]);

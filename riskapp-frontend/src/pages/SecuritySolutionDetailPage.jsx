@@ -234,14 +234,19 @@ export function SecuritySolutionDetailPage() {
           )}
 
           <section className={shared.section}>
-            <h2 className={shared.sectionTitle}>Where it is in place <span className={shared.count}>{s.systems.length}</span> <HelpDot k="security_solution.in_place" placement="bottom" /></h2>
+            <h2 className={shared.sectionTitle}>Where it is in place {s.per_system !== false && <span className={shared.count}>{s.systems.length}</span>} <HelpDot k="security_solution.in_place" placement="bottom" /></h2>
             <p className={shared.note}>
               Systems that record its parts on the system itself. A solution with no part on the system leaves no
               trace there, so it counts only where a component recorded on the system implies it (a security pattern
               trigger) or it was chosen for the system. Where it is the solution in use, the status of each objective it
               delivers there follows the state of its parts, and the system&rsquo;s risk scores follow that status.
             </p>
-            {s.systems.length === 0 ? <p className={shared.muted}>Not in place on any system.</p> : (
+            {/* An organisation-wide solution is not counted system by system (owner, 2026-12-08). */}
+            {s.per_system === false && s.systems.length === 0
+              ? <p className={shared.muted}>Organisation-wide: every objective it delivers is delivered once for the organisation, so it is not recorded system by system.</p>
+              : s.systems.length === 0 ? <p className={shared.muted}>{s.systems_needing
+                ? `Not in place on any of the ${s.systems_needing} system${s.systems_needing === 1 ? '' : 's'} that need it.`
+                : 'Not in place on any system, and no system needs it yet.'}</p> : (
               <table className={shared.table}>
                 <thead><tr><th>System <HelpDot k="col.system" placement="bottom" /></th><th>Department <HelpDot k="col.department" placement="bottom" /></th><th>State <HelpDot k="security_solution.col.state" placement="bottom" /></th><th>What is wrong <HelpDot k="security_solution.col.what_is_wrong" placement="bottom" /></th></tr></thead>
                 <tbody>

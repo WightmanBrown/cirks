@@ -322,7 +322,8 @@ module.exports = function mount(router, { canView, canCreate }) {
   // Apply a standard build: copy its components the system does not already
   // record, all with the stated status. Nothing links back to the build, so
   // changing the build later does not change the system.
-  // Body: status (required, one of APPLY_STATUSES), confirm_overlap (true to
+  // Body: status (required, one of APPLY_STATUSES), status_reason (required
+  //   for degraded, v199), confirm_overlap (true to
   //   accept a second answer to a once-only slot), set_pattern (true to take the
   //   build's pattern when the system has none).
   // Returns: 201 { added, already, system_pattern? }.
@@ -335,6 +336,12 @@ module.exports = function mount(router, { canView, canCreate }) {
     if (!APPLY_STATUSES.includes(status)) {
       return res.status(400).json({ error: 'Say what state the copied components are in: operational, degraded, missing (should be here, not yet in place) or unknown. A component that is not operational becomes a remediation candidate on this system\'s risks.' });
     }
+    // Degraded says why, as on PATCH /systems/:id/components/:cid (v199).
+    const reason = typeof req.body.status_reason === 'string' ? req.body.status_reason.trim() : '';
+    if (status === 'degraded' && !reason) {
+      return res.status(400).json({ error: 'Say why the components are degraded on this system.' });
+    }
+    if (reason.length > 1000) return res.status(400).json({ error: 'The reason is too long (at most 1000 characters).' });
     try {
       await assertWriteScope(req, { table: 'systems', id: req.params.id });
       // out is null (no build), { mismatch }, { overlap } or the success summary.
@@ -359,11 +366,11 @@ module.exports = function mount(router, { canView, canCreate }) {
         // Copy every component of the build; ones already recorded are skipped by
         // ON CONFLICT, and RETURNING lists only the ones actually added.
         const { rows } = await db.query(`
-          INSERT INTO system_components (system_id, component_id, status, added_by)
-          SELECT $1, bc.component_id, $3::system_element_status, $4
+          INSERT INTO system_components (system_id, component_id, status, added_by, status_reason, status_set_by, status_set_at)
+          SELECT $1, bc.component_id, $3::system_element_status, $4, $5, $4, now()
             FROM system_build_components bc WHERE bc.build_id = $2
           ON CONFLICT DO NOTHING
-          RETURNING component_id`, [req.params.id, req.params.buildId, status, req.user.id]);
+          RETURNING component_id`, [req.params.id, req.params.buildId, status, req.user.id, reason || null]);
         await audit(db, req.user.id, req.params.id, systemRow.name, 'update',
           `${systemRow.name}: build "${preview.build.name}" applied — ${rows.length} component${rows.length === 1 ? '' : 's'} added as ${status}`
           + (preview.components.length > rows.length ? `, ${preview.components.length - rows.length} already recorded` : '')

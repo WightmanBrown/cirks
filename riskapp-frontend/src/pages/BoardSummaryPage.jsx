@@ -383,9 +383,10 @@ export function BoardSummaryPage() {
 
             <Panel title="Control quality" helpKey="board.quality">
               <StackedBar of="applicable control objectives" parts={[
-                { label: 'strong (4–5)', value: b.controls.effectiveness[3] + b.controls.effectiveness[4], tone: 'good' },
-                { label: 'adequate (3)', value: b.controls.effectiveness[2], tone: 'warn' },
-                { label: 'weak (1–2)', value: b.controls.effectiveness[0] + b.controls.effectiveness[1], tone: 'bad' },
+                { label: 'resist expert or state-level attackers', value: b.controls.effectiveness[3] + b.controls.effectiveness[4], tone: 'good' },
+                { label: 'resist advanced attackers', value: b.controls.effectiveness[2], tone: 'warn' },
+                { label: 'resist only minimal or intermediate attackers', value: b.controls.effectiveness[0] + b.controls.effectiveness[1], tone: 'bad' },
+                { label: 'supporting', value: b.controls.effectiveness_supporting ?? 0, tone: 'neutral' },
                 { label: 'not rated', value: b.controls.effectiveness_not_rated, tone: 'neutral' },
               ]} />
               <ul className={styles.facts}>

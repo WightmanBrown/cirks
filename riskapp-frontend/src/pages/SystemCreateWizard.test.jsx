@@ -108,9 +108,9 @@ describe('the guided flow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create system' }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/systems/sys1'));
     expect(createSystem).toHaveBeenCalledWith(expect.objectContaining({ name: 'Harbour Booking Server', is_security_system: false, system_pattern: 'S1' }));
-    expect(applySystemBuild).toHaveBeenCalledWith('sys1', 'b1', 'operational');
+    expect(applySystemBuild).toHaveBeenCalledWith('sys1', 'b1', 'operational', { statusReason: undefined });
     expect(linkSystemComponent).toHaveBeenCalledTimes(2);                         // only the answers picked by hand
-    expect(setSystemComponentStatus).toHaveBeenCalledWith('sys1', 'room', 'operational');
+    expect(setSystemComponentStatus).toHaveBeenCalledWith('sys1', 'room', 'operational', undefined);
   });
 
   test('a standard build that follows a pattern brings it: the system follows it, and no other can be chosen', async () => {
@@ -149,12 +149,15 @@ describe('the guided flow', () => {
     fireEvent.change(screen.getByLabelText('Answer for Reached over'), { target: { value: 'net' } });
     next();
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'degraded' } });
+    // Degraded says why (v199): the wizard will not go on without it.
+    fireEvent.change(screen.getByLabelText(/Why are they degraded/), { target: { value: 'Firmware two releases behind' } });
     next();
     fireEvent.click(screen.getByRole('checkbox', { name: /Save this as a standard build/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Create system' }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/systems/sys1'));
     expect(createSystem).toHaveBeenCalledWith(expect.objectContaining({ is_security_system: true, system_pattern: 'S2' }));
     expect(applySystemBuild).not.toHaveBeenCalled();
+    expect(setSystemComponentStatus).toHaveBeenCalledWith('sys1', 'net', 'degraded', 'Firmware two releases behind');
     expect(createArchitectureItem).toHaveBeenCalledWith('builds', { name: 'Harbour Booking Server standard build' });
     expect(addArchitectureComponent).toHaveBeenCalledWith('builds', 'b9', 'components', 'net');
   });

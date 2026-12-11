@@ -98,6 +98,19 @@ const COUNT_SQL = {
     broken.push(`${k} is degraded but is not one of the story's problems`);
   }
   if ([...wanted].every((k) => actual.has(k)) && actual.size === wanted.size) mark(true, `all ${wanted.size} present, and no others`);
+  // …and each one recorded on its system says why (v199). An organisational
+  // component keeps its state on the component, so its rows are not asked.
+  const { rows: unexplained } = await query(`
+    SELECT s.name AS system, c.name AS component
+      FROM system_components sc JOIN systems s ON s.id = sc.system_id
+      JOIN control_components c ON c.id = sc.component_id
+     WHERE sc.status = 'degraded' AND sc.status_reason IS NULL
+       AND COALESCE(c.instantiation::text, '') <> 'organisational'`);
+  for (const r of unexplained) {
+    mark(false, `${key(r.system, r.component)} is degraded with no reason recorded`);
+    broken.push(`${key(r.system, r.component)} is degraded with no reason recorded`);
+  }
+  if (!unexplained.length) mark(true, 'each degraded part on a system says why');
 
   // 3. Named facts: each runs its own SQL from story-promises.js.
   lines.push('Facts the walkthrough relies on');

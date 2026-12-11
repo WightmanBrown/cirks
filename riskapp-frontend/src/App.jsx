@@ -44,6 +44,7 @@ import { SiroCycleSummaryPage } from './pages/SiroCycleSummaryPage';
 import { UnauthorizedPage }  from './pages/UnauthorizedPage';
 import { DashboardPage }     from './pages/DashboardPage';
 import { RiskSummaryPage }      from './pages/RiskSummaryPage';
+import { RiskDifficultyPage } from './pages/RiskDifficultyPage';
 import { RoleHomeRedirect }     from './components/RoleHomeRedirect';
 import { SelectRolePage }       from './pages/SelectRolePage';
 import { MyAccountPage }        from './pages/MyAccountPage';
@@ -73,6 +74,7 @@ import { KnowledgeSearchPage }         from './pages/KnowledgeSearchPage';
 import { GraphExplorerPage }           from './pages/GraphExplorerPage';
 import { StatementOfApplicabilityPage } from './pages/StatementOfApplicabilityPage';
 import { ScopesPage } from './pages/ScopesPage';
+import { ReviewCyclesPage } from './pages/ReviewCyclesPage';
 import { ScopeDetailPage } from './pages/ScopeDetailPage';
 import { ControlSetsSetupPage }         from './pages/ControlSetsSetupPage';
 import { ImpactTableDetailPage }       from './pages/ImpactTableDetailPage';
@@ -161,10 +163,12 @@ export default function App() {
             <Route path="/dashboard"     element={<DashboardPage />} />
             <Route path="/risks/current" element={<RiskSummaryPage view="current" />} />
             <Route path="/risks/future"  element={<RiskSummaryPage view="future" />} />
+            <Route path="/risks/difficulty" element={<RiskDifficultyPage />} />
             <Route path="/risks/:id"     element={<RiskDetailPage />} />
             <Route path="/controls"        element={<ControlLibraryPage />} />
             <Route path="/controls/:id"  element={<ControlDetailPage />} />
             <Route path="/scopes"          element={<ScopesPage />} />
+            <Route path="/review-cycles"   element={<ReviewCyclesPage />} />
             <Route path="/scopes/:id"      element={<ScopeDetailPage />} />
             <Route path="/soa"             element={<StatementOfApplicabilityPage framework="all" />} />
             <Route path="/soa/:framework"  element={<StatementOfApplicabilityPage />} />

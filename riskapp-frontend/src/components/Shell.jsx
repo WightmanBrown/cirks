@@ -44,8 +44,9 @@ import FoldChevron from './FoldChevron';
 // roles: null means "every signed-in person".
 // An entry may appear in two groups (System patterns, Standard builds); the
 // count of hidden entries below counts each page once.
+// No Dashboard entry (owner, 2026-12-08): it is every role's home page and the
+// CIRKS mark opens it, and the room it took pushed a menu off the top bar.
 const NAV_GROUPS = [
-  { label: 'Dashboard', path: '/dashboard', roles: null },
   { label: 'Knowledge', path: '/knowledge', cap: 'knowledge.query' },
 
   {
@@ -53,6 +54,7 @@ const NAV_GROUPS = [
     items: [
       { label: 'Current Risks',        path: '/risks/current',  cap: 'risk_heatmap.read' },
       { label: 'New Risks',            path: '/risks/future',   cap: 'risk_heatmap.read' },
+      { label: 'Attacker Capability',  path: '/risks/difficulty', cap: 'risk_heatmap.read' },
       { label: 'Pending Review',       path: '/risks/pending',  cap: 'governance.review' },
       { label: 'Threats',              path: '/threats',        cap: 'threats.read', full: true },
       { label: 'Security Actions',     path: '/actions',        cap: 'actions.read' },
@@ -63,6 +65,7 @@ const NAV_GROUPS = [
       { type: 'header', label: 'Security Meetings' },
       { label: 'All Meetings',    path: '/meetings',       cap: 'meetings.read' },
       { label: 'Plan Meeting',    path: '/meetings/plan',  cap: 'meetings.write' },
+      { label: 'Review Cycles',   path: '/review-cycles',  cap: 'cycles.manage' },
       { label: 'Acceptance Queue', path: '/acceptance-queue', cap: 'actions.adopt_queue' },
     ],
   },
@@ -94,7 +97,8 @@ const NAV_GROUPS = [
     label: 'Security Controls', dropdown: true,
     items: [
       { label: 'Control Library',            path: '/controls',    cap: 'controls.read', full: true },
-      { label: 'Statement of Applicability', path: '/soa',         cap: 'controls.read', full: true },
+      // In the simple menu too (owner, 2026-12-08): the SoA is read by everyone who decides.
+      { label: 'Statement of Applicability', path: '/soa',         cap: 'controls.read' },
       { label: 'Scopes',                     path: '/scopes',      cap: 'controls.read', full: true },
       { label: 'Policies & documents',       path: '/policies-documents', cap: 'components.read' },
       { label: 'Remediation roll-up',        path: '/remediation', cap: 'actions.read', full: true },
@@ -132,7 +136,7 @@ const NAV_GROUPS = [
   {
     label: 'SIRO', dropdown: true,
     items: [
-      { label: 'Review Cycles', path: '/siro/cycles', cap: 'siro.review' },
+      { label: 'Cycle Approval', path: '/siro/cycles', cap: 'siro.review' },
     ],
   },
 
@@ -285,8 +289,8 @@ export function Shell({ children }) {
     toggle: () => menuMode.setMenuMode(menuMode.simple ? 'full' : 'simple'),
   };
 
-  // Draw one entry of NAV_GROUPS: a plain button, a single-item group shown as
-  // a plain button, a dropdown, or nothing when the person can see none of it.
+  // Draw one entry of NAV_GROUPS: a plain button, a dropdown, or nothing when
+  // the person can see none of it.
   function renderNavGroup(group) {
     if (!group.dropdown) {
       if (group.cap && !hasCapability(group.cap)) return null;
@@ -306,21 +310,10 @@ export function Shell({ children }) {
     const visible = tidyMenu(group.items.filter(itemVisible));
     if (visible.length === 0) return null;
 
-    // One entry left: show it as a plain link with its own label.
-    if (visible.length === 1 && !visible[0].type) {
-      const item = visible[0];
-      const active = location.pathname.startsWith(item.path);
-      return (
-        <button
-          key={group.label}
-          className={active ? styles.navLinkActive : styles.navLink}
-          onClick={() => navigate(item.path, { state: { fromMenu: true } })}
-        >
-          {item.label}
-        </button>
-      );
-    }
-
+    // A group keeps its own name and stays a dropdown however few entries it
+    // has (owner, 2026-12-08): a one-entry group shown as a link named after
+    // that entry made "Policies & documents" look like a top-level menu and
+    // hid where everything else in Security Controls had gone.
     return (
       <DropdownNavItem
         key={group.label}

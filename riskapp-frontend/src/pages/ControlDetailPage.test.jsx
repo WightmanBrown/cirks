@@ -161,13 +161,27 @@ describe('an adopted objective', () => {
 
     await user.click(screen.getByRole('button', { name: 'Edit control' }));
     await user.selectOptions(screen.getByRole('combobox', { name: /Implementation status/ }), 'implemented');
-    await user.click(screen.getByRole('button', { name: /Effectiveness 5/ }));
-    const evidence = screen.getByPlaceholderText(/Evidence for this rating/);
+    await user.click(screen.getByRole('button', { name: /Resists attacks up to State-level \(5\)/ }));
+    const evidence = screen.getByPlaceholderText(/Why: the easiest way round it/);
     await user.clear(evidence);
     await user.type(evidence, 'Pen-tested');
     await user.click(screen.getByRole('button', { name: /Save implementation/ }));
     expect(updateSoaEntry).toHaveBeenCalledWith('c1', { implementation_status: 'implemented', implementation_description: 'Okta for staff; contractors pending' });
     expect(rateControl).toHaveBeenCalledWith('c1', { effectiveness: 5, effectiveness_notes: 'Pen-tested' });
+  });
+
+  test('an objective that resists no attack itself is rated supporting, with its reason', async () => {
+    const user = userEvent.setup();
+    rateControl.mockResolvedValue({ control: { effectiveness: null, effectiveness_supporting: true, effectiveness_notes: 'A policy', status: 'adopted' } });
+    show();
+    await screen.findAllByText('Audited Q3');
+    await user.click(screen.getByRole('button', { name: 'Edit control' }));
+    await user.click(screen.getByRole('button', { name: /n\/a \(supporting\): does not resist attacks itself/ }));
+    const evidence = screen.getByPlaceholderText(/Why: the easiest way round it/);
+    await user.clear(evidence);
+    await user.type(evidence, 'A policy');
+    await user.click(screen.getByRole('button', { name: /Save implementation/ }));
+    expect(rateControl).toHaveBeenCalledWith('c1', { effectiveness: 'supporting', effectiveness_notes: 'A policy' });
   });
 });
 

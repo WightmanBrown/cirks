@@ -3,7 +3,7 @@
 // pages/MyAccountPage.jsx — settings a person changes for themselves.
 //
 // My account: what a person sets for themselves. Today that is the menu choice
-// (simple or full) and two-factor sign-in (H-05, v166). The secret is shown
+// (simple or full), their password (2026-12-09) and two-factor sign-in (H-05, v166). The secret is shown
 // once, to be scanned; CIRKS never shows it again, and switching it on needs a
 // code that proves the app has it.
 //
@@ -15,6 +15,7 @@
 //   setupTotp(), confirmTotp -> POST /auth/totp/setup, /confirm (passed to TwoFactorSetup)
 //   newRecoveryCodes(code)   -> POST /auth/totp/recovery-codes
 //   disableTotp(pw, code)    -> POST /auth/totp/disable
+//   changeOwnPassword(c, n)  -> POST /auth/password            (PasswordChange, below)
 //   the menu choice goes through useMenuMode (GET/PUT /users/me/menu-mode).
 // Built from: Shell, MenuChoice (below), TwoFactorSetup and RecoveryCodes
 // (components/TwoFactorSetup, shared with the sign-in gatekeeper).
@@ -23,7 +24,8 @@ import { Shell } from '../components/Shell';
 import { BackButton } from '../components/BackButton';
 import { HelpDot } from '../components/HelpDot';
 import { useAuth } from '../context/AuthContext';
-import { getTotpStatus, setupTotp, confirmTotp, disableTotp, newRecoveryCodes } from '../api';
+import { getTotpStatus, setupTotp, confirmTotp, disableTotp, newRecoveryCodes, changeOwnPassword } from '../api';
+import { passwordProblem } from '../utils/passwordPolicy';
 import { TwoFactorSetup, RecoveryCodes } from '../components/TwoFactorSetup';
 import { useMenuMode } from '../hooks/useMenuMode';
 import styles from './MyAccountPage.module.css';
@@ -31,6 +33,69 @@ import styles from './MyAccountPage.module.css';
 // The API's own error message from an axios error, or `fallback` when there is
 // none (e.g. the API could not be reached).
 const errorOf = (err, fallback) => err?.response?.data?.error || fallback;
+
+// Change your own password (2026-12-09). No props. The new password is typed
+// twice; the one rule (utils/passwordPolicy.js, mirroring the API's) is
+// checked before the request, and the API checks the current password. On
+// success every other session of the account is ended, and the card says how
+// many. Keeps its own fields, error and message.
+export function PasswordChange() {
+  const [current, setCurrent] = useState('');
+  const [fresh, setFresh]     = useState('');
+  const [again, setAgain]     = useState('');
+  const [busy, setBusy]       = useState(false);
+  const [error, setError]     = useState('');
+  const [message, setMessage] = useState('');
+
+  async function submit(e) {
+    e.preventDefault();
+    setError(''); setMessage('');
+    const problem = passwordProblem(fresh);
+    if (problem) { setError(problem); return; }
+    if (fresh !== again) { setError('The two new passwords are not the same.'); return; }
+    setBusy(true);
+    try {
+      const r = await changeOwnPassword(current, fresh);
+      setCurrent(''); setFresh(''); setAgain('');
+      setMessage(`Your password is changed.${r.other_sessions_ended
+        ? ` ${r.other_sessions_ended === 1 ? 'One other session was' : `${r.other_sessions_ended} other sessions were`} signed out.`
+        : ''}`);
+    } catch (err) {
+      setError(errorOf(err, 'Your password was not changed.'));
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className={styles.card}>
+      <h2 className={styles.cardTitle}>Password <HelpDot k="account.password" placement="bottom" /></h2>
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      {message && <p className={styles.ok} role="status">{message}</p>}
+      <form onSubmit={submit} className={styles.passwordForm}>
+        <label className={styles.passwordField}>
+          <span>Current password</span>
+          <input className={styles.input} type="password" autoComplete="current-password" value={current}
+                 onChange={e => setCurrent(e.target.value)} />
+        </label>
+        <label className={styles.passwordField}>
+          <span>New password <span className={styles.muted}>(at least 12 characters)</span></span>
+          <input className={styles.input} type="password" autoComplete="new-password" value={fresh}
+                 onChange={e => setFresh(e.target.value)} />
+        </label>
+        <label className={styles.passwordField}>
+          <span>New password again</span>
+          <input className={styles.input} type="password" autoComplete="new-password" value={again}
+                 onChange={e => setAgain(e.target.value)} />
+        </label>
+        <div className={styles.row}>
+          <button className={styles.primary} type="submit" disabled={busy || !current || !fresh || !again}>
+            {busy ? 'Changing…' : 'Change password'}
+          </button>
+          <span className={styles.muted}>Anywhere else you are signed in is signed out; this page stays signed in.</span>
+        </div>
+      </form>
+    </section>
+  );
+}
 
 // The simple or full menu (v183). Null = whatever the role's default is.
 // No props. menuMode is what is in force, chosen is what the person picked
@@ -135,6 +200,8 @@ export function MyAccountPage() {
         <p className={styles.muted}>{user?.full_name} · {user?.email}</p>
 
         <MenuChoice />
+
+        <PasswordChange />
 
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>Two-factor sign-in <HelpDot k="account.totp" placement="bottom" /></h2>

@@ -461,7 +461,8 @@ docker compose run --rm tools node riskapp/db/import.js /import
   account is active: people own their risks and actions from the start. When
   someone needs to sign in, find them on **Admin → Account Management** (their
   row says *sign-in locked*), choose **Set password**, and pass the password to
-  them yourself. CIRKS has no "change my password" screen yet.
+  them yourself. They can then change it to one only they know on **My account**
+  (their email address in the top bar).
 - Do not put passwords in the workbook. (A `password` column and a
   `--password` option for everyone exist for training data; a real
   organisation should not use them.)

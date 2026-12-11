@@ -271,6 +271,7 @@ COMMIT;
 -- Source of truth: schema/v63_rbac_capabilities.sql. Regenerate via pg_dump if v63 changes.
 INSERT INTO public.capabilities VALUES ('assets.read', 'assets', 'read', true, 'View information assets');
 INSERT INTO public.capabilities VALUES ('assets.write', 'assets', 'write', true, 'Create/edit assets, ratings and links');
+INSERT INTO public.capabilities VALUES ('assets.rate', 'assets', 'rate', true, 'Rate information assets against the impact tables, and choose which tables (own department)');
 INSERT INTO public.capabilities VALUES ('assets.delete', 'assets', 'delete', true, 'Delete information assets');
 INSERT INTO public.capabilities VALUES ('services.read', 'services', 'read', true, 'View business services');
 INSERT INTO public.capabilities VALUES ('services.write', 'services', 'write', true, 'Create/edit services and links');
@@ -293,6 +294,7 @@ INSERT INTO public.capabilities VALUES ('bil.reputational', 'bil', 'reputational
 INSERT INTO public.capabilities VALUES ('risk_appetite.write', 'risk_appetite', 'write', false, 'Set the organisation''s risk appetite: the score at which a risk must be treated, and how high a risk analyst and a risk owner may accept');
 INSERT INTO public.capabilities VALUES ('controls.import', 'controls', 'import', false, 'Bulk-import controls');
 INSERT INTO public.capabilities VALUES ('scopes.manage', 'scopes', 'manage', false, 'Create scopes and decide which systems are in them');
+INSERT INTO public.capabilities VALUES ('cycles.manage', 'cycles', 'manage', false, 'Create review cycles, change their dates and open them');
 INSERT INTO public.capabilities VALUES ('findings.act', 'findings', 'act', true, 'Raise a security action against an assurance finding (own department for IAM/IAO)');
 INSERT INTO public.capabilities VALUES ('findings.read', 'findings', 'read', true, 'View derived assurance findings (own department for IAM/IAO)');
 INSERT INTO public.capabilities VALUES ('suppliers.read', 'suppliers', 'read', true, 'View suppliers and the relationships with them');
@@ -343,6 +345,7 @@ INSERT INTO public.role_permissions VALUES ('information_asset_manager', 'assets
 INSERT INTO public.role_permissions VALUES ('security_consultant', 'assets.write', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('admin', 'assets.write', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'assets.write', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('information_asset_owner', 'assets.rate', 'own_dept');
 INSERT INTO public.role_permissions VALUES ('admin', 'assets.delete', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'assets.delete', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('admin', 'services.read', 'all_depts');
@@ -422,6 +425,9 @@ INSERT INTO public.role_permissions VALUES ('admin', 'controls.import', 'all_dep
 INSERT INTO public.role_permissions VALUES ('admin', 'scopes.manage', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'scopes.manage', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('siro', 'scopes.manage', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('admin', 'cycles.manage', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('ciso', 'cycles.manage', 'all_depts');
+INSERT INTO public.role_permissions VALUES ('meeting_secretary', 'cycles.manage', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('ciso', 'findings.act', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('risk_analyst', 'findings.act', 'all_depts');
 INSERT INTO public.role_permissions VALUES ('information_asset_manager', 'findings.act', 'own_dept');

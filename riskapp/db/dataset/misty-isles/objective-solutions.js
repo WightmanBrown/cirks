@@ -328,7 +328,11 @@ async function main() {
   // What was recorded, carried over as the part's state on the system
   for (const [sid, name, status] of preserve) {
     await api('POST', `/systems/${sid}/components`, { component_id: compId(name) });
-    await api('PATCH', `/systems/${sid}/components/${compId(name)}`, { status });
+    // Degraded says why (v199): the state came from the objective, as recorded
+    // before it had a security solution.
+    await api('PATCH', `/systems/${sid}/components/${compId(name)}`, status === 'degraded'
+      ? { status, status_reason: 'Carried over: the objective it delivers was recorded as degraded on this system before it had a security solution.' }
+      : { status });
     done.preserved++;
   }
 

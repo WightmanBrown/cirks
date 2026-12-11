@@ -189,7 +189,8 @@ REVOKE INSERT, UPDATE, DELETE ON
 -- API keys, …: every delete route sets is_active) lose DELETE; history it only
 -- adds to (risk_residual_history, security_action_notes) loses UPDATE and
 -- DELETE; single-row settings it only changes (org_config, sod_rules,
--- standards, review_cycles) lose INSERT and DELETE; link tables it only adds and
+-- standards) lose INSERT and DELETE, and review_cycles loses DELETE (the app
+-- creates cycles since v197, but never removes one); link tables it only adds and
 -- removes lose UPDATE. Kept on purpose, because a function with the app's
 -- rights needs them: record_sign_in_failure() adds and prunes sign_in_failures
 -- and starts sign_in_holds (v188); the systems and threats triggers write
@@ -197,8 +198,8 @@ REVOKE INSERT, UPDATE, DELETE ON
 -- security_action_plans row.
 REVOKE DELETE ON
   api_keys, controls, help_keys, impact_table_bil_levels, impact_table_cia_levels,
-  information_assets, refresh_tokens, risk_probability_signals, risks, sign_in_holds, soa_entries,
-  standard_controls, systems, threats, users
+  information_assets, refresh_tokens, review_cycles, risk_probability_signals, risks, sign_in_holds,
+  soa_entries, standard_controls, systems, threats, users
   FROM :"approle";
 REVOKE UPDATE ON
   architecture_rule_pattern_triggers, architecture_rule_triggers, business_service_systems,
@@ -208,7 +209,7 @@ REVOKE UPDATE ON
   supplier_type_objectives, system_assets, system_build_components, system_threats, user_roles
   FROM :"approle";
 REVOKE INSERT, DELETE ON
-  org_config, review_cycles, security_record_settled, sod_rules, standards
+  org_config, security_record_settled, sod_rules, standards
   FROM :"approle";
 REVOKE UPDATE, DELETE ON
   control_mappings, risk_residual_history, security_action_notes, security_action_plans

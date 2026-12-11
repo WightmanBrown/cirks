@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Wightman Brown Limited
 import { useEffect, useRef, useState } from 'react';
+import { chipClass, rawColorClass } from '../utils/riskColors';
 import styles from './RelationDiagram.module.css';
 
 // THE box-and-stick diagram (owner, 2026-11-19; docs/relation-diagrams.md): boxes
@@ -32,15 +33,22 @@ import styles from './RelationDiagram.module.css';
 //          lit: a colour token: the box is outlined and tinted in it, one of
 //          those a chosen box leads to (the solutions of a chosen objective).
 //          faded: drawn faint, not one of them.
+//   node.chips  [{ value, prefix }] coloured 1–5 chips in the box's tag row,
+//          each with an optional word (an asset's C, I and A).
 //   links  [{ from, to, into: 'left' | 'top' | 'bottom', strong, dashed, tone, label, lit, faded }]
 //          lit: a colour token the line is drawn in, heavy and on top, so the
 //          chosen box's lines can be followed through a shared trunk; faded: faint.
 //          label: words written beside the link's last stretch (the value it
 //          carries into the box, e.g. "likelihood 5"); labelAt: 'start' writes it
 //          beside the first stretch, for lines that converge and share the last.
+//          chips: [{ value, prefix }] coloured 1–5 chips written after the label
+//          (the value a line carries, e.g. the highest of C, I and A), each
+//          with an optional word before it.
 //          arrow: false draws the line with no arrowhead (a fan-out that is
 //          a relationship, not a flow).
 //   label  one sentence describing the whole picture, for screen readers.
+//   colGaps  optional: the gap after each column, in px (COL_GAP where not
+//          given), to make room for chips written on the lines between them.
 //
 // CLAUDE.md, RelationDiagram: do not draw another diagram style. Used by the
 // *Diagram components (risk score, system risks, assets, threats, objectives,
@@ -62,10 +70,11 @@ const RADIUS = 8;
 const MIN_SCALE = 0.55;
 
 // boxOf — where a node's box sits: its left/top corner, size and centre.
-const boxOf = (n) => {
+const boxOf = (n, colGaps = []) => {
   const w = n.w ?? BOX_W;
   const h = n.h ?? BOX_H;
-  const x = PAD + n.col * (BOX_W + COL_GAP);
+  let x = PAD + n.col * BOX_W;
+  for (let c = 0; c < n.col; c += 1) x += colGaps[c] ?? COL_GAP;
   // A box sits centred on its row's line, so boxes of different heights on the
   // same row share a centre line and a link between them runs straight.
   const cy = PAD + BOX_H / 2 + n.row * ROW_PITCH;
@@ -136,8 +145,8 @@ function useFitScale(width) {
 function labelAt(points, at) {
   const [x1, y1] = at === 'start' ? points[0] : points[points.length - 2];
   const [x2, y2] = at === 'start' ? points[1] : points[points.length - 1];
-  if (Math.abs(x1 - x2) < 0.5) return { left: x2 + 8, top: (y1 + y2) / 2 - 9, transform: 'none' };
-  return { left: (x1 + x2) / 2, top: y2 - 22, transform: 'translateX(-50%)' };
+  if (Math.abs(x1 - x2) < 0.5) return { left: x2 + 8, top: (y1 + y2) / 2, transform: 'translateY(-50%)' };
+  return { left: (x1 + x2) / 2, top: y2 - 4, transform: 'translate(-50%, -100%)' };
 }
 
 // Box — one node: a button when it has onClick (so it is reachable by keyboard),
@@ -154,16 +163,18 @@ function Box({ node, box }) {
   const lit = node.lit ? { borderColor: node.lit, background: `color-mix(in srgb, ${node.lit} 12%, var(--bg-elevated))` } : {};
   const style = { left: box.x, top: box.y, width: box.w, height: box.h, ...stripe, ...lit };
   const content = node.render ? node.render() : (<>
-    {(node.tag || node.badge) && (
+    {(node.tag || node.badge || node.chips) && (
       <span className={styles.tagRow}>
         {node.tag && <span className={styles.tag}>{node.tag}</span>}
         {node.badge && <span className={styles.badge}>{node.badge}</span>}
+        {node.chips && <span className={styles.boxChips}><ValueChips chips={node.chips} /></span>}
       </span>
     )}
     <b className={styles.title}>{node.title}</b>
     {node.detail && <span className={`${styles.detail} ${node.detailLines === 2 ? styles.detail2 : ''}`}>{node.detail}</span>}
   </>);
-  const name = node.ariaLabel || [node.tag, node.title, node.detail].filter(Boolean).join(': ');
+  const chipWords = node.chips && node.chips.map((c) => `${c.prefix ?? ''}${c.value ?? '–'}`).join(' ');
+  const name = node.ariaLabel || [node.tag, chipWords, node.title, node.detail].filter(Boolean).join(': ');
   return node.onClick ? (
     <button type="button" className={`${cls} ${styles.clickable}`} style={style} onClick={node.onClick}
       aria-label={name} title={name} data-node={node.id}
@@ -177,8 +188,19 @@ function Box({ node, box }) {
 // and writes the link labels on top. The whole stage is drawn at full size and
 // scaled with a CSS transform; the outer figure is sized to the scaled result
 // so the page flows round it correctly.
-export function RelationDiagram({ nodes, links = [], label }) {
-  const boxes = Object.fromEntries(nodes.map((n) => [n.id, boxOf(n)]));
+// ValueChips — coloured 1–5 chips, each after its word: on a line (the value it
+// carries) or in a box's tag row (node.chips, e.g. an asset's C, I and A).
+function ValueChips({ chips }) {
+  return chips.filter((c) => c.value != null).map((c, i) => (
+    <span key={i} className={styles.linkChip}>
+      {c.prefix && <span>{c.prefix}</span>}
+      <span className={`${chipClass()} ${rawColorClass(c.value)}`}>{c.value}</span>
+    </span>
+  ));
+}
+
+export function RelationDiagram({ nodes, links = [], label, colGaps = [] }) {
+  const boxes = Object.fromEntries(nodes.map((n) => [n.id, boxOf(n, colGaps)]));
   const width = Math.max(...nodes.map((n) => boxes[n.id].x + boxes[n.id].w)) + PAD;
   const height = Math.max(...nodes.map((n) => boxes[n.id].y + boxes[n.id].h)) + PAD;
   const [ref, scale] = useFitScale(width);
@@ -213,9 +235,12 @@ export function RelationDiagram({ nodes, links = [], label }) {
             ))}
           </svg>
           {nodes.map((n) => <Box key={n.id} node={n} box={boxes[n.id]} />)}
-          {links.filter((l) => l.label && boxes[l.from] && boxes[l.to]).map((l) => (
+          {links.filter((l) => (l.label || l.chips?.length) && boxes[l.from] && boxes[l.to]).map((l) => (
             <span key={`label-${l.from}-${l.to}`} className={styles.linkLabel} aria-hidden="true"
-              style={{ ...labelAt(routeOf(boxes[l.from], boxes[l.to], l.into), l.labelAt), ...(l.faded ? { opacity: 0.3 } : {}) }}>{l.label}</span>
+              style={{ ...labelAt(routeOf(boxes[l.from], boxes[l.to], l.into), l.labelAt), ...(l.faded ? { opacity: 0.3 } : {}) }}>
+              {l.label && <span>{l.label}</span>}
+              {l.chips && <ValueChips chips={l.chips} />}
+            </span>
           ))}
         </div>
       </figure>

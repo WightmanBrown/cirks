@@ -310,6 +310,9 @@ router.get('/:id', canView, async (req, res, next) => {
         -- v137: an organisational component reads the catalogue's state here,
         -- the same on every system — its recorded row's own status is not used.
         sc.status AS system_status, sc.role, sc.added_at, sc.via AS delivered_via,
+        -- v199: why it is in that state here, who said so and when (a part
+        -- recorded on this system; an organisational one has none here).
+        x.status_reason, x.status_set_at, su.full_name AS status_set_by_name,
         -- Recorded on this system (a row in system_components), as opposed to an
         -- organisation-wide component only IMPLIED here by a control (v137). A
         -- recorded one — the system's network zone, its server room — is the
@@ -328,6 +331,9 @@ router.get('/:id', canView, async (req, res, next) => {
         ) AS via_control
       FROM v_component_presence sc
       JOIN control_components cc ON cc.id = sc.component_id
+      LEFT JOIN system_components x ON x.system_id = $1 AND x.component_id = cc.id
+                                   AND COALESCE(cc.instantiation::text, '') <> 'organisational'
+      LEFT JOIN users su ON su.id = x.status_set_by
       WHERE sc.system_id = $1
       ORDER BY cc.component_type, cc.name
     `, [req.params.id]);
@@ -685,7 +691,7 @@ router.get('/:id/controls', canView, async (req, res, next) => {
       SELECT c.id, c.title, c.control_type, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS objective_status,
              (SELECT vcr.framework FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework,
              (SELECT vcr.framework_ref FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework_ref,
-             c.effectiveness AS maturity, c.delivery, sc.status, sc.provenance, sc.created_at
+             c.effectiveness AS maturity, c.effectiveness_supporting AS maturity_supporting, c.delivery, sc.status, sc.provenance, sc.created_at
       FROM system_controls sc
       JOIN controls c ON c.id = sc.control_id
       WHERE sc.system_id = $1
@@ -863,16 +869,23 @@ router.patch('/:id/controls/:cid', canCreate, async (req, res, next) => {
 // A component has no 'not_applicable' (see the comment inside the handler).
 const COMPONENT_STATUSES = SYSTEM_ELEMENT_STATUSES.filter(s => s !== 'not_applicable');
 
-// Set the status of a component on this system.
-// Params: id (system), cid (component). Body: status (not 'not_applicable').
+// Set the status of a component on this system, with why (v199).
+// Params: id (system), cid (component). Body: status (not 'not_applicable'),
+//   status_reason (required for degraded, optional otherwise, up to 1000
+//   characters; a state set without one clears the old reason, so it never
+//   outlives the state it explained). Records who set it and when.
 // Returns: 204.
-// Errors: 400 bad status; 409 for a component that exists once for the
+// Errors: 400 bad status, or degraded with no reason; 409 for a component that exists once for the
 //   organisation (its status lives on the component itself); 404 the
 //   component is not recorded on this system; 403/404 seat check.
 router.patch('/:id/components/:cid', canCreate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'systems', id: req.params.id });
     const { status } = req.body;
+    const reason = typeof req.body.status_reason === 'string' ? req.body.status_reason.trim() : '';
+    if (req.body.status_reason != null && typeof req.body.status_reason !== 'string') {
+      return res.status(400).json({ error: 'status_reason must be text.' });
+    }
     // Components share the enum but not the concept: excluding one would need a
     // reason column of its own, and the case has not come up. Refuse it here
     // rather than silently accept an unexplained exclusion.
@@ -887,10 +900,20 @@ router.patch('/:id/components/:cid', canCreate, async (req, res, next) => {
       return res.status(409).json({
         error: 'This component exists once for the organisation — set its status on the component, not per system.' });
     }
+    // Degraded moves objectives and risks, and nobody can act on it without
+    // knowing what is wrong: say why (v199).
+    if (status === 'degraded' && !reason) {
+      return res.status(400).json({ error: 'Say why the component is degraded on this system.' });
+    }
+    if (reason.length > 1000) {
+      return res.status(400).json({ error: 'The reason is too long (at most 1000 characters).' });
+    }
     const { rowCount } = await query(
-      `UPDATE system_components SET status = $1::system_element_status
+      `UPDATE system_components
+          SET status = $1::system_element_status, status_reason = $4,
+              status_set_by = $5, status_set_at = now()
         WHERE system_id = $2 AND component_id = $3`,
-      [status, req.params.id, req.params.cid]
+      [status, req.params.id, req.params.cid, reason || null, req.user.id]
     );
     if (!rowCount) return res.status(404).json({ error: 'Component is not on this system.' });
     res.status(204).end();

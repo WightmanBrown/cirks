@@ -16,9 +16,23 @@ describe('About this risk as a picture', () => {
     const { nodes, links } = aboutRiskNodes(RISK, undefined, new Date('2026-12-01'));
     expect(nodes.filter((n) => n.id.startsWith('a-a')).map((n) => n.title)).toEqual(['Asset 5', 'Asset 4', 'Asset 3', 'Asset 2']);
     expect(nodes.find((n) => n.id === 'a-more').title).toBe('2 more');
-    expect(nodes.find((n) => n.id === 'system').tag).toBe('System · C5 I3 A2');
+    expect(nodes.find((n) => n.id === 'system').tag).toBe('System');
     expect(links).toContainEqual({ from: 'threat', to: 'risk', into: 'bottom', label: 'against' });
     expect(links).toContainEqual({ from: 'risk', to: 'owner' });
+  });
+
+  test('the boxes carry C, I and A as chips; each line only the highest', () => {
+    const { nodes, links } = aboutRiskNodes({ ...RISK, system_assets: [{ id: 'x', name: 'X', c: 2, i: null, a: 4 }] });
+    const words = (chips) => chips.map((c) => `${c.prefix ?? ''}${c.value ?? '–'}`).join(' ');
+    expect(words(nodes.find((n) => n.id === 'a-x').chips)).toBe('C2 I– A4');
+    expect(words(nodes.find((n) => n.id === 'system').chips)).toBe('C5 I3 A2');
+    expect(words(links.find((l) => l.from === 'a-x').chips)).toBe('4');
+    expect(words(links.find((l) => l.from === 'system').chips)).toBe('5');
+  });
+
+  test('an asset with nothing rated sends no chip down its line', () => {
+    const { links } = aboutRiskNodes({ ...RISK, system_assets: [{ id: 'y', name: 'Y', c: null, i: null, a: null }] });
+    expect(links.find((l) => l.from === 'a-y').chips).toBeUndefined();
   });
 
   test('an overdue review and a missing owner are said in words', () => {

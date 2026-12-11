@@ -30,7 +30,7 @@ describe('Risks on this system as a picture', () => {
     expect(nodes.find((n) => n.id === 'threat')).toBeUndefined();
     expect(nodes.find((n) => n.id === 'o-o1').col).toBe(2);
     expect(nodes.find((n) => n.id === 'grid').col).toBe(4);
-    expect(links).toContainEqual({ from: 'r-r2', to: 'o-o1', arrow: false, dashed: false });
+    expect(links).toContainEqual(expect.objectContaining({ from: 'r-r2', to: 'o-o1', arrow: false, dashed: false }));
     // Lined up with the chosen risk: its objectives start on its row.
     expect(nodes.find((n) => n.id === 'o-o1').row).toBe(1);
   });

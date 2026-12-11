@@ -40,6 +40,10 @@ const REPORTS = [
     body: 'Everything CIRKS cannot yet measure, organisation-wide: objectives whose effect nobody has judged, threats not assessed, systems with no threat or no information, unrated assets and controls, risks past review. Each with who can put it right.',
   },
   {
+    path: '/risks/difficulty', cap: 'risk_heatmap.read', title: 'How capable would an attacker have to be?',
+    body: 'The current risks read by difficulty rather than frequency: for each, the least capable attacker who could succeed today and after the planned work, from Minimal to State-level. The same likelihood value, read the second way; nothing new is judged.',
+  },
+  {
     path: '/reporting/owners', cap: 'reports.read', title: 'Who owns what',
     body: 'When it goes wrong, whose is it? Each person\u2019s accountabilities (risks, systems, assets, services, suppliers) and responsibilities (actions, objectives, documents, findings), what needs them now, and where nobody is named: no owner, an inactive owner, risks falling to the SIRO.',
   },

@@ -153,7 +153,7 @@ export default {
 
   // DepartmentsPage, DepartmentDetailPage
   'departments.title': { title: 'Organisation', body: 'The organisation’s departments. A department owns systems, information assets and business services, and owns the risks on its systems. The person answerable for those risks is the department’s information asset owner (IAO), or the SIRO where it has none.' },
-  'departments.new_modal': { title: 'New department', body: 'Add a department with its name, description and owner. Its information asset owner and manager are set by giving people those roles in this department, under user administration.' },
+  'departments.new_modal': { title: 'New department', body: 'Add a department with its name and description. Its owner (the Information Asset Owner) and manager are not typed in here: give people those roles and this department on Account Management. Until it has an owner, the SIRO stands in as owner of its risks.' },
   'departments.col.iao': { title: 'Owner (IAO)', body: 'The active people in this department who hold the information asset owner role. “No IAO” means nobody does, so its risks fall to the SIRO and new systems and assets have no owner.' },
   'departments.col.iam': { title: 'Manager (IAM)', body: 'The active people in this department who hold the information asset manager role, and look after its records day to day.' },
   'departments.col.assets': { title: 'Assets', body: 'How many information assets the department owns.' },
@@ -162,7 +162,7 @@ export default {
   'departments.col.impact_tables': { title: 'Impact tables', body: 'How many impact tables belong to this department alone. Organisation-wide tables are not counted.' },
   'departments.col.active_risks': { title: 'Active risks', body: 'How many active risks there are on the department’s systems. The department owns these risks.' },
   'department_detail.title': { title: 'Department', body: 'One department: its people and the systems, information assets and business services it owns, with roll-up counts. It owns the risks on its systems.' },
-  'department_detail.edit_modal': { title: 'Edit department', body: 'Change the department’s name, description and owner.' },
+  'department_detail.edit_modal': { title: 'Edit department', body: 'Change the department’s name and description. Its owner is whoever has the Information Asset Owner role and this department on Account Management.' },
   'department_detail.people': { title: 'People', body: 'Everyone whose account belongs to this department, with their role. Information asset owners and managers here are the ones accountable for its records.' },
   'department_detail.col.person': { title: 'Name', body: 'The person’s full name.' },
   'department_detail.col.status': { title: 'Status', body: 'Whether the account is active. An inactive account cannot sign in and is not counted as the department’s IAO or IAM.' },

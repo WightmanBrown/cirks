@@ -226,7 +226,7 @@ async function fetchSoaRows(view = ALL_VIEW) {
       -- vcs.status is the objective's derived lifecycle status (v124).
       SELECT c.id AS control_id, 'control'::text AS entry_kind, c.title, c.description, vcs.status, c.reference_code,
              c.subject, vcr.framework AS reference_framework,
-             c.effectiveness, c.effectiveness_notes, c.rated_at, ru.full_name AS rated_by_name, c.delivery,
+             c.effectiveness, c.effectiveness_supporting, c.effectiveness_notes, c.rated_at, ru.full_name AS rated_by_name, c.delivery,
              COALESCE(se.applicable, FALSE)                        AS applicable,
              COALESCE(se.drivers, '{}')                            AS drivers,
              se.justification,

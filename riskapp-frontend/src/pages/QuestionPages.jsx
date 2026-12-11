@@ -14,7 +14,7 @@
 // (Work and Changes; Quality and Standard pass byDepartment={false} and are
 // organisation-wide only). The API checks again. The body of each page is
 // its own component (QualityQuestion, StandardQuestion, WorkQuestion,
-// ChangesQuestion), with a CompletenessRing summary on two of them.
+// ChangesQuestion), with a summary picture on two of them (a rating spread on quality, a CompletenessRing on the standard).
 // The chosen tab, filter, standard and period live in the address (query
 // string, via useUrlState), so a view can be bookmarked or linked to and
 // Back returns to it.
@@ -24,12 +24,15 @@ import { getQualityQuestion, getReportStandards, getStandardQuestion, getWorkQue
 import { useUrlState } from '../hooks/useUrlState';
 import { QuestionPage, QuestionTabs } from '../components/QuestionPage';
 import { CompletenessRing } from '../components/CompletenessRing';
-import { QualityQuestion } from '../components/QualityQuestion';
+import { QualityQuestion, hasRating } from '../components/QualityQuestion';
+import { ResistanceChip } from '../components/ResistanceChip';
+import { HelpDot } from '../components/HelpDot';
 import { StandardQuestion } from '../components/StandardQuestion';
 import { WorkQuestion } from '../components/WorkQuestion';
 import { ChangesQuestion } from '../components/ChangesQuestion';
 import styles from './BoardSummaryPage.module.css';
 import own from './CoverageQuestionPage.module.css';
+import { chipClass, chipWordClass, maturityColorClass } from '../utils/riskColors';
 
 // The remaining question pages (docs/insights-drilldown.md step 3): control
 // quality, meeting a standard, work in progress, what changed. Each is the
@@ -41,37 +44,71 @@ const pick = (value, tabs, fallback) => (tabs.some(([k]) => k === value) ? value
 // plural(2, 'item') → "2 items".
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// RatingSpread — how many objectives sit at each rating, as columns in rating
+// order (not rated, 1 … 5, supporting), each bar in its rating chip's colour
+// with the chip beneath. Replaced a strong/adequate/weak ring: the scale has no
+// threshold, so nothing here is coloured as good or bad (owner, 2026-12-09).
+function RatingSpread({ objectives }) {
+  const cols = [['not_rated', { value: null }, own.spreadNone], ...[1, 2, 3, 4, 5].map((v) => [String(v), { value: v }, own[`spread${v}`]]),
+    ['supporting', { supporting: true }, null]];
+  const counts = cols.map(([k]) => objectives.filter((o) => hasRating(o, k)).length);
+  // Supporting objectives resist no attack, so they are counted apart, without
+  // a bar; the bars are scaled over the others, or 91 supporting would flatten them.
+  const most = Math.max(1, ...counts.slice(0, -1));
+  return (
+    <figure className={own.spread} aria-label={`Objectives by rating: ${cols.map(([k], i) => `${k === 'not_rated' ? 'not rated' : k} ${counts[i]}`).join(', ')}`}>
+      <figcaption className={own.spreadTitle}>Objectives by rating <HelpDot k="quality.spread" /></figcaption>
+      <div className={own.spreadCols} aria-hidden="true">
+        {cols.map(([k, chip, cls], i) => (
+          <div key={k} className={`${own.spreadCol} ${k === 'supporting' ? own.spreadApart : ''}`}>
+            <span className={own.spreadCount}>{counts[i]}</span>
+            {k === 'supporting' ? <span className={own.spreadNoTrack} /> : <span className={own.spreadTrack}><span className={cls} style={{ height: `${(counts[i] / most) * 100}%` }} /></span>}
+            <ResistanceChip {...chip} variant="number" />
+          </div>
+        ))}
+      </div>
+    </figure>
+  );
+}
+
 // Control quality: each applicable control objective's effectiveness rating,
-// by objective or by who rates them. Address keys: ?by= (tab), ?band= (rating
-// filter on the objective tab; '' shows every rating).
+// by objective or by who rates them. Address keys: ?by= (tab), ?rating= (rating
+// filter on the objective tab: 1-5, not_rated or supporting; '' shows every rating).
 export function QualityQuestionPage() {
   const TABS = [['objective', 'By control objective'], ['owner', 'Who rates them']];
-  const BANDS = [['', 'Every rating'], ['weak', 'Weak'], ['not_rated', 'Not rated'], ['adequate', 'Adequate'], ['strong', 'Strong']];
+  // One button per rating, in rating order, lowest first (owner, 2026-12-09):
+  // not rated, the five levels an objective resists attacks up to, supporting.
+  // Each button IS the rating chip (ResistanceChip), with its count beside it.
+  // No grouping into weak or strong: the scale has no threshold
+  // (docs/attacker-capability.md).
+  const RATINGS = [['', null], ['not_rated', { value: null }],
+    ...[1, 2, 3, 4, 5].map((v) => [String(v), { value: v }]), ['supporting', { supporting: true }]];
   const [by, setBy] = useUrlState('by', 'objective');
-  const [band, setBand] = useUrlState('band', '');
+  const [rated, setRated] = useUrlState('rating', '');
   const tab = pick(by, TABS, 'objective');
+  const rating = pick(rated, RATINGS, '');
   return (
     <QuestionPage title="Control quality" helpKey="quality.title" byDepartment={false} feature="see control quality"
-      intro="How well each applicable control objective is judged to work, weak and not rated first, with the high risks leaning on it."
+      intro="How capable an attacker each applicable control objective is judged to resist, not rated and lowest rated first, with the high risks leaning on it. Supporting objectives, which resist no attack themselves, are counted apart."
       load={() => getQualityQuestion()}>
       {(r) => <>
         <div className={own.top}>
-          <CompletenessRing size={88} complete={r.totals.strong} partial={r.totals.adequate} missing={r.totals.weak + r.totals.not_rated}
-            labels={{ complete: 'strong', partial: 'adequate', missing: 'weak or not rated' }} of="applicable control objectives" />
+          <RatingSpread objectives={r.objectives} />
           <div className={own.controls}>
             <QuestionTabs tabs={TABS} value={tab} onChange={setBy} />
             {tab === 'objective' && (
-              <div className={own.tabs} role="group" aria-label="Rating">
-                {BANDS.map(([k, label]) => (
-                  <button key={k || 'all'} type="button" aria-pressed={band === k} className={band === k ? own.on : own.off} onClick={() => setBand(k)}>
-                    {label}{k ? ` (${r.totals[k]})` : ''}
+              <div className={own.chipButtons} role="group" aria-label="Resists attacks up to">
+                {RATINGS.map(([k, chip]) => (
+                  <button key={k || 'all'} type="button" aria-pressed={rating === k} className={`${own.chipBtn} ${rating === k ? own.chipOn : ''}`} onClick={() => setRated(k)}>
+                    {chip ? <ResistanceChip {...chip} /> : <span className={`${chipClass()} ${chipWordClass()} ${maturityColorClass(null)}`}>Every rating</span>}
+                    <span className={own.chipCount}>{k ? r.objectives.filter((o) => hasRating(o, k)).length : r.objectives.length}</span>
                   </button>
                 ))}
               </div>
             )}
           </div>
         </div>
-        <QualityQuestion data={r} by={tab} band={band} />
+        <QualityQuestion data={r} by={tab} rating={rating} />
       </>}
     </QuestionPage>
   );

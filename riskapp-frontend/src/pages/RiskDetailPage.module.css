@@ -485,11 +485,18 @@
 }
 
 .residualSplitRight {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
+  gap: 16px;
   padding-top: 4px;
+}
+
+/* The scale key under the expert view's four grids. */
+.scaleKeyBelow {
+  margin-top: 12px;
 }
 
 .residualScoreInline {
@@ -2884,3 +2891,5 @@ button.notSelectedChip { cursor: pointer; }
 .tcCompTone_warn { border-top-color: var(--amber); border-right-color: var(--amber); border-bottom-color: var(--amber); }
 .tcCompTone_bad { border-style: dashed; border-left-style: solid;
   border-top-color: var(--red); border-right-color: var(--red); border-bottom-color: var(--red); }
+.tcCompReason { flex: 1 0 100%; }
+.tcComp:has(.tcCompReason) { flex-wrap: wrap; }

@@ -96,12 +96,14 @@ import SharedComponentChip, { isShared as isSharedComponent } from '../component
 import filterStyles from '../components/DepartmentScopeFilter.module.css';
 import { ComponentRecordFindingBanner } from '../components/FindingBanner';
 import { deliverySentence } from '../utils/deliveryPatterns';
+import { resistanceWord } from '../utils/ratingScale';
 import { DeliveryChip } from '../components/DeliveryChip';
 import { ComponentModal } from '../components/ComponentModal';
 import { PatternAdoptionPanel } from '../components/SystemPatternAdoption';
 import { SystemSecuritySolutions, triggeredSolutions } from '../components/SystemSecuritySolutions';
 import { SystemPatternSection } from '../components/SystemPatternSection';
 import { TypeBadge } from '../components/ComponentPill';
+import { useDegradedReason, DegradedReason } from '../components/DegradedReasonDialog';
 
 // Roles that may edit a system (before the department seat check), and roles
 // that may deactivate one. Role lists, not capability checks: they match the
@@ -148,6 +150,8 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
   const [security, setSecurity] = useState(null);
   const [adopt,    setAdopt]    = useState(null);   // { builds, component } while a pattern is offered
   const [notice,   setNotice]   = useState('');
+  // Degraded needs a reason (v199): asked before the state is saved.
+  const { askWhyDegraded, reasonDialog } = useDegradedReason();
 
   useEffect(() => {
     getArchitecture().then(a => setBuilds(a.builds || [])).catch(() => setBuilds([]));
@@ -266,11 +270,24 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
   // and stating its health in one go, rather than linking and leaving it at the
   // column default `unknown` — which would make it a mandatory remediation
   // candidate on every risk for this system.
+  // A component's name, for the question asked when it is marked degraded.
+  function componentName(componentId) {
+    const all = [...(system.components || []), ...(system.expected_components || []),
+                 ...(security?.solutions || []).flatMap(x => x.parts || [])];
+    const c = all.find(x => (x.component_id || x.id) === componentId);
+    return c?.component_name || c?.name || 'this component';
+  }
+
   async function handleRecord(componentId, status) {
     setLinkError('');
+    let reason;
+    if (status === 'degraded') {
+      reason = await askWhyDegraded(componentName(componentId));
+      if (reason == null) return;
+    }
     try {
       await linkSystemComponent(system.id, componentId);
-      await setSystemComponentStatus(system.id, componentId, status);
+      await setSystemComponentStatus(system.id, componentId, status, reason);
       onRefresh();
     } catch (err) {
       setLinkError(err.response?.data?.error || 'Could not record this component.');
@@ -282,9 +299,14 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
   // refuses one). Returns whether it was saved.
   async function handleAnswer(componentId, status) {
     setLinkError('');
+    let reason;
+    if (status === 'degraded') {
+      reason = await askWhyDegraded(componentName(componentId));
+      if (reason == null) return false;
+    }
     try {
       await linkSystemComponent(system.id, componentId);
-      if (status) await setSystemComponentStatus(system.id, componentId, status);
+      if (status) await setSystemComponentStatus(system.id, componentId, status, reason);
       onRefresh();
       return true;
     } catch (err) {
@@ -295,6 +317,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
 
   return (
     <div className={styles.ppitfSection}>
+      {reasonDialog}
       {linkError && <p className={styles.linkError}>{linkError}</p>}
 
       <h3 className={styles.tabSectionTitle}>Architecture components <HelpDot k="system_detail.architecture_components" placement="bottom" /></h3>
@@ -416,6 +439,7 @@ function ComponentsTab({ system, canEdit, onRefresh }) {
                 <div className={styles.componentCardLeft}>
                   <div className={styles.componentName}>{c.name}</div>
                   {c.role && <div className={styles.componentRole}>{c.role}</div>}
+                  {!isSharedComponent(c) && c.system_status === 'degraded' && <DegradedReason part={c} />}
                 </div>
                 {isSharedComponent(c)
                   ? <SharedComponentChip component={c} />
@@ -949,7 +973,7 @@ function ControlsTab({ system, canEdit, onRefresh }) {
             )}
             {!c.unrecorded && (
               <span className={styles.componentStatus}>
-                {c.maturity != null ? `maturity ${c.maturity}` : 'not rated'}
+                {c.maturity_supporting ? 'n/a (supporting)' : c.maturity != null ? `resists ${resistanceWord(c.maturity)}` : 'not rated'}
               </span>
             )}
             {canEdit && !c.unrecorded && (

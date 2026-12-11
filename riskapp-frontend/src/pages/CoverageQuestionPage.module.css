@@ -8,3 +8,26 @@
 .picker select { font: inherit; font-size: 13px; }
 .controls { display: flex; flex-direction: column; gap: 10px; align-items: flex-end; flex: 1; min-width: 260px; }
 @media (max-width: 700px) { .controls { align-items: flex-start; } }
+/* Control quality: each rating filter is the rating chip itself, its count beside it. */
+.chipButtons { display: flex; flex-wrap: wrap; gap: 6px; }
+.chipBtn { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 3px; background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer; color: var(--text-secondary); font: inherit; }
+.chipBtn:hover { border-color: var(--border); }
+.chipOn { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text-primary); }
+.chipCount { font-family: var(--font-mono); font-size: var(--text-xs); }
+.chipBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Control quality: objectives by rating, a column a rating in the chips' colours. */
+.spread { margin: 0; }
+.spreadTitle { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+.spreadCols { display: flex; gap: 10px; align-items: flex-end; }
+.spreadCol { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.spreadCount { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-secondary); }
+.spreadTrack { display: flex; align-items: flex-end; width: 22px; height: 64px; background: var(--bg-inset); border-radius: 3px; }
+.spreadTrack > span { display: block; width: 100%; border-radius: 3px; min-height: 0; }
+.spreadNone { background: var(--text-muted); }
+.spread1 { background: var(--maturity-1-fg); }
+.spread2 { background: var(--maturity-2-fg); }
+.spread3 { background: var(--maturity-3-fg); }
+.spread4 { background: var(--maturity-4-fg); }
+.spread5 { background: var(--maturity-5-fg); }
+.spreadApart { margin-left: 8px; padding-left: 14px; border-left: 1px dashed var(--border); }
+.spreadNoTrack { display: block; height: 64px; }

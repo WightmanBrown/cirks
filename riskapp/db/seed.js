@@ -48,6 +48,7 @@ const path = require('path');
 const { pool } = require('../src/db/pool');
 const capabilityDefaults = require('../src/auth/capabilityDefaults');
 const { loadCirksObjectives } = require('./seed/cirksObjectives');
+const { loadCafMappings } = require('./seed/cafMappings');
 const { loadStarterThreats } = require('./seed/starterLibrary');
 
 const SEED_DIR = path.join(__dirname, 'seed');
@@ -138,6 +139,11 @@ async function main() {
     console.log(`[seed] NIST CSF 2.0 reference ensured (${await count(client,
       `SELECT count(*) n FROM standard_controls sc JOIN standards s ON s.id = sc.standard_id WHERE s.code = 'nist_csf'`)} requirements).`);
 
+    // ── NCSC CAF 4.0, a reporting set: its outcomes, on every boot (v200) ────
+    await client.query(readSql('ncsc_caf_reference.sql'));
+    console.log(`[seed] NCSC CAF 4.0 reference ensured (${await count(client,
+      `SELECT count(*) n FROM standard_controls sc JOIN standards s ON s.id = sc.standard_id WHERE s.code = 'ncsc_caf'`)} contributing outcomes).`);
+
     // ── The CIRKS control objectives (only when no objectives exist) ─────────
     // The library CIRKS ships since v1.1, with ISO 27001, CIS v8.1 and NIST CSF
     // mapped onto it (db/seed/cirksObjectives.js). An install whose library is
@@ -166,6 +172,15 @@ async function main() {
     } else {
       console.log(`[seed] control objectives already present (${controlCount}) — library left untouched.`);
     }
+
+    // ── The CAF mapped onto the CIRKS objectives: once, on any install ──────
+    // Loads the first time the CAF has no mappings and the library holds the
+    // CIRKS objectives, so an existing install gains the CAF on upgrade; after
+    // that the mappings are the organisation's (db/seed/cafMappings.js).
+    const caf = await loadCafMappings(client);
+    console.log(caf
+      ? `[seed] NCSC CAF mapped onto the CIRKS objectives (${caf.mappings} mappings).`
+      : '[seed] NCSC CAF mappings already present, or no CIRKS objectives to map — left untouched.');
 
     console.log('[seed] done.');
   } finally {

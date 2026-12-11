@@ -93,6 +93,7 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
   const [preview, setPreview] = useState(null);
   const [view,    setView]    = useState('picture');
   const [status,  setStatus]  = useState('');
+  const [statusReason, setStatusReason] = useState('');   // why, when degraded (v199)
   const [confirmed, setConfirmed] = useState(false);
   const [takePattern, setTakePattern] = useState(false);
   const [busy,    setBusy]    = useState(false);
@@ -139,6 +140,7 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
       onAdopted(await applySystemBuild(systemId, build.id, status, {
         confirmOverlap: overlaps.length > 0 && confirmed,
         setPattern: pattern?.state === 'offer' && takePattern,
+        statusReason: status === 'degraded' ? statusReason.trim() : undefined,
       }), build);
     } catch (err) {
       const d = err?.response?.data;
@@ -224,6 +226,12 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
             <option value="missing">Missing: should be here, not yet in place</option>
             <option value="unknown">Unknown: nobody has checked</option>
           </select>
+          {status === 'degraded' && (
+            <textarea className={styles.select} rows={2} maxLength={1000} value={statusReason}
+                      aria-label="Why they are degraded (required)"
+                      placeholder="Why are they degraded? (required) What is wrong, so the people deciding what to do know."
+                      onChange={e => setStatusReason(e.target.value)} />
+          )}
           {cand && cand.pairs > 0 && (
             <span className={status && status !== 'operational' ? styles.warn : styles.hint}>
               Recorded as anything but operational, {plural(cand.components, 'of them becomes', 'of them become')} remediation
@@ -287,7 +295,7 @@ export function PatternAdoptionPanel({ systemId, builds, component, onAddOnly, o
       <div className={styles.row}>
         {component && <button type="button" className={styles.secondary} onClick={() => onAddOnly(component)}>Add {component.name} only</button>}
         {adding > 0 && !mismatch && (
-          <button type="button" className={styles.primary} disabled={!status || needsConfirm || busy} onClick={adopt}
+          <button type="button" className={styles.primary} disabled={!status || (status === 'degraded' && !statusReason.trim()) || needsConfirm || busy} onClick={adopt}
             title={!status ? 'Choose the state of the components first' : needsConfirm ? 'Confirm the second answer first' : undefined}>
             {busy ? 'Adopting…' : `Adopt the standard build (adds ${plural(adding, 'component')})`}
           </button>

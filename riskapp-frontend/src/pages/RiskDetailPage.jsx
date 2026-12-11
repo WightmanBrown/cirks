@@ -116,6 +116,7 @@ import {
   FrameworkRef, TypePill,
 } from '../components/ControlBadges';
 import { RiskPIG } from '../components/ProbabilityImpactGrid';
+import { ScaleKey } from '../components/ScaleKey';
 import { patchRiskTreatment, getUsers,
          getResidualHistory,
          getRiskActions, getActionItemCandidates, createGapAction,
@@ -130,7 +131,7 @@ import { useViewMode } from '../hooks/useViewMode';
 import { ViewModeToggle } from '../components/ViewModeToggle';
 import { RatingChip } from '../components/RatingChip';
 import { RatingScaleRow } from '../components/RatingScaleRow';
-import { MaturityChip } from '../components/MaturityChip';
+import { ResistanceChip } from '../components/ResistanceChip';
 import { InfoTip } from '../components/InfoTip';
 import { ComponentModal } from '../components/ComponentModal';
 import styles from './RiskDetailPage.module.css';
@@ -139,6 +140,7 @@ import { COMPONENT_TYPE_LABEL, componentStatusLabel } from '../utils/componentTy
 import { DateField } from '../components/DateField';
 import { solutionSummary, solutionStateLabel } from '../utils/securitySolutions';
 import FoldChevron from '../components/FoldChevron';
+import { useDegradedReason, DegradedReason } from '../components/DegradedReasonDialog';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -152,6 +154,11 @@ const STATUS_CLASS = {
 // Score colours come from the shared riskColors palette so risk-score chips
 // across the app stay consistent with the Risk Heatmap (future view).
 const scoreClass = scoreColorClass;
+
+// Guidance for whoever judges a likelihood (owner, 2026-12-07;
+// docs/attacker-capability.md): a way to think about it, not a new definition.
+// Shown on the likelihood pickers' mouseover; the same words are in the help.
+const LIKELIHOOD_HINT = '\n\nIt can help to think of likelihood as how easy it would be to carry the attack through to success, with this control in place: what is the easiest route still open, and how capable would an attacker need to be to take it? An attack a minimal attacker could complete is likely; one that needs a state-level attacker is not. Then consider whether anyone has reason to try.';
 
 function fmtDate(d) {
   if (!d) return '—';
@@ -1454,16 +1461,16 @@ function ControlsCounteringRow({ controls }) {
   const degraded = all.filter(c => c.system_status === 'degraded');
   const absent   = all.length - working.length - degraded.length;
 
-  // One control line: reference, title and its maturity (or "not assessed").
+  // One control line: reference, title and the attack it resists (or "not assessed").
   const item = (c) => (
             <li key={c.id} className={styles.controlsContextItem}>
               <span className={styles.controlsContextName}>
                 <FrameworkRef framework={c.framework} frameworkRef={c.framework_ref} />
                 <span className={styles.controlsContextTitle}>{c.title}</span>
               </span>
-              {c.maturity != null
+              {c.maturity != null || c.maturity_supporting
                 ? <span className={styles.maturityReadCell}>
-                    <MaturityChip value={c.maturity} />
+                    <ResistanceChip value={c.maturity} supporting={c.maturity_supporting} />
                   </span>
                 : <span className={styles.cardHint}>not assessed</span>}
             </li>
@@ -1474,8 +1481,8 @@ function ControlsCounteringRow({ controls }) {
       <span className={styles.controlsContextLabel}>
         <span>Controls countering this threat <HelpDot k="risk.detail.controls_countering" placement="bottom" /></span>
         <span className={styles.ciaLineSub}>
-          in place on this system — maturity is organisation-wide and informs the
-          likelihood, it never computes it
+          in place on this system — how capable an attacker must be to get past
+          each one informs the likelihood, it never computes it
         </span>
       </span>
 
@@ -1585,6 +1592,8 @@ function ResidualRiskPanel({ risk, form, simpleMode = true }) {
               prob={Math.max(probVals.c ?? 0, probVals.i ?? 0, probVals.a ?? 0) || null}
               impact={Math.max(impactVals.c ?? 0, impactVals.i ?? 0, impactVals.a ?? 0) || null}
             />
+            {/* What the values mean, beside the grid (owner, 2026-12-07). */}
+            <ScaleKey />
           </div>
         </div>
       ) : (
@@ -1638,6 +1647,7 @@ function ResidualRiskPanel({ risk, form, simpleMode = true }) {
                 </div>
               </div>
             </div>
+            <div className={styles.scaleKeyBelow}><ScaleKey /></div>
           </div>
         </>
       )}
@@ -1703,6 +1713,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   const [gap, setGap]   = useState(null);   // GET /risks/gap (incl. per-control likelihood)
   const [err, setErr]   = useState('');
   const [search,  setSearch]  = useState('');
+  // Degraded needs a reason (v199): asked before a component's state is saved.
+  const { askWhyDegraded, reasonDialog } = useDegradedReason();
   const [results, setResults] = useState([]);
   const [busy,    setBusy]    = useState(false);
 
@@ -1798,9 +1810,15 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
   // `cc` is the component row, `status` the state chosen.
   async function handleComponentState(cc, status) {
     setErr('');
+    // Degraded needs a reason (v199), asked before anything is saved.
+    let reason;
+    if (status === 'degraded') {
+      reason = await askWhyDegraded(cc.name, cc.status_reason || '');
+      if (reason == null) return;
+    }
     try {
       if (!cc.on_system) await linkSystemComponent(risk.system_id, cc.id);
-      await setSystemComponentStatus(risk.system_id, cc.id, status);
+      await setSystemComponentStatus(risk.system_id, cc.id, status, reason);
       await refetchGap();
       onChange();
     } catch (e) { setErr(e.response?.data?.error || 'Failed to set component state.'); }
@@ -2081,6 +2099,9 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
                               {COMPONENT_STATUSES.map(s => <option key={s} value={s}>{componentStatusLabel(cc.component_type, s).toLowerCase()}</option>)}
                             </select>
                             </>}
+                            {!isShared(cc) && cc.on_system && cc.system_status === 'degraded' && (
+                              <span className={styles.tcCompReason}><DegradedReason part={cc} /></span>
+                            )}
                           </div>
                         ))}
                   </div>
@@ -2138,12 +2159,18 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
                 <div className={styles.tcProb}>
                   <span
                     className={styles.tcProbLabel}
-                    title={countsNow
+                    title={(countsNow
                       ? "Attack likelihood once this deployed control is considered (scored as-is). The best (lowest) deployed control sets the current risk; not-deployed controls don't affect it."
-                      : "This control isn't deployed, so this score is a target for when it is — it does not change the current risk. The current risk is driven only by operational/degraded controls."}
+                      : "This control isn't deployed, so this score is a target for when it is — it does not change the current risk. The current risk is driven only by operational/degraded controls.")
+                      + LIKELIHOOD_HINT}
                   >
                     {countsNow ? 'Residual likelihood after this control' : 'Target likelihood (when in place)'}
                   </span>
+                  {/* The control's own rating, as a cue for the judgement (v196):
+                      how capable an attacker must be to get past it. */}
+                  {(c.effectiveness != null || c.effectiveness_supporting) && (
+                    <ResistanceChip value={c.effectiveness} supporting={c.effectiveness_supporting} />
+                  )}
                   <div className={styles.tcProbDims}>
                     <ChipSelector
                       value={collapse(c)}
@@ -2194,6 +2221,8 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
 
 
   return (
+    <>
+    {reasonDialog}
     <CollapsibleCard
       title="Controls against this threat"
       helpKey="risk.detail.mitigating_controls"
@@ -2403,6 +2432,7 @@ function LinkedControlsSection({ risk, canEdit, onChange, navigate, isExpert, st
         </div>
       )}
     </CollapsibleCard>
+    </>
   );
 
   // Remove a control from the threat in the catalogue (controls.write). This

@@ -278,6 +278,9 @@ const DEGRADED_PARTS = [
   ['MIG Remote Access VPN', 'PaloAlto GlobalProtect gateway', 'MFA is not enforced for agency contractors connecting through the gateway.'],
   ['Student Desktop', 'Crowdstrike Falcon Agent', 'Deployed to only some of the shared lab PCs; the rest await re-imaging.'],
   ['Criminal Records and Firearms Licensing System', 'OSSEC agent', 'Being retired as CrowdStrike takes over; no longer tuned.'],
+  // §6.2: degraded in the baseline already; listed here so each carries its reason.
+  ['Prison Management System', 'Windows 7', 'No security updates and no endpoint protection can be installed; the host is isolated on its own VLAN until the funded 2027 replacement.'],
+  ['Prison Management System', 'Microsoft Access', 'The database cannot be patched; it is kept until the funded 2027 replacement, on the isolated Windows 7 host.'],
 ];
 // Systems whose endpoint agents cannot run (§6.2): Windows 7.
 const NO_AGENT = new Set(['Prison Management System', 'Information Security Playbooks']);
@@ -480,11 +483,14 @@ for (const [sys, comp] of DEGRADED_PARTS) {
 }
 const notesFor = Object.fromEntries(DEGRADED_PARTS.map(([s, c, why]) => [`${s}|${c}`, why]));
 data['system-components'].rows = [];
+// Why each deliberate problem is degraded travels with it (v199, status_reason).
+if (!data['system-components'].columns.includes('status_reason')) data['system-components'].columns.push('status_reason');
 for (const [sys, m] of Object.entries(onSystem)) {
   if (!classOf[sys]) continue;
   for (const [comp, v] of m) {
     if (!typeOf[comp]) throw new Error(`component "${comp}" on ${sys} is not in the library`);
-    rows('system-components').push({ system_name: sys, component_name: comp, component_type: typeOf[comp], role: v.role || '', status: v.status });
+    rows('system-components').push({ system_name: sys, component_name: comp, component_type: typeOf[comp], role: v.role || '', status: v.status,
+                                     status_reason: notesFor[`${sys}|${comp}`] || '' });
   }
 }
 
@@ -765,6 +771,25 @@ for (const asset of Object.keys(assetCia)) {
 // lose every rating; the other two INCOMPLETE_ASSETS keep the ratings the
 // baseline gave them but get no new ones.
 data['asset-impact-ratings'].rows = ratings.filter((r) => !(INCOMPLETE_ASSETS.has(r.asset_name) && ['Cyber Response Playbooks', 'Information Risk Knowledge'].includes(r.asset_name)));
+
+// Each control objective: how capable an attacker must be to get past it
+// (v196, owner 2026-12-07), from resistance.js. It replaces the baseline's COBIT
+// maturity ratings, which meant something else. Every objective must have an
+// entry, and every entry an objective, so the two cannot drift apart.
+const RESISTS = require('./resistance');
+const ctlCols = data.controls.columns;
+if (!ctlCols.includes('effectiveness_supporting')) ctlCols.splice(ctlCols.indexOf('effectiveness') + 1, 0, 'effectiveness_supporting');
+const refsSeen = new Set();
+for (const c of rows('controls')) {
+  const entry = RESISTS[c.reference_code];
+  if (!entry) throw new Error(`no attack resistance in resistance.js for ${c.reference_code || c.title}`);
+  refsSeen.add(c.reference_code);
+  const [level, reason] = entry;
+  Object.assign(c, level === 'S'   ? { effectiveness: '', effectiveness_supporting: 'true', effectiveness_notes: reason }
+                 : level === null  ? { effectiveness: '', effectiveness_supporting: 'false', effectiveness_notes: '' }
+                 :                   { effectiveness: String(level), effectiveness_supporting: 'false', effectiveness_notes: reason });
+}
+for (const ref of Object.keys(RESISTS)) if (!refsSeen.has(ref)) throw new Error(`resistance.js rates ${ref}, which is not an objective`);
 
 // ── Write ───────────────────────────────────────────────────────────────────────
 // Replace the output directory wholesale, so no file from an older build lingers.

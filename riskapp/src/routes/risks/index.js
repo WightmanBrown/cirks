@@ -221,7 +221,7 @@ router.get('/gap', canRead, async (req, res, next) => {
     // before true), then by title.
     const { rows: controls } = await query(`
       SELECT c.id, c.title, c.control_type,
-             (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS enterprise_status, c.effectiveness,
+             (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS enterprise_status, c.effectiveness, c.effectiveness_supporting,
              (sc.system_id IS NOT NULL) AS on_system,
              sc.status AS system_status,
              -- How it is on this system (v128): 'deployed' (on each system / not
@@ -267,6 +267,11 @@ router.get('/gap', canRead, async (req, res, next) => {
              cc.status AS enterprise_status, cc.instantiation,
              (syc.system_id IS NOT NULL) AS on_system,
              syc.status AS system_status,
+             -- v199: why it is in that state on this system (a part recorded
+             -- here; an organisational one keeps its state on the component).
+             (SELECT x.status_reason FROM system_components x
+               WHERE x.system_id = $1 AND x.component_id = cc.id
+                 AND COALESCE(cc.instantiation::text, '') <> 'organisational') AS status_reason,
              -- 'organisation' = exists once, in the catalogue's state (v137):
              -- present on every system that implies it, never a per-system gap.
              syc.via AS delivered_via,
@@ -564,6 +569,7 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
     const { rows: cmpRows } = await query(`
       SELECT cc.id, cc.name, cc.component_type,
              syc.status                               AS system_status,
+             syc.status_reason                        AS status_reason,
              ARRAY_AGG(DISTINCT c.title)              AS via_controls,
              ${openActionSql('sai.component_id = cc.id')} AS open_action
         FROM control_threats ct
@@ -583,7 +589,7 @@ router.get('/:id/action-items/candidates', canWrite, async (req, res, next) => {
          -- An organisational component (v137) is fixed once, on the catalogue —
          -- never an item per system, so never a per-system candidate.
          AND cc.instantiation IS DISTINCT FROM 'organisational'
-       GROUP BY cc.id, cc.name, cc.component_type, syc.status
+       GROUP BY cc.id, cc.name, cc.component_type, syc.status, syc.status_reason
        ORDER BY cc.name
     `, [req.params.id, system_id, threat_id]);
 
@@ -1275,7 +1281,7 @@ router.get('/:id', canRead, async (req, res, next) => {
              c.effectiveness, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
              (SELECT vcr.framework FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework,
              (SELECT vcr.framework_ref FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework_ref,
-             c.effectiveness AS maturity, sc.status AS system_status, sc.created_at AS added_at,
+             c.effectiveness AS maturity, c.effectiveness_supporting AS maturity_supporting, sc.status AS system_status, sc.created_at AS added_at,
              sc.via AS delivered_via
       FROM v_control_presence sc
       JOIN controls c         ON c.id = sc.control_id

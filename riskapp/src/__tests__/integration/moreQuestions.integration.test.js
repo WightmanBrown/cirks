@@ -14,14 +14,15 @@ let board;
 beforeAll(async () => { ({ body: board } = await get('ciso', 'board')); });
 
 test('control quality counts what the board\'s quality bar counts', async () => {
-  const { body: q } = await get('ciso', 'quality');
-  const e = board.controls.effectiveness;
-  expect(q.totals.weak).toBe(e[0] + e[1]);
-  expect(q.totals.adequate).toBe(e[2]);
-  expect(q.totals.strong).toBe(e[3] + e[4]);
-  expect(q.totals.not_rated).toBe(board.controls.effectiveness_not_rated);
-  // Weak and not rated come first.
-  const order = q.objectives.map((o) => ['weak', 'not_rated', 'adequate', 'strong'].indexOf(o.band));
+  // Both read together: another suite rates a control, and a board read once
+  // in beforeAll could miss that change by the time quality is read.
+  const [{ body: q }, { body: b }] = await Promise.all([get('ciso', 'quality'), get('ciso', 'board')]);
+  const e = b.controls.effectiveness;
+  expect(q.totals.by_level).toEqual(e);
+  expect(q.totals.not_rated).toBe(b.controls.effectiveness_not_rated);
+  expect(q.totals.supporting).toBe(b.controls.effectiveness_supporting);
+  // In rating order: not rated, 1 … 5, supporting last.
+  const order = q.objectives.map((o) => (o.effectiveness_supporting ? 6 : o.effectiveness ?? 0));
   expect([...order].sort((a, b) => a - b)).toEqual(order);
 });
 

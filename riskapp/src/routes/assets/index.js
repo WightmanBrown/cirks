@@ -19,8 +19,9 @@
 //   DELETE /assets/:id/impact-tables/:tid       unlink a table that has no rating yet
 //
 // Capabilities: assets.read (most roles; IAM/IAO own_dept), assets.write
-// (admin, ciso, IAM own_dept, security_consultant during setup), assets.delete
-// (admin, ciso).
+// (admin, ciso, IAM own_dept, security_consultant during setup), assets.rate
+// (IAO own_dept, v198: rating and the impact-table links only; assets.write
+// covers them too), assets.delete (admin, ciso).
 //
 // Tables: writes information_assets and asset_impact_ratings. Reads departments,
 // users, system_assets, systems, business_service_systems, business_services,
@@ -28,9 +29,9 @@
 // security_actions, exceptions.
 //
 // Department scoping: the list is filtered for IAM/IAO when isolation is on.
-// PUT /:id, PUT /:id/rate and DELETE /:id call assertWriteScope (the asset must
-// be in the caller's department). POST /, GET /:id and the impact-table link
-// routes do NOT check the department — see the notes on each.
+// PUT /:id, PUT /:id/rate, DELETE /:id and the impact-table link routes call
+// assertWriteScope (the asset must be in the caller's department). POST / and
+// GET /:id do NOT check the department — see the notes on each.
 //
 // Triggers: changing C/I/A (through recomputeAssetCia) re-derives the impact
 // of the systems and services that hold the asset, and so the risk scores;
@@ -39,7 +40,7 @@
 //
 const { Router }   = require('express');
 const authenticate = require('../../middleware/authenticate');
-const { requireCapability, isDepartmentIsolationEnabled } = require('../../auth/permissions');
+const { requireCapability, can, isDepartmentIsolationEnabled } = require('../../auth/permissions');
 const { assertWriteScope } = require('../../auth/scoping');
 const { query, withActor }    = require('../../db/pool');
 const { departmentIao, departmentIam } = require('../../lib/departmentRoles');
@@ -51,6 +52,15 @@ router.use(authenticate);
 const canView   = requireCapability('assets.read');
 const canCreate = requireCapability('assets.write');
 const canAdmin  = requireCapability('assets.delete');
+// Rating an asset, and choosing the impact tables it is rated against: anyone
+// who may edit assets, or who holds assets.rate (v198: the Information Asset
+// Owner, for their own department's information — "owners rate their
+// information"). The department wall is assertWriteScope in each route.
+function canRate(req, res, next) {
+  if (!req.user || !req.user.role) return res.status(401).json({ error: 'Authentication required' });
+  if (can(req.user.role, 'assets.write').allowed || can(req.user.role, 'assets.rate').allowed) return next();
+  return res.status(403).json({ error: 'Missing capability: assets.rate' });
+}
 
 // Roles whose list is limited to their own department when isolation is on.
 const DEPT_SCOPED = new Set(['information_asset_manager', 'information_asset_owner']);
@@ -442,7 +452,7 @@ router.put('/:id', canCreate, async (req, res, next) => {
 // keep their existing rating. Returns 204. 400 when ratings is not an array or
 // a rating lacks a table id or a 1–5 level; 403/404 from assertWriteScope.
 
-router.put('/:id/rate', canCreate, async (req, res, next) => {
+router.put('/:id/rate', canRate, async (req, res, next) => {
   try {
     await assertWriteScope(req, { table: 'information_assets', id: req.params.id });
     const { ratings } = req.body;
@@ -551,12 +561,14 @@ router.get('/:id/suggested-impact-tables', canView, async (req, res, next) => {
 // Link one or more impact tables to the asset (rated_level = NULL → "linked but
 // unrated"). They then appear in the rating panel ready to be rated.
 // Body: { table_ids: [uuid, ...] }. Already-linked tables are skipped.
-// Returns 204; 400 when table_ids is missing or empty. An unknown table or
-// asset id fails the foreign key (500). No assertWriteScope here, so the
-// department wall does not apply to linking.
+// Returns 204; 400 when table_ids is missing or empty; 403/404 from
+// assertWriteScope (the asset must be in a department-scoped caller's own
+// department, since v198: before then linking had no department wall). An
+// unknown table id fails the foreign key (500).
 
-router.post('/:id/impact-tables', canCreate, async (req, res, next) => {
+router.post('/:id/impact-tables', canRate, async (req, res, next) => {
   try {
+    await assertWriteScope(req, { table: 'information_assets', id: req.params.id });
     const { table_ids } = req.body;
     if (!Array.isArray(table_ids) || !table_ids.length)
       return res.status(400).json({ error: 'table_ids array is required.' });
@@ -580,11 +592,12 @@ router.post('/:id/impact-tables', canCreate, async (req, res, next) => {
 // Unlink an impact table from the asset. Only permitted while unrated, so a
 // rating is never silently discarded.
 // Returns 204. 409 when nothing was deleted, which also covers "that table was
-// never linked" — that case is reported as "Table is rated" too. No
-// assertWriteScope here either.
+// never linked" — that case is reported as "Table is rated" too. 403/404
+// from assertWriteScope, as for linking (v198).
 
-router.delete('/:id/impact-tables/:tid', canCreate, async (req, res, next) => {
+router.delete('/:id/impact-tables/:tid', canRate, async (req, res, next) => {
   try {
+    await assertWriteScope(req, { table: 'information_assets', id: req.params.id });
     const { rowCount } = await query(
       `DELETE FROM asset_impact_ratings
         WHERE asset_id = $1 AND impact_table_id = $2 AND rated_level IS NULL`,

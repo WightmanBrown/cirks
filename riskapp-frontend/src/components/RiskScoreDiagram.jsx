@@ -87,6 +87,13 @@ export function riskScoreNodes(a, onGo = () => {}) {
     links.push({ from: 'threat', to: `o-${o.control_id}`, arrow: false, dashed: !inPlace });
     if (inPlace) links.push({ from: `o-${o.control_id}`, to: 'likelihood', strong: o.sets });
   });
+  // The values on the lines (owner, 2026-12-07), one chip each: the threat's own
+  // likelihood where its fan-out leaves it, and the likelihood now where the
+  // objectives' lines join into its box. The lines share those stretches, so the
+  // chip goes on one of them only.
+  const now = score.probability[dim];
+  const fromThreat = links.find((l) => l.from === 'threat');
+  const intoLikelihood = links.find((l) => l.to === 'likelihood');
   if (more > 0) {
     nodes.push({
       id: 'more', col: 1, row: shown.length, tone: 'quiet', tag: 'Objectives', title: `${more} more`,
@@ -113,6 +120,12 @@ export function riskScoreNodes(a, onGo = () => {}) {
   // An objective in place but not lowering it still feeds the box; with none in
   // place the threat's own likelihood runs straight through.
   if (!objectives.some((o) => IN_PLACE.has(o.status))) links.push({ from: 'threat', to: 'likelihood', dashed: true });
+  const firstThreatLink = fromThreat || links.find((l) => l.from === 'threat');
+  if (firstThreatLink) Object.assign(firstThreatLink, { chips: [{ value: score.threat_probability }], labelAt: 'start' });
+  const joining = intoLikelihood || links.find((l) => l.to === 'likelihood');
+  // A straight run from the threat already carries its chip at the start; the
+  // value it brings in is the same, so it needs no second.
+  if (joining && joining !== firstThreatLink) joining.chips = [{ value: now }];
 
   // The first asset listed is the one setting the impact on this dimension.
   const assets = score.assets || [];
@@ -138,8 +151,8 @@ export function riskScoreNodes(a, onGo = () => {}) {
     onClick: () => onGo('score', 'score'),
   });
   // The values written on the lines into the grid: what each axis is given.
-  links.push({ from: 'likelihood', to: 'grid', into: 'top', label: `likelihood ${score.probability[dim]}` });
-  links.push({ from: 'asset', to: 'grid', label: `impact ${score.impact[dim]}` });
+  links.push({ from: 'likelihood', to: 'grid', into: 'top', label: 'likelihood', chips: [{ value: score.probability[dim] }] });
+  links.push({ from: 'asset', to: 'grid', label: 'impact', chips: [{ value: score.impact[dim] }] });
 
   if (hasTarget) {
     nodes.push({

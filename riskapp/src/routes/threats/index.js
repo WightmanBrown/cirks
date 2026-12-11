@@ -205,7 +205,7 @@ router.get('/:id/controls', canView, async (req, res, next) => {
 
     const { rows } = await query(
       `SELECT c.id, c.title, c.control_type,
-              c.effectiveness, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
+              c.effectiveness, c.effectiveness_supporting, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
               (SELECT vcr.framework FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework,
               (SELECT vcr.framework_ref FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework_ref,
               c.reference_code,
@@ -259,7 +259,7 @@ router.post('/:id/controls', canWriteControlLink, async (req, res, next) => {
 
     const { rows } = await query(
       `SELECT c.id, c.title, c.control_type,
-              c.effectiveness, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
+              c.effectiveness, c.effectiveness_supporting, (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
               (SELECT vcr.framework FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework,
               (SELECT vcr.framework_ref FROM v_control_reference vcr WHERE vcr.control_id = c.id) AS framework_ref,
               ct.id AS link_id, ct.notes

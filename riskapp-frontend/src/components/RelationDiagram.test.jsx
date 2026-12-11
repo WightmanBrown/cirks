@@ -54,15 +54,15 @@ describe('How bad is it? as a picture', () => {
     const { nodes, links } = riskScoreNodes(ANSWER);
     expect(nodes.filter((n) => n.col === 1).map((n) => n.title)).toEqual(['Mail filtering', 'Awareness training']);
     expect(nodes.find((n) => n.id === 'o-o2').tag).toBe('PR-02 · sets it');
-    expect(links).toContainEqual({ from: 'o-o2', to: 'likelihood', strong: true });
+    expect(links).toContainEqual(expect.objectContaining({ from: 'o-o2', to: 'likelihood', strong: true }));
     expect(links.find((l) => l.from === 'o-o1' && l.to === 'likelihood')).toBeUndefined();
-    expect(links).toContainEqual({ from: 'threat', to: 'o-o1', arrow: false, dashed: true });
+    expect(links).toContainEqual(expect.objectContaining({ from: 'threat', to: 'o-o1', arrow: false, dashed: true }));
   });
 
   test('the likelihood drops into the grid from above; the asset setting the impact runs in from the side', () => {
     const { nodes, links, label } = riskScoreNodes(ANSWER);
-    expect(links).toContainEqual({ from: 'likelihood', to: 'grid', into: 'top', label: 'likelihood 3' });
-    expect(links).toContainEqual({ from: 'asset', to: 'grid', label: 'impact 5' });
+    expect(links).toContainEqual(expect.objectContaining({ from: 'likelihood', to: 'grid', into: 'top', label: 'likelihood', chips: [{ value: 3 }] }));
+    expect(links).toContainEqual(expect.objectContaining({ from: 'asset', to: 'grid', label: 'impact', chips: [{ value: 5 }] }));
     expect(nodes.find((n) => n.id === 'asset')).toMatchObject({ title: 'Passenger records', detail: 'and 1 more held' });
     expect(nodes.find((n) => n.id === 'likelihood').detail).toBe('down from 4');
     expect(nodes.find((n) => n.id === 'target').title).toBe('Score 10');
@@ -85,6 +85,6 @@ describe('How bad is it? as a picture', () => {
     expect(riskScoreNodes(many).nodes.find((n) => n.id === 'more').title).toBe('3 more');
     const none = riskScoreNodes({ ...ANSWER, why: { objectives: [] } });
     expect(none.nodes.find((n) => n.id === 'none').title).toBe('None counters this threat');
-    expect(none.links).toContainEqual({ from: 'threat', to: 'likelihood', dashed: true });
+    expect(none.links).toContainEqual(expect.objectContaining({ from: 'threat', to: 'likelihood', dashed: true }));
   });
 });

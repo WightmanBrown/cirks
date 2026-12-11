@@ -48,6 +48,19 @@ copy at its discretion. Naming a standard is not reproducing it.
            the United States (17 U.S.C. Sec. 105). Included as a public-domain
            reference catalogue. NIST does not endorse this software.
 
+  NCSC Cyber Assessment Framework (CAF) 4.0
+  National Cyber Security Centre, United Kingdom
+  Bundled: yes — riskapp/db/seed/ncsc_caf_reference.sql (the 41 contributing
+           outcomes: their titles and outcome statements, and the principle
+           names). The indicators of good practice are not included.
+  Status:  (c) Crown copyright 2025. Contains public sector information
+           licensed under the Open Government Licence v3.0
+           (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+           Source: https://www.ncsc.gov.uk/collection/cyber-assessment-framework
+           The NCSC does not endorse this software. The mapping of the CAF onto
+           the CIRKS control objectives (cirks_caf_mapping_v1.csv) is Wightman
+           Brown's own work, not the NCSC's.
+
   NIST Special Publication 800-53 Rev 5
   Bundled: no — registry entry only, no control text distributed.
 

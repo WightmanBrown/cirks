@@ -39,7 +39,7 @@
  * SoaFindingsPanel makes its own call for the SoA findings.
  *
  * Built from: Shell, BackButton, ReadOnlyBadge, Spinner, HelpDot,
- * ControlStatusPill, MaturityChip, SoaFindingsPanel, and the local Stat,
+ * ControlStatusPill, ResistanceChip, SoaFindingsPanel, and the local Stat,
  * RegisterRow and RequirementRow below.
  *
  * Filters (summary figures, gap toggle, traceability band, scope) are page
@@ -48,7 +48,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { getSoa, getSoaCoverage, updateSoaEntry, downloadSoaExport, getSoaVersions, createSoaVersion, downloadSoaVersionExport, getStandards, decideSoaBulk, getScopes, setDeliveryBulk } from '../api';
-import { MaturityChip } from '../components/MaturityChip';
+import { ResistanceChip } from '../components/ResistanceChip';
 import { partialQualifier } from '../utils/implementationStatus';
 import SoaFindingsPanel from '../components/SoaFindingsPanel';
 import { DRIVERS, IMPLEMENTATION_LABEL, DELIVERY_MODES, DELIVERY_LABEL } from '../utils/soaVocabulary';
@@ -832,7 +832,7 @@ function RegisterRow({ ctrl, showBand, selectable, selected, onToggle }) {
             {partialQualifier(ctrl) && ` · ${partialQualifier(ctrl)}`}
           </span>
         )}
-        {ctrl.applicable && ctrl.effectiveness != null && <MaturityChip value={ctrl.effectiveness} />}
+        {ctrl.applicable && (ctrl.effectiveness != null || ctrl.effectiveness_supporting) && <ResistanceChip value={ctrl.effectiveness} supporting={ctrl.effectiveness_supporting} />}
         {ctrl.delivery && ctrl.delivery !== 'system' && (
           <span className={styles.deliveryChip} title={DELIVERY_MODES.find(m => m.value === ctrl.delivery)?.hint}>
             {DELIVERY_LABEL[ctrl.delivery]}

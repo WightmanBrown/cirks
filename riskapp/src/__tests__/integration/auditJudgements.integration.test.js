@@ -34,7 +34,7 @@ const rows = async (where, params) => (await pool.query(
 beforeAll(async () => {
   since = new Date();
   saved = {
-    control: (await pool.query('SELECT effectiveness, effectiveness_notes, rated_by, rated_at FROM controls WHERE id = $1', [CONTROL])).rows[0],
+    control: (await pool.query('SELECT effectiveness, effectiveness_supporting, effectiveness_notes, rated_by, rated_at FROM controls WHERE id = $1', [CONTROL])).rows[0],
     risk: (await pool.query(
       `SELECT rationale, inherent_probability_c, inherent_probability_i, inherent_probability_a, treatment_decision,
               no_action_required, review_date, asset_id, inherent_impact_rationale, inherent_probability_rationale,
@@ -46,8 +46,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const c = saved.control;
-  await pool.query('UPDATE controls SET effectiveness = $2, effectiveness_notes = $3, rated_by = $4, rated_at = $5 WHERE id = $1',
-    [CONTROL, c.effectiveness, c.effectiveness_notes, c.rated_by, c.rated_at]);
+  await pool.query('UPDATE controls SET effectiveness = $2, effectiveness_notes = $3, rated_by = $4, rated_at = $5, effectiveness_supporting = $6 WHERE id = $1',
+    [CONTROL, c.effectiveness, c.effectiveness_notes, c.rated_by, c.rated_at, c.effectiveness_supporting]);
   const r = saved.risk;
   await pool.query(
     `UPDATE risks SET rationale = $2, inherent_probability_c = $3, inherent_probability_i = $4, inherent_probability_a = $5,
@@ -85,7 +85,20 @@ describe('through the API, each judgement audited with the person named', () => 
     const [row] = await rows(`entity_id = $2 AND action = 'rate_control'`, [CONTROL]);
     expect(row.user_id).toBe(USERS.admin.id);
     expect(row.changes.effectiveness).toEqual({ from: before == null ? null : String(before), to: String(to) });
-    expect(row.human_narrative).toMatch(new RegExp(`MFA Enforcement: (rated ${to} of 5|rating ${before} → ${to} of 5); reason: Reviewed ${tag}\\.`));
+    // v196: worded as the attack it resists, before and after.
+    const words = { 2: 'Intermediate', 4: 'Expert' };
+    const was = before == null ? 'not rated' : `resists attacks up to [A-Za-z-]+ \\(${before}\\)`;
+    expect(row.human_narrative).toMatch(new RegExp(`MFA Enforcement: ${was} → resists attacks up to ${words[to]} \\(${to}\\); reason: Reviewed ${tag}\\.`));
+  });
+
+  test('a control rated supporting: no level, audited as supporting', async () => {
+    expect((await as('admin', 'patch', `/api/v1/controls/${CONTROL}/rate`)
+      .send({ effectiveness: 'supporting', effectiveness_notes: `Policy ${tag}` })).status).toBe(200);
+    const row = (await rows(`entity_id = $2 AND action = 'rate_control'`, [CONTROL])).at(-1);
+    expect(row.changes.effectiveness_supporting).toEqual({ from: 'false', to: 'true' });
+    expect(row.human_narrative).toMatch(new RegExp(`→ supporting \\(does not resist attacks itself\\); reason: Policy ${tag}\\.`));
+    const { rows: [c] } = await pool.query('SELECT effectiveness, effectiveness_supporting FROM controls WHERE id = $1', [CONTROL]);
+    expect(c).toEqual({ effectiveness: null, effectiveness_supporting: true });
   });
 
   test("a risk's judged likelihood with a control in place", async () => {

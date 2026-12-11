@@ -83,7 +83,7 @@ Department heads i.e. information asset owners, system owners and risk owners, a
 - You can disagree, formally. If a risk on your system looks wrong, you can return it with your reasons rather than signing it off.
 - You see what is yours. Access follows your department, so you work on your own information and systems without wading through everyone else's.
 
-![The CISO's dashboard in CIRKS, showing tasks, security actions, exceptions and the risk heat map](docs/images/dashboard.png)
+![The CISO's dashboard in CIRKS, showing tasks, the security action plan, exceptions in breach and the next working group meeting](docs/images/dashboard.png)
 
 ## Install
 
@@ -134,9 +134,9 @@ The core idea is that risk should be derived from things you already record:
 - **Impact** comes from your information assets. You rate each asset against
   your impact tables; a system's impact is the highest of the assets it holds,
   and every risk on that system follows.
-- **Probability** comes from the controls that counter each threat. For each
+- **Likelihood** comes from the controls that counter each threat. For each
   control you judge how likely an attack is to succeed with it in place; a
-  risk's probability is the best judgement among the controls actually working
+  risk's likelihood is the best judgement among the controls actually working
   on that system, never worse than the threat's own likelihood.
 - **Controls follow their security solutions.** A control objective is met on a
   system when the security solution that delivers it is in place and working
@@ -152,7 +152,13 @@ Everything else hangs off that spine: risk validation, exceptions with expiry
 dates, assurance findings, suppliers and their evidence, the Statement of
 Applicability, and the Security Working Group's meeting cycle.
 
-![A risk in CIRKS: its rationale, context, and how its impact and probability are derived](docs/images/risk-detail.png)
+![A risk in CIRKS: how bad it is, why, what is being done and who decided, then the threat and the control objectives that set its likelihood](docs/images/risk-detail.png)
+
+**Automap** draws the CIRKS model above every page, with the page you are on
+picked out, so you can see where you are and step to what it connects to. Each
+line says why the two parts are linked.
+
+![Automap above a risk: the risk picked out in the CIRKS model, with the parts it connects to and a side bar listing each link](docs/images/automap.png)
 
 ## Documentation
 

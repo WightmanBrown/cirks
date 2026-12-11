@@ -331,7 +331,7 @@ async function tolerances({ t }) {
 // ── 5. A year of review cycles and SWG meetings ──────────────────────────────────
 async function history({ p, t }) {
   phase('5. A year of review cycles and SWG meetings');
-  // SQL: nothing in CIRKS creates a review cycle yet (the ISO audit-pack work).
+  // SQL: the cycles are dated in the past, which POST /cycles (v197) cannot do.
   // Four quarters as [start, end] in days from today. The last is the current
   // cycle and runs 91 days past today; the other three are closed, each with a
   // meeting 10 days before its end.

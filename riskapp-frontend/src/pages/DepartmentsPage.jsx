@@ -9,17 +9,15 @@
 // This is the one place departments are created; each row opens
 // DepartmentDetailPage, where they are edited and removed.
 // API: getDepartments (GET /departments, with per-department counts and the
-// IAO/IAM names); getUsers (GET /users, needs users.read) only for a manager, to
-// fill the new department's Owner list; createDepartment (POST /departments).
+// IAO/IAM names); createDepartment (POST /departments).
 // Built from: Shell, BackButton, SortableTh + useTableSort (clickable column
 // sorting), NewDepartmentModal (below), HelpDot.
 import { HelpDot } from '../components/HelpDot';
 import { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { getDepartments, createDepartment, getUsers } from '../api';
+import { useNavigate, Link } from 'react-router-dom';
+import { getDepartments, createDepartment } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { Shell } from '../components/Shell';
-import { personLabel } from '../utils/roles';
 import { BackButton } from '../components/BackButton';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../hooks/useTableSort';
@@ -40,14 +38,15 @@ const DEPT_ACCESSORS = {
 const byDeptName = (a, b) => a.name.localeCompare(b.name);
 
 // The "New Department" pop-up form. Props: onClose (cancel, or a click on the
-// dimmed background), onCreated(newDepartment) once the API has created it,
-// users (the people offered as Owner). Keeps the form fields, a saving flag
+// dimmed background), onCreated(newDepartment) once the API has created it.
+// There is no Owner field: a department's owner is whoever holds the
+// Information Asset Owner role with it on their account, so the form says so
+// and links to Account Management (2026-12-09). Keeps the form fields, a saving flag
 // (disables the button against double submission) and an error message,
 // which is the API's own text when it sends one (e.g. a duplicate name).
-function NewDepartmentModal({ onClose, onCreated, users }) {
+function NewDepartmentModal({ onClose, onCreated }) {
   const [name, setName]   = useState('');
   const [desc, setDesc]   = useState('');
-  const [ownerId, setOwner] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -60,7 +59,6 @@ function NewDepartmentModal({ onClose, onCreated, users }) {
         name: name.trim(),
         // Blank optional fields are left out of the request rather than sent empty.
         description: desc.trim() || undefined,
-        owner_user_id: ownerId || undefined,
       });
       onCreated(result);
     } catch (err) {
@@ -83,13 +81,11 @@ function NewDepartmentModal({ onClose, onCreated, users }) {
             Description
             <textarea className={styles.textarea} value={desc} onChange={e => setDesc(e.target.value)} rows={3} />
           </label>
-          <label className={styles.fieldLabel}>
-            Owner
-            <select className={styles.select} value={ownerId} onChange={e => setOwner(e.target.value)}>
-              <option value="">— none —</option>
-              {users.map(u => <option key={u.id} value={u.id}>{personLabel(u)}</option>)}
-            </select>
-          </label>
+          <p className={styles.fieldNote}>
+            <b>Its owner</b> is whoever has the Information Asset Owner role and this department on
+            their account. Once the department exists, set that on{' '}
+            <Link to="/admin/users">Account Management</Link>. Until then, the SIRO stands in as the owner of its risks.
+          </p>
           {error && <p className={styles.error}>{error}</p>}
           <div className={styles.modalActions}>
             <button type="button" onClick={onClose} className={styles.btnSecondary}>Cancel</button>
@@ -103,34 +99,27 @@ function NewDepartmentModal({ onClose, onCreated, users }) {
   );
 }
 
-// The page. No props. Keeps the department list, the users for the Owner list,
+// The page. No props. Keeps the department list,
 // loading/error state, the search text (in memory only, not in the address)
 // and whether the new-department pop-up is open.
 export function DepartmentsPage() {
   const { hasCapability } = useAuth();
   const navigate = useNavigate();
   const [depts, setDepts]     = useState([]);
-  const [users, setUsers]     = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
   const [search, setSearch]   = useState('');
   const [showAdd, setShowAdd] = useState(false);
 
-  // Shows the New Department button and decides whether users are fetched.
+  // Shows the New Department button.
   const canManage = hasCapability('departments.write');
 
   useEffect(() => {
-    // Load departments, and the users only when they are needed for the pop-up.
-    // Re-runs if canManage changes (e.g. after a role switch). One error message
-    // covers both requests: if GET /users is refused, the list does not show either.
-    Promise.all([
-      getDepartments(),
-      canManage ? getUsers() : Promise.resolve([]),
-    ])
-      .then(([deptList, userList]) => { setDepts(deptList); setUsers(userList); })
+    getDepartments()
+      .then(setDepts)
       .catch(err => setError(err.response?.data?.error || 'Failed to load departments'))
       .finally(() => setLoading(false));
-  }, [canManage]);
+  }, []);
 
   // Case-insensitive name search, then the user's chosen sort on top.
   const filtered = useMemo(() => depts.filter(d =>
@@ -235,7 +224,6 @@ export function DepartmentsPage() {
           <NewDepartmentModal
             onClose={() => setShowAdd(false)}
             onCreated={handleCreated}
-            users={users}
           />
         )}
       </div>

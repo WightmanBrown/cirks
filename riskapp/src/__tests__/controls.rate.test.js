@@ -245,6 +245,29 @@ describe('PATCH /api/v1/controls/:id/rate — success', () => {
     expect(sql).toMatch(/soa_entries/);
   });
 
+  // v196: an objective that does not resist attacks itself is rated supporting,
+  // with a reason and no level.
+  test("'supporting' is accepted: no level, the flag set, the reason kept", async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...UPDATED_CONTROL, effectiveness: null, effectiveness_supporting: true }], rowCount: 1 });
+    const res = await request(app)
+      .patch(`/api/v1/controls/${CONTROL_ID}/rate`)
+      .set('Authorization', `Bearer ${ANALYST_TOKEN}`)
+      .send({ effectiveness: 'supporting', effectiveness_notes: 'A policy.' });
+    expect(res.status).toBe(200);
+    const [sql, params] = mockQuery.mock.calls[0];
+    expect(sql).toMatch(/effectiveness_supporting\s*=\s*\$5/);
+    expect(params[0]).toBeNull();
+    expect(params[4]).toBe(true);
+  });
+
+  test.each([[true], ['3.5'], ['two'], ['']])('returns 400 for a level of %p', async (level) => {
+    const res = await request(app)
+      .patch(`/api/v1/controls/${CONTROL_ID}/rate`)
+      .set('Authorization', `Bearer ${ANALYST_TOKEN}`)
+      .send({ effectiveness: level, effectiveness_notes: 'Notes' });
+    expect(res.status).toBe(400);
+  });
+
 });
 
 // ── Error handling ────────────────────────────────────────────────────────────

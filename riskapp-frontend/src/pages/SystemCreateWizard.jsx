@@ -167,6 +167,7 @@ export function SystemCreateWizard() {
   const [results, setResults] = useState([]);
   const [showNew, setShowNew] = useState(false);
   const [status, setStatus] = useState('');
+  const [statusReason, setStatusReason] = useState('');   // why, when degraded (v199)
   // step 5
   const [savePattern, setSavePattern] = useState(false);
   const [busy, setBusy]     = useState(false);
@@ -227,7 +228,7 @@ export function SystemCreateWizard() {
     name.trim() && (!isCrossDept || deptId) && security !== null,
     mode !== undefined,
     sysPattern !== undefined,
-    chosen.length === 0 || status !== '',
+    chosen.length === 0 || (status !== '' && (status !== 'degraded' || statusReason.trim() !== '')),
     true,
   ];
 
@@ -253,12 +254,13 @@ export function SystemCreateWizard() {
       }
       // A new system has nothing recorded, so a build cannot overlap it; its pattern
       // came with the build (or was chosen by hand for a build that states none).
-      if (build) await applySystemBuild(id, build.id, status);
+      const reason = status === 'degraded' ? statusReason.trim() : undefined;
+      if (build) await applySystemBuild(id, build.id, status, { statusReason: reason });
       for (const c of chosen.filter(x => x.from !== 'pattern')) {
         await linkSystemComponent(id, c.id);
         // A component that exists once for the organisation keeps its own state:
         // the API refuses a per-system one (409), which is the right outcome here.
-        try { await setSystemComponentStatus(id, c.id, status); }
+        try { await setSystemComponentStatus(id, c.id, status, reason); }
         catch (err) { if (err.response?.status !== 409) throw err; }
       }
       if (savePattern && !build && chosen.length) {
@@ -454,6 +456,14 @@ export function SystemCreateWizard() {
                   <option value="unknown">Unknown: nobody has checked</option>
                 </select>
                 <small>There is no default. A component that exists once for the organisation keeps its own state whatever is chosen here.</small>
+              </label>
+            )}
+            {chosen.length > 0 && status === 'degraded' && (
+              <label className={styles.field}>Why are they degraded? (required)
+                <textarea className={styles.input} rows={2} maxLength={1000} value={statusReason}
+                          onChange={e => setStatusReason(e.target.value)}
+                          placeholder="What is wrong, so the people deciding what to do know." />
+                <small>Kept with each component on this system and shown wherever it appears degraded.</small>
               </label>
             )}
           </>)}

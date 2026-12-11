@@ -127,9 +127,9 @@ async function computeBoard() {
     // Control objectives on systems: what is in place where it is meant to be.
     query(`SELECT status::text AS status, COUNT(*)::int AS n FROM system_controls
             WHERE status::text <> 'not_applicable' GROUP BY 1`),
-    query(`SELECT effectiveness, COUNT(*)::int AS n
+    query(`SELECT effectiveness, effectiveness_supporting AS supporting, COUNT(*)::int AS n
              FROM controls c JOIN soa_entries se ON se.control_id = c.id AND se.applicable
-            GROUP BY 1`),
+            GROUP BY 1, 2`),
     query(`SELECT (SELECT COUNT(*) FROM v_objective_solution_findings)::int  AS objective_without_solution,
                   (SELECT COUNT(*) FROM v_system_component_findings)::int    AS component_record,
                   (SELECT COUNT(*) FROM v_document_review_findings)::int     AS document_review,
@@ -214,7 +214,8 @@ async function computeBoard() {
     },
     // Quality: how well the applicable objectives are judged to work (1–5).
     effectiveness: [1, 2, 3, 4, 5].map((v) => effectiveness.find((e) => e.effectiveness === v)?.n || 0),
-    effectiveness_not_rated: effectiveness.find((e) => e.effectiveness == null)?.n || 0,
+    effectiveness_not_rated: effectiveness.find((e) => e.effectiveness == null && !e.supporting)?.n || 0,
+    effectiveness_supporting: effectiveness.find((e) => e.supporting)?.n || 0,
     findings,
   };
 

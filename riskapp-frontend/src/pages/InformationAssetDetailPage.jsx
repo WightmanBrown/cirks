@@ -14,7 +14,9 @@
 // as the error message. Who can edit is decided from the active ROLE
 // (CAN_EDIT below, the default holders of assets.write) and, for a
 // department-scoped role with department isolation on, the asset's
-// department (seatCanWrite). Deactivate is offered to CISO and admin only
+// department (seatCanWrite). Rating, and the impact tables rated against,
+// also open to a holder of assets.rate in the asset's department (canRate;
+// v198, the Information Asset Owner). Deactivate is offered to CISO and admin only
 // (assets.delete). The API is the real authority.
 //
 // API calls: getAsset (GET /assets/:id), createAsset (POST /assets),
@@ -512,7 +514,7 @@ export function InformationAssetDetailPage() {
   // Where /assets/new was opened from (see the header); ignored on an existing asset.
   const fromSystemId   = isNew ? (searchParams.get('system')  || null) : null;
   const fromServiceId  = isNew ? (searchParams.get('service') || null) : null;
-  const { user, departmentIsolation } = useAuth();
+  const { user, departmentIsolation, hasCapability } = useAuth();
   // One view mode for the whole page, passed down to the card and RatingPanel.
   const viewMode = useViewMode();
   const isExpert = viewMode.isExpert;
@@ -548,6 +550,9 @@ export function InformationAssetDetailPage() {
   // Seat eligibility: dept-scoped roles edit only their own dept's assets.
   // Creating a new asset is allowed (no existing row to scope against).
   const canEdit    = CAN_EDIT.has(user?.role) && (isNew || seatCanWrite(user, departmentIsolation, asset?.department_id));
+  // Rating, and choosing the impact tables to rate against: an editor, or a
+  // holder of assets.rate (v198: the Information Asset Owner, own department).
+  const canRate    = canEdit || (!isNew && hasCapability('assets.rate') && seatCanWrite(user, departmentIsolation, asset?.department_id));
   // Only a role that works across departments may move the asset to another
   // department; anyone else sees the department as fixed text.
   const isCrossDept = CROSS_DEPT_ROLES.has(user?.role);
@@ -799,7 +804,7 @@ export function InformationAssetDetailPage() {
       <div className={styles.page}>
         <div className={styles.breadcrumb}>
           <BackButton fallback="/assets" />
-          {!canEdit && <ReadOnlyBadge reason="Your role has view-only access to information assets." />}
+          {!canEdit && <ReadOnlyBadge reason={canRate ? "You can rate this asset on the Impact & Rating tab; changing its details needs the assets.write capability." : "Your role has view-only access to information assets."} />}
           <span className={styles.viewModeSlot}><ViewModeToggle {...viewMode} /></span>
         </div>
 
@@ -1002,10 +1007,10 @@ export function InformationAssetDetailPage() {
 
         {activeTab === 'rating' && (
           <>
-            <ImpactTablesSection asset={asset} canEdit={canEdit} onChanged={reload} />
+            <ImpactTablesSection asset={asset} canEdit={canRate} onChanged={reload} />
             <RatingPanel
               asset={asset}
-              canEdit={canEdit}
+              canEdit={canRate}
               onSaved={reload}
               isExpert={isExpert}
             />

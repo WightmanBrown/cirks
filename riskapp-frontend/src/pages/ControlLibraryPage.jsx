@@ -15,7 +15,7 @@
 // importControls (POST /controls/import, a CSV/TSV file upload). Adding goes
 // through AddControlModal, which makes its own call.
 // Built from: Shell, BackButton, AddControlModal, ControlBadges (FrameworkRef,
-// TypePill, StatusPill, ApplicabilityBadge), MaturityChip, SortableTh +
+// TypePill, StatusPill, ApplicabilityBadge), ResistanceChip, SortableTh +
 // useTableSort + useUrlSortState, Spinner, HelpDot, and ImportResultBanner,
 // Stat and ControlRow below. CONTROL_ACCESSORS is exported (a test uses it).
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -26,7 +26,7 @@ import { useAuth }            from '../context/AuthContext';
 import { Shell }              from '../components/Shell';
 import { AddControlModal }    from '../components/AddControlModal';
 import { FrameworkRef, TypePill, StatusPill, ApplicabilityBadge } from '../components/ControlBadges';
-import { MaturityChip } from '../components/MaturityChip';
+import { ResistanceChip } from '../components/ResistanceChip';
 import styles                 from './ControlLibraryPage.module.css';
 import { BackButton } from '../components/BackButton';
 import { Spinner } from '../components/Spinner';
@@ -48,17 +48,19 @@ const FRAMEWORK_LABELS = {
   iso27001: 'ISO',
   cis_v8:   'CIS',
   nist_csf: 'NIST',
+  ncsc_caf: 'CAF',
   custom:   'Custom',
 };
 
 // Column key → value, for sorting the library by a header (useTableSort). Status
-// sorts by its words; effectiveness by the rating, unrated last.
+// sorts by its words; effectiveness by the attack it resists, supporting before
+// the levels, unrated last.
 export const CONTROL_ACCESSORS = {
   ref:           (c) => c.framework_ref,
   title:         (c) => c.title,
   type:          (c) => c.control_type,
   status:        (c) => OBJECTIVE_STATUS[c.status]?.label ?? c.status,
-  effectiveness: (c) => c.effectiveness,
+  effectiveness: (c) => (c.effectiveness_supporting ? 0 : c.effectiveness),
   // Where it applies, as the SoA has it (v185): everywhere first, then scopes,
   // not decided, ruled out.
   applicability: (c) => ({ organisation: 0, scopes: 1, not_decided: 2, not_applicable: 3 })[c.applicability] ?? null,
@@ -308,7 +310,7 @@ export function ControlLibraryPage() {
                     <SortableTh column="title" {...sortProps} helpKey="controls.col.title">Title</SortableTh>
                     <SortableTh column="type" {...sortProps} helpKey="controls.col.type">Type</SortableTh>
                     <SortableTh column="status" {...sortProps} helpKey="controls.col.status">Status</SortableTh>
-                    <SortableTh column="effectiveness" {...sortProps} helpKey="controls.effectiveness">Effectiveness</SortableTh>
+                    <SortableTh column="effectiveness" {...sortProps} helpKey="controls.effectiveness">Resists attacks up to</SortableTh>
                     <SortableTh column="applicability" {...sortProps} helpKey="controls.col.applicability">Applicability</SortableTh>
                   </tr>
                 </thead>
@@ -413,7 +415,7 @@ function ControlRow({ control }) {
         <StatusPill status={control.status} />
       </td>
       <td className={styles.td}>
-        <MaturityChip value={control.effectiveness} />
+        <ResistanceChip value={control.effectiveness} supporting={control.effectiveness_supporting} />
       </td>
       <td className={styles.td}>
         <ApplicabilityBadge applicability={control.applicability} appliesIn={control.applies_in} />

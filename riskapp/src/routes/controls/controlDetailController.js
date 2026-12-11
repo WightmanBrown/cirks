@@ -47,6 +47,7 @@ async function getControl(req, res, next) {
            c.description,
            c.control_type,
            c.effectiveness,
+           c.effectiveness_supporting,
            c.effectiveness_notes,
            (SELECT vcs.status FROM v_control_status vcs WHERE vcs.control_id = c.id) AS status,
            ${APPLICABILITY_COLUMNS},

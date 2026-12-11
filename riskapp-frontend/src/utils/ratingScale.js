@@ -41,6 +41,23 @@ export const IMPACT_WORDS = ['Minimal', 'Minor', 'Moderate', 'Major', 'Severe'];
 // "probability" (`probability_c/i/a`, PROBABILITY_WORDS): never shown.
 export const PROBABILITY_WORDS = ['< Decadal', 'Triennial', 'Annual', 'Quarterly', '> Monthly'];
 
+// The other way to read the same likelihood value: how EASY the attack is to
+// carry through to success (owner, 2026-12-07; docs/attacker-capability.md).
+// Shown only in the scale key (ScaleKey.jsx), beside the frequency words, never
+// on a chip and never stored: the value is the same, and the person chooses it.
+// The meanings name the least capable attacker who could succeed, in the words
+// of the control rating (RESISTANCE_WORDS), so the two read together. They are
+// a guide, not arithmetic: no value is computed from a control's rating.
+// No word here repeats an impact word or a risk band.
+export const LIKELIHOOD_DIFFICULTY_WORDS = ['Extreme', 'Very hard', 'Hard', 'Takes skill', 'Easy'];
+export const LIKELIHOOD_DIFFICULTY_MEANINGS = [
+  'Only a state-level attacker could succeed.',
+  'Needs an expert attacker: new weaknesses, such as a zero-day.',
+  'Needs an advanced attacker: their own tools, a sustained operation.',
+  'Needs an intermediate attacker who adapts tools and follows a plan.',
+  'A minimal attacker could succeed with tools others wrote.',
+];
+
 // Risk score (1–25) bands. `min` is the inclusive lower bound on the score;
 // `level` matches the colour-band name in riskColors.js / riskColors.module.css.
 export const RISK_BANDS = [
@@ -90,24 +107,35 @@ export function scaleLabels(scale) {
   return words.map((w, i) => `${w} (${i + 1})`);
 }
 
-// Control maturity (COBIT), value 1–5.
-export const MATURITY_WORDS = ['Initial', 'Repeatable', 'Defined', 'Managed', 'Optimising'];
-export function maturityWord(v) { return word1to5(MATURITY_WORDS, v); }
+// How capable an attacker must be to get past a control objective (v196, owner
+// 2026-12-07; docs/attacker-capability.md): resists attacks up to, value 1–5.
+// The STIX threat actor sophistication levels, None dropped and Innovator and
+// Strategic joined. Replaces the COBIT maturity scale.
+export const RESISTANCE_WORDS = ['Minimal', 'Intermediate', 'Advanced', 'Expert', 'State-level'];
+export function resistanceWord(v) { return word1to5(RESISTANCE_WORDS, v); }
 
-// What each maturity level means, one sentence each (COBIT capability levels,
-// owner 2026-11-23): the mouseover on every maturity chip.
-export const MATURITY_MEANINGS = [
-  'Done, but ad hoc: it depends on the people involved and is not documented.',
-  'Done the same way each time by habit, but not formally documented or trained.',
-  'Documented, standardised and communicated, and the people doing it are trained.',
-  'Measured and monitored, with action taken when it is not working as intended.',
-  'Continuously improved from what is measured, and automated where that helps.',
+// What each level means: the attacker it stops, one sentence each; the
+// mouseover on every rating chip. An attacker AT the level is stopped; one above
+// it may succeed.
+export const RESISTANCE_MEANINGS = [
+  'Stops attackers who only use tools others wrote: public exploit kits, bulk phishing, rented attacks.',
+  'Also stops attackers who understand and adapt their tools and follow a plan, such as phishing a named person and using their sign-in.',
+  'Also stops attackers who build their own tools and run a sustained operation: most capable organised crime.',
+  'Also stops attackers who find and use new weaknesses, such as a zero-day: often state-backed or the best criminal groups.',
+  'Also stops state-level attackers with years and resources, able to shape supply chains and combine cyber with human and physical means.',
 ];
 
-/** The whole scale in words, for a mouseover; `current` (1–5) is marked. */
-export function maturityScaleText(current = null) {
-  const lines = MATURITY_WORDS.map((w, i) => `${current === i + 1 ? '▶ ' : ''}${i + 1} ${w}: ${MATURITY_MEANINGS[i]}`);
-  return `Control effectiveness, 1 to 5:\n${lines.join('\n')}`;
+// The answer for an objective that does not stand in an attacker's way itself.
+// Read after "Resists attacks up to", a bare "Supporting" is not English, so it
+// says the rating does not apply, and why (owner, 2026-12-08).
+export const SUPPORTING_WORD = 'n/a (supporting)';
+export const SUPPORTING_MEANING = 'Does not resist attacks itself (a policy, a register, the risk process, assurance, or protection against fire and failure); it makes other controls possible.';
+
+/** The whole scale in words, for a mouseover; `current` (1–5, or 'supporting') is marked. */
+export function resistanceScaleText(current = null) {
+  const lines = RESISTANCE_WORDS.map((w, i) => `${current === i + 1 ? '▶ ' : ''}${i + 1} ${w}: ${RESISTANCE_MEANINGS[i]}`);
+  lines.push(`${current === 'supporting' ? '▶ ' : ''}${SUPPORTING_WORD}: ${SUPPORTING_MEANING}`);
+  return `Resists attacks up to:\n${lines.join('\n')}`;
 }
 
 /**

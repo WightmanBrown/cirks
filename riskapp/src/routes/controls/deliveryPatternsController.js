@@ -207,6 +207,40 @@ async function withFit(rows) {
   return rows;
 }
 
+// Where a solution reaches (owner, 2026-12-08): per_system is true when any
+// objective it delivers is delivered on each system (or how is not yet stated,
+// which the per-system views also treat as per system); otherwise it is
+// delivered once for the organisation (or a group), and a count of systems
+// means nothing. systems_needing is the systems where an objective it delivers
+// applies per system (v_delivery_pattern_state's rows), systems_in_place those
+// where this solution is in play. delivery_unstated: no objective it delivers
+// is per system and at least one has no delivery stated in the SoA yet. Adds
+// the four to each row.
+async function withReach(rows) {
+  if (!rows.length) return rows;
+  const ids = rows.map((r) => r.id);
+  const { rows: reach } = await query(`
+    SELECT o.pattern_id AS id,
+           bool_or(COALESCE(c.delivery, '') IN ('system', '')) AS per_system,
+           NOT bool_or(c.delivery = 'system') AND bool_or(c.delivery IS NULL) AS delivery_unstated
+      FROM delivery_pattern_objectives o JOIN controls c ON c.id = o.control_id
+     WHERE o.pattern_id = ANY($1) GROUP BY o.pattern_id`, [ids]);
+  const { rows: counts } = await query(`
+    SELECT pattern_id AS id, count(DISTINCT system_id)::int AS needing,
+           count(DISTINCT system_id) FILTER (WHERE in_play)::int AS in_place
+      FROM v_delivery_pattern_state WHERE pattern_id = ANY($1) GROUP BY pattern_id`, [ids]);
+  const perSystem = new Map(reach.map((r) => [r.id, r.per_system]));
+  const unstated = new Map(reach.map((r) => [r.id, r.delivery_unstated]));
+  const count = new Map(counts.map((c) => [c.id, c]));
+  for (const r of rows) {
+    r.per_system = perSystem.get(r.id) ?? false;
+    r.delivery_unstated = unstated.get(r.id) ?? false;
+    r.systems_needing = count.get(r.id)?.needing ?? 0;
+    r.systems_in_place = count.get(r.id)?.in_place ?? 0;
+  }
+  return rows;
+}
+
 /** The solutions delivering one objective. Used by GET /controls/:id. */
 async function patternsFor(controlId) {
   const { rows } = await query(`${SOLUTION_SQL}
@@ -230,16 +264,12 @@ async function listSolutionPatterns(req, res, next) {
 }
 
 // GET /controls/solutions — the library of security solutions, for choosing one.
-// Returns 200 { solutions: [...] }, each a SOLUTION_SQL row plus
-// systems_in_place (distinct systems where it is in play) and pattern_fit.
+// Returns 200 { solutions: [...] }, each a SOLUTION_SQL row plus pattern_fit
+// and its reach (withReach: per_system, systems_needing, systems_in_place).
 async function listSolutions(req, res, next) {
   try {
-    const { rows } = await query(`
-      SELECT x.*, COALESCE(n.systems, 0) AS systems_in_place
-        FROM (${SOLUTION_SQL}) x
-        LEFT JOIN (SELECT pattern_id, count(DISTINCT system_id)::int AS systems
-                     FROM v_delivery_pattern_state WHERE in_play GROUP BY pattern_id) n ON n.pattern_id = x.id
-       ORDER BY x.kind, lower(x.name)`);
+    const { rows } = await query(`${SOLUTION_SQL} ORDER BY p.kind, lower(p.name)`);
+    await withReach(rows);
     res.json({ solutions: await withFit(rows) });
   } catch (err) { next(err); }
 }
@@ -572,6 +602,7 @@ async function solutionById(id) {
   const { rows } = await query(`${SOLUTION_SQL} WHERE p.id = $1`, [id]);
   if (!rows.length) return null;
   await withFit(rows);
+  await withReach(rows);
   const { rows: systems } = await query(SYSTEMS_SQL, [id]);
   const { rows: needWithout } = await query(NEED_WITHOUT_SQL, [id]);
   return { ...rows[0], systems, need_without: needWithout };
